@@ -16,6 +16,7 @@ Nothing here waits on the reply path; a failure only means no motion.
 
 import asyncio
 import logging
+import random
 import time
 from uuid import uuid4
 
@@ -50,6 +51,12 @@ CHARS_PER_SECOND = 4.3  # fallback pace of Chinese TTS when no alignment is in y
 PLAYBACK_WAIT_SECONDS = 25
 POLL_SECONDS = 0.05
 MAX_TASKS = 24
+QUIET_REACTIONS = {
+    "body": ("shy", "fast_double_blink", "micro_tilt", "smirk"),
+    "radar": ("fast_double_blink", "eye_glance_down", "micro_pitch"),
+    "gas": ("sniff_forward", "skeptical", "fast_double_blink"),
+}
+QUIET_REACTION_GAP_SECONDS = 4.0
 
 
 def target_sample(speech, char_index):
@@ -90,9 +97,11 @@ class InteractionMotions:
         self.last_listen = dict.fromkeys(robots, -1e9)
         self.last_listen_script = dict.fromkeys(robots)
         self.last_inner = dict.fromkeys(robots, -1e9)
+        self.last_quiet = dict.fromkeys(robots, -1e9)
         self.recent = {robot_id: [] for robot_id in robots}  # last decisions, for the UI
-        self.stats = {robot_id: {"listen": 0, "speech": 0, "inner": 0, "skipped": 0,
-                                 "decision_failures": 0} for robot_id in robots}
+        self.stats = {robot_id: {"listen": 0, "speech": 0, "inner": 0, "quiet": 0,
+                                 "skipped": 0, "decision_failures": 0}
+                      for robot_id in robots}
         self.tasks = set()
 
     # ---- gates ------------------------------------------------------------------------
@@ -159,6 +168,21 @@ class InteractionMotions:
         self.last_listen_script[robot_id] = script
         await self._perform(robot_id, "listen", script, f"listen-{uuid4().hex[:12]}",
                             generation)
+
+    def react_quietly(self, robot_id, client, stimulus):
+        """A poke she no longer remarks on still gets a blink or a tilt (11-19)."""
+        group = self._allowed(robot_id, QUIET_REACTIONS.get(stimulus, ()))
+        now = time.monotonic()
+        speech = getattr(client, "speech", None)
+        if (not self.reactions or not group or not self._awake(client) or not self._wanted(client)
+                or now - self.last_quiet[robot_id] < QUIET_REACTION_GAP_SECONDS
+                or (speech is not None and getattr(speech, "turn_id", None))):
+            return None
+        self.last_quiet[robot_id] = now
+        script = random.choice(group)
+        self._spawn(self._perform(robot_id, "quiet", script, f"quiet-{uuid4().hex[:12]}",
+                                  client.robot.generation, stimulus=stimulus))
+        return script
 
     # ---- speaking ---------------------------------------------------------------------
     def on_reply_text(self, robot_id, client):

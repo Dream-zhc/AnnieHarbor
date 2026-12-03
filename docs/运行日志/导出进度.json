@@ -323,12 +323,17 @@
     "logs/runtime-20261123-134838.log": 826847,
     "logs/runtime-20261123-152721.log": 617247,
     "logs/runtime-20261125-175433.log": 340688,
-    "logs/runtime-20261125-181253.log": 1237180
+    "logs/runtime-20261125-181253.log": 1237180,
+    "logs/runtime-20261127-100040.log": 1409451,
+    "logs/runtime-20261127-110059.log": 303114,
+    "logs/runtime-20261201-150834.log": 869801,
+    "logs/runtime-20261203-134350.log": 339634,
+    "logs/runtime-20261203-140555.log": 507130
   },
   "table_cursors": {
-    "conversation_turns": 2421,
-    "runtime_events": 118599,
-    "action_requests": 1795606656449
+    "conversation_turns": 2499,
+    "runtime_events": 118733,
+    "action_requests": 1796278478548
   },
-  "last_export": "2026-11-26T16:29:48"
+  "last_export": "2026-12-03T17:46:30"
 }

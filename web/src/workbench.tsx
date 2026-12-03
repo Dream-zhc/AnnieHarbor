@@ -20,7 +20,7 @@ import {faceNotice,volumeNotice} from './notices';
 import {ParticleCanvas, type ColorPalette} from './particle-canvas';
 import {CustomSelect} from './custom-select';
 import {WakeIndicator} from './wake-indicator';
-import {VoiceSettings} from './voice-settings';
+import {VoiceSettings,ActiveVoiceTag} from './voice-settings';
 import {AnnieStatePod} from './annie-state-pod';
 import {isPodStatusEvent} from './annie-pod-refresh';
 import {isVisionEvent,turnVision,visionBadge,type TurnVision} from './vision-badge';
@@ -1059,7 +1059,7 @@ export function Workbench(){
               <LatencyTag realtime={realtime} speech={speech}/>
             </div>
             <div className="stage-header-tools">
-              <label className="persona-live-switch">当前性格
+              <label className="persona-live-switch">性格
                 <CustomSelect aria-label="切换当前会话性格" ariaLabel="切换当前会话性格" value={savedStyle}
                   disabled={!session||!realtime?.ready||pending||settingPreference||!profiles.length}
                   onChange={val=>void setPersonaStyle(val)}
@@ -1069,6 +1069,7 @@ export function Workbench(){
                   ]}/>
               </label>
               <RoleLanguagePreference robotId={robotId} session={session}/>
+              <ActiveVoiceTag robotId={robotId} session={session} onOpen={()=>setPreferenceOpen(true)}/>
               {!styleApplied&&session&&<span role="status" className="quality-note">性格待生效</span>}
               <button className="quiet-button" type="button" onClick={()=>setHistoryOpen(o=>!o)}>{historyOpen?'收起会话':'会话列表'}</button>
             </div>

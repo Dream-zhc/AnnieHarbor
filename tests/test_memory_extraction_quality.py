@@ -37,7 +37,7 @@ def test_liking_her_is_the_users_words_not_the_models_verdict():
     for text, words in (("用户对AI有正面好感。", "请你眨两下眼"), ("用户对小安妮有好感", "我不再喜欢你了"),
                         ("用户说不再喜欢小安妮了", "我不再喜欢你了"), ("用户对小安妮有好感", "你好可爱你知道吗")):
         assert ground_fondness([add(text)], words)[0]["ungrounded"], (text, words)
-    assert ground_fondness([add("用户喜欢小安妮的声音")], "") == [add("用户喜欢小安妮的声音")]
+    assert ground_fondness([add("用户喜欢小安妮声音")], "") == [add("用户喜欢小安妮声音")]
 
 
 class Chat:

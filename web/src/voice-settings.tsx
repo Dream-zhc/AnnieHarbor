@@ -6,8 +6,9 @@ type Preview={key:string;name:string;ready:boolean;error?:string|null;
   text?:string;instruction?:string;language_hint?:string;rate?:number;pitch?:number};
 type Library={available:boolean;voices:Voice[];active_voice_id:string;default_voice_id:string;
   robot_voice_id:string;chat_voice_id:string;persona_voice_id?:string|null;model?:string;previews:Preview[]};
-const DEFAULT='__default__';  // no choice of its own: the personality's voice, else the robot-wide one
+const DEFAULT='__default__';  // no choice of its own: the robot-wide one, else the personality's voice
 const SYSTEM='__system__';  // the configured default voice, even over the personality's own voice
+const SYSTEM_VOICE_NAME='小安妮声音';  // display name of the configured default voice
 const modelName=(model:string)=>model.replace(/^qwen-audio-/,'').replace('-tts','');
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 
@@ -464,6 +465,35 @@ function CustomAudioPlayer({src, previewKey}:{src:string;previewKey:string}){
   </div>;
 }
 
+/** 工具栏常驻显示当前生效音色；点击打开音色设置。生效优先级：本会话自选 > 机器人默认 > 性格原声 > 系统默认。 */
+export function ActiveVoiceTag({robotId,session,onOpen}:{robotId:string;session:Session|null;onOpen:()=>void}){
+  const [data,setData]=useState<Library|null>(null);
+  const sessionKeyValue=[session?.chat_id??'',session?.persona_id??'',session?.generation??''].join('\u0000');
+  useEffect(()=>{
+    let active=true;
+    const load=()=>void api<Library>(robotPath(robotId)+'/voices')
+      .then(value=>{if(active)setData(value);})
+      .catch(()=>{if(active)setData(null);});
+    load();
+    const timer=window.setInterval(load,3000);
+    return()=>{active=false;window.clearInterval(timer);};
+  },[robotId,sessionKeyValue]);
+  const name=data?data.voices.find(voice=>voice.voice_id===data.active_voice_id)?.name??SYSTEM_VOICE_NAME:'读取中…';
+  // Which level the active voice comes from; at the fallback level the bare name is enough.
+  const source=!data?'':data.chat_voice_id!==DEFAULT?'本会话'
+    :data.robot_voice_id!==DEFAULT?'机器人默认'
+    :data.persona_voice_id?'性格原声':'';
+  const detail='当前生效音色：'+name+(source?'（'+source+'）':'')+
+    '。优先级：本会话自选 > 机器人默认 > 性格原声 > 系统默认。点击打开音色设置。';
+  return <div className="persona-live-switch voice-active-tag" role="group" aria-label="当前音色">
+    <span>音色</span>
+    <button type="button" className="voice-active-btn" onClick={onOpen} aria-haspopup="dialog" title={detail}>
+      <span className="voice-active-name">{name}</span>
+      {source&&<span className="voice-active-src">{source}</span>}
+    </button>
+  </div>;
+}
+
 export function VoiceSettings({robotId,session}:{robotId:string;session:Session|null}){
   const [data,setData]=useState<Library|null>(null);
   const [activeTab,setActiveTab]=useState<'roster'|'preview'|'speaker'>('roster');
@@ -526,13 +556,15 @@ export function VoiceSettings({robotId,session}:{robotId:string;session:Session|
     if(!session||busy)return;
     setBusy('select');setError('');
     try{
-      await api(base+'/voices/selection','PUT',{
+      const result=await api<Library>(base+'/voices/selection','PUT',{
         chat_id:session.chat_id,persona_id:session.persona_id,
         session_epoch:session.session_epoch,generation:session.generation,
         voice_id:voiceId,scope,
       });
       await refresh();
-      setNotice('已保存音色，下一个 TTS 任务生效；正在播放的内容不会被改音。');
+      setNotice(scope==='robot'&&voiceId!==DEFAULT&&result.chat_voice_id!==DEFAULT
+        ?'已设为机器人默认；本 Chat 自己选过音色，这里仍用本 Chat 的，其它 Chat 都用机器人默认。'
+        :'已保存音色，下一个 TTS 任务生效；正在播放的内容不会被改音。');
     }catch(e){setError(errorText(e));}
     finally{setBusy('');}
   };
@@ -568,7 +600,7 @@ export function VoiceSettings({robotId,session}:{robotId:string;session:Session|
   };
 
   const activeVoice=data?.voices.find(v=>v.voice_id===data.active_voice_id);
-  const activeVoiceName=activeVoice?.name??'系统默认';
+  const activeVoiceName=activeVoice?.name??SYSTEM_VOICE_NAME;
   const systemActive=!!data&&data.active_voice_id===data.default_voice_id;
   const previewVoice=data?.voices.find(v=>v.voice_id===previewId);
 
@@ -598,7 +630,7 @@ export function VoiceSettings({robotId,session}:{robotId:string;session:Session|
           onClick={()=>setActiveTab('roster')}
         >
           <span className="voice-tab-nav-icon" aria-hidden="true">🎙️</span>
-          <span className="voice-tab-nav-title">音色库与克隆</span>
+          <span className="voice-tab-nav-title">音色库</span>
           {data?.voices && data.voices.length>0 && (
             <span className="voice-tab-count-badge">{data.voices.length}</span>
           )}
@@ -612,7 +644,7 @@ export function VoiceSettings({robotId,session}:{robotId:string;session:Session|
           onClick={()=>setActiveTab('preview')}
         >
           <span className="voice-tab-nav-icon" aria-hidden="true">🎧</span>
-          <span className="voice-tab-nav-title">场景试听 (15组试听)</span>
+          <span className="voice-tab-nav-title">场景试听</span>
           {previewVoice && (
             <span className="voice-tab-target-badge">{previewVoice.name}</span>
           )}
@@ -717,7 +749,7 @@ export function VoiceSettings({robotId,session}:{robotId:string;session:Session|
                 <span className="voice-type-icon" aria-hidden="true">⚙️</span>
                 <div>
                   <div className="voice-row-name-wrap">
-                    <strong>系统默认</strong>
+                    <strong>{SYSTEM_VOICE_NAME}</strong>
                     <span className="voice-pill-tag">官方基础</span>
                     {systemActive&&<span className="voice-pill-active">生效中</span>}
                     {data.chat_voice_id===SYSTEM&&<span className="voice-pill-chat">Chat 专属</span>}
@@ -731,9 +763,11 @@ export function VoiceSettings({robotId,session}:{robotId:string;session:Session|
                   onClick={()=>void select(SYSTEM,'chat')} title="本 Chat 改用系统默认音色">当前 Chat 使用</button>
                 <button type="button" className="action-pill voice-act-pill" disabled={!session||!!busy}
                   onClick={()=>void select(DEFAULT,'chat')} title="去掉本 Chat 的音色选择">
-                  {data.persona_voice_id?'恢复性格原声':'恢复本 Chat 默认'}</button>
-                <button type="button" className="action-pill voice-act-pill" disabled={!session||!!busy}
-                  onClick={()=>void select(DEFAULT,'robot')}>恢复机器人默认</button>
+                  {data.robot_voice_id!==DEFAULT?'跟随机器人默认':data.persona_voice_id?'恢复性格原声':'恢复本 Chat 默认'}</button>
+                <button type="button" className="action-pill voice-act-pill"
+                  disabled={!session||!!busy||data.robot_voice_id===DEFAULT}
+                  onClick={()=>void select(DEFAULT,'robot')}
+                  title="去掉这台机器人的默认音色，没选音色的 Chat 回到性格原声">清除机器人默认</button>
               </div>
             </div>
 
@@ -799,7 +833,7 @@ export function VoiceSettings({robotId,session}:{robotId:string;session:Session|
           <div className="voice-bento-card voice-empty-audition">
             <span className="voice-empty-icon" aria-hidden="true">🎧</span>
             <h4>暂无克隆音色</h4>
-            <p className="voice-note">场景试听需要基于已上传的克隆音色合成。请先在「音色库与克隆」中创建音色。</p>
+            <p className="voice-note">场景试听需要基于已上传的克隆音色合成。请先在「音色库」中创建音色。</p>
             <button type="button" className="primary-button" onClick={()=>setActiveTab('roster')}>
               ＋ 前往创建克隆音色
             </button>

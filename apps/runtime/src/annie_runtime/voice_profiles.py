@@ -20,10 +20,13 @@ from annie_adapters.tts import command as tts_command
 from annie_adapters.tts import task_id as new_task_id
 
 MAX_BYTES = 10 * 1024 * 1024
-DEFAULT = "__default__"  # no choice of its own: the personality's voice, else the robot-wide one
+DEFAULT = "__default__"  # no choice of its own: the robot-wide one, else the personality's voice
 SYSTEM = "__system__"  # the configured default voice, even over a personality's own voice
 # 11-05: “换回系统默认” kept the personality's voice; “原来的声音” means that one.
-SYSTEM_NAMES = ("系统默认", "系统音色", "系统声音", "默认音色", "默认声音", "默认")
+# 12-03: the configured default voice is displayed as 小安妮声音; old phrasings still work.
+SYSTEM_VOICE_NAME = "小安妮声音"
+SYSTEM_NAMES = ("系统默认", "系统音色", "系统声音", "默认音色", "默认声音", "默认",
+                "小安妮声音")
 OWN_NAMES = ("原来的声音", "原来的音色", "性格原声", "原声")
 VOICE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{4,199}$")
 PRESETS = (
@@ -350,7 +353,7 @@ class VoiceProfiles:
     def label(self, voice_id):
         if voice_id in self.voices:
             return self.voices[voice_id]["name"]
-        return ("系统默认" if voice_id in {SYSTEM, self.default_voice}
+        return (SYSTEM_VOICE_NAME if voice_id in {SYSTEM, self.default_voice}
                 else "性格原声" if voice_id == DEFAULT else "未知音色")
 
     def resolve_request(self, identity, requested_name, user_text):
@@ -376,7 +379,7 @@ class VoiceProfiles:
                 raise ValueError("voice choice disagrees with user's named voice")
             return explicit_matches[0], None
         if len(explicit_matches) > 1:
-            return None, ["系统默认", *(self.voices[v]["name"] for v in explicit_matches)]
+            return None, [SYSTEM_VOICE_NAME, *(self.voices[v]["name"] for v in explicit_matches)]
         # A specified but unknown voice must not silently choose a different one.
         if requested_name and requested_name in user_text:
             return self.match(requested_name), None
@@ -404,16 +407,16 @@ class VoiceProfiles:
         return next((voice_id for voice_id, row in self.voices.items() if row["name"] == wanted), None)
 
     def resolved(self, identity):
-        # A chat's own choice beats the personality's voice, which beats the robot-wide one.
+        # The chat's own choice, then the robot-wide default, then the personality's voice
+        # (12-03: every personality has a voice, so a robot default below them never applied).
         robot, chat, persona = (identity[key] for key in ("robot_id", "chat_id", "persona_id"))
-        selected = self.selections.get((robot, chat, persona))
-        if selected is None:
-            selected = self.persona_bound(identity)
-        if selected is None:
-            selected = self.selections.get((robot, "", ""))
-        if selected == SYSTEM:
-            return self.default_voice
-        return selected if selected in self.voices else self.default_voice
+        for selected in (self.selections.get((robot, chat, persona)),
+                         self.selections.get((robot, "", "")), self.persona_bound(identity)):
+            if selected == SYSTEM:
+                return self.default_voice
+            if selected in self.voices:
+                return selected
+        return self.default_voice
 
     def snapshot(self, identity):
         robot, chat, persona = (identity[k] for k in ("robot_id", "chat_id", "persona_id"))

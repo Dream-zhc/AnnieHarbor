@@ -189,7 +189,7 @@ def test_persisted_voice_library_chat_and_robot_scope_without_extra_llm(tmp_path
     asyncio.run(exercise())
 
 
-def test_personality_voice_sits_between_chat_and_robot_choices(tmp_path):
+def test_personality_voice_applies_only_without_a_chat_or_robot_choice(tmp_path):
     async def exercise():
         store = RuntimeStore(tmp_path / "var" / "runtime.db")
         store.migrate()
@@ -199,22 +199,62 @@ def test_personality_voice_sits_between_chat_and_robot_choices(tmp_path):
             bound = (await profiles.clone("毒舌女声", "voice.wav", wav()))["voice_id"]
             chosen = (await profiles.clone("温柔女声", "voice.wav", wav()))["voice_id"]
             identity = {"robot_id": "a", "chat_id": "daily", "persona_id": "annie"}
-            wanted = {"voice": None}
+            wanted = {"voice": "毒舌女声"}  # bound by name
             profiles.bound_voice = lambda _identity: wanted["voice"]
-            await profiles.select(identity, chosen, "robot")
-            assert profiles.resolved(identity) == chosen
-            wanted["voice"] = "毒舌女声"  # bound by name
             assert profiles.resolved(identity) == bound
             assert profiles.snapshot(identity)["persona_voice_id"] == bound
             wanted["voice"] = bound  # or by ID
             assert profiles.resolved(identity) == bound
             wanted["voice"] = "还没克隆的声音"  # an unknown voice falls through
-            assert profiles.resolved(identity) == chosen
+            assert profiles.resolved(identity) == "original"
             wanted["voice"] = "毒舌女声"
-            await profiles.select(identity, chosen, "chat")
-            assert profiles.resolved(identity) == chosen  # the chat's own choice wins
+            await profiles.select(identity, SYSTEM, "chat")
+            assert profiles.resolved(identity) == "original"  # the chat's own choice wins
+            await profiles.select(identity, DEFAULT, "chat")
+            assert profiles.resolved(identity) == bound
         finally:
             await profiles.close()
+    asyncio.run(exercise())
+
+
+def test_robot_default_beats_every_personality_voice_and_survives_a_restart(tmp_path):
+    """12-03: “设为机器人默认” on B never applied: each personality has its own voice."""
+    async def exercise():
+        store = RuntimeStore(tmp_path / "var" / "runtime.db")
+        store.migrate()
+        bound_by_persona = {"annie": "邻家姐姐", "annie-calm": "小声可爱少女"}
+        profiles = VoiceProfiles(store, FakeVoiceProvider(), "original")
+        profiles.bound_voice = lambda identity: bound_by_persona.get(identity["persona_id"])
+        await profiles.start()
+        try:
+            neighbour = (await profiles.clone("邻家姐姐", "voice.wav", wav()))["voice_id"]
+            forest = (await profiles.clone("半藏森林", "voice.wav", wav()))["voice_id"]
+            b = {"robot_id": "annie-b", "chat_id": "default", "persona_id": "annie"}
+            a = {**b, "robot_id": "annie-a"}
+            assert profiles.resolved(b) == neighbour
+            result = await profiles.select(b, forest, "robot")
+            assert (result["status"], result["active_voice_id"]) == ("selected", forest)
+            snapshot = profiles.snapshot(b)
+            assert (snapshot["active_voice_id"], snapshot["robot_voice_id"],
+                    snapshot["persona_voice_id"]) == (forest, forest, neighbour)
+            assert profiles.resolved({**b, "chat_id": "other", "persona_id": "annie-calm"}) == forest
+            assert profiles.resolved(a) == neighbour  # another robot keeps its own
+            await profiles.select(b, neighbour, "chat")
+            assert profiles.resolved(b) == neighbour  # this chat's own choice still wins
+        finally:
+            await profiles.close()
+
+        restarted = VoiceProfiles(store, FakeVoiceProvider(), "original")
+        restarted.bound_voice = lambda identity: bound_by_persona.get(identity["persona_id"])
+        await restarted.start()
+        try:
+            other_chat = {**b, "chat_id": "other"}
+            assert restarted.resolved(other_chat) == forest
+            assert restarted.snapshot(other_chat)["robot_voice_id"] == forest
+            await restarted.select(other_chat, DEFAULT, "robot")  # 清除机器人默认
+            assert restarted.resolved(other_chat) == neighbour
+        finally:
+            await restarted.close()
     asyncio.run(exercise())
 
 
@@ -259,14 +299,15 @@ def test_system_default_beats_the_personality_voice_and_the_original_voice_retur
             await profiles.clone("温柔女声", "voice.wav", wav())
             assert profiles.resolved(identity) == bound
             assert profiles.resolve_request(identity, "系统默认", "换回系统默认的声音") == (SYSTEM, None)
-            assert (await profiles.select(identity, SYSTEM, "chat"))["voice_name"] == "系统默认"
+            assert profiles.resolve_request(identity, "小安妮声音", "用小安妮声音说话") == (SYSTEM, None)
+            assert (await profiles.select(identity, SYSTEM, "chat"))["voice_name"] == "小安妮声音"
             assert profiles.resolved(identity) == "original"
             assert profiles.snapshot(identity)["chat_voice_id"] == SYSTEM
             assert profiles.resolve_request(identity, "", "换个声音") == (None, ["毒舌女声", "温柔女声"])
             assert profiles.resolve_request(identity, "原来的声音", "还是用原来的声音吧") == (DEFAULT, None)
             await profiles.select(identity, DEFAULT, "chat")
             assert profiles.resolved(identity) == bound
-            assert profiles.resolve_request(identity, "", "换个声音") == (None, ["系统默认", "温柔女声"])
+            assert profiles.resolve_request(identity, "", "换个声音") == (None, ["小安妮声音", "温柔女声"])
             assert profiles.resolve_request(identity, "温柔女声", "系统默认还是温柔女声")[0] is None
             await profiles.select(identity, SYSTEM, "chat")
         finally:
@@ -301,7 +342,7 @@ def test_realtime_voice_switch_follows_casual_requests_refusals_and_handed_back_
             client._create_turn("这个声音有点吵")  # no rule places it and no decision model is up
             asked = (await result_from_call(client, "vague", "select_voice", gentle_call))[0]
             assert asked["status"] == "rejected" and "问一句" in asked["instruction"]
-            assert set(client._voice_offer["options"]) == {"系统默认", "毒舌女声", "温柔女声"}
+            assert set(client._voice_offer["options"]) == {"小安妮声音", "毒舌女声", "温柔女声"}
             client._finish("completed")
 
             client._create_turn("你定吧")

@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {api,robotPath,sessionKey,type Session,type SpeechExpression} from './api';
 import {CustomSelect} from './custom-select';
 import {
@@ -43,15 +43,29 @@ const requestId=()=>crypto.randomUUID?.()??
   Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
 
 /** Reply language for this Chat or the whole robot. 自动跟随 = no saved preference,
- * so replies follow the user's language; a choice holds whatever the user speaks. */
+ * so replies follow the user's language; a choice holds whatever the user speaks.
+ * One compact trigger in the toolbar: the effective language (plus its scope when a
+ * preference holds); the popover keeps the full scope+value editing. */
 export function RoleLanguagePreference({robotId,session}:{robotId:string;session:Session|null}){
   const [reload,setReload]=useState(0);
   const {data}=useExpression(robotId,session,true,8000,reload);
   const [scope,setScope]=useState<PreferenceScope|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const [open,setOpen]=useState(false);
+  const wrapRef=useRef<HTMLDivElement|null>(null);
   const key=session?sessionKey(session):'';
-  useEffect(()=>{setScope(null);setError('');},[key]);
+  useEffect(()=>{setScope(null);setError('');setOpen(false);},[key]);
+  useEffect(()=>{
+    if(!open)return;
+    const onDown=(event:MouseEvent)=>{
+      if(wrapRef.current&&!wrapRef.current.contains(event.target as Node))setOpen(false);
+    };
+    const onKey=(event:globalThis.KeyboardEvent)=>{if(event.key==='Escape')setOpen(false);};
+    document.addEventListener('mousedown',onDown);
+    document.addEventListener('keydown',onKey);
+    return()=>{document.removeEventListener('mousedown',onDown);document.removeEventListener('keydown',onKey);};
+  },[open]);
   const saved=data?.language?.preferences;
   const active:PreferenceScope=scope??(saved?.chat?'chat':saved?.robot?'robot':'chat');
   const value=replyLanguageValue(saved?.[active]);
@@ -75,14 +89,39 @@ export function RoleLanguagePreference({robotId,session}:{robotId:string;session
   };
   const detail='本会话：'+replyLanguageLabel(saved?.chat)+'；本机器人：'+replyLanguageLabel(saved?.robot)+
     '。自动跟随：按用户说的语言回复；选定后不管用户说什么都用它回复，本轮明确要求换语言除外。'+
-    '本会话设置优先于本机器人设置。'+(error?' 保存失败：'+error:'');
+    '本会话设置优先于本机器人设置。点开可分别设置本会话与本机器人。'+(error?' 保存失败：'+error:'');
+  const effective=saved?.chat??saved?.robot??null;  // chat wins over robot: what replies actually use
+  const effectiveScope=saved?.chat?'本会话':saved?.robot?'机器人':'';
   return <div className="persona-live-switch" role="group" aria-label="回复语言" title={detail}>
-    <span>回复语言</span>
-    <CustomSelect ariaLabel="回复语言范围" value={active} disabled={!data||busy}
-      onChange={next=>setScope(next as PreferenceScope)}
-      options={[{value:'chat',label:'本会话'},{value:'robot',label:'本机器人'}]}/>
-    <CustomSelect ariaLabel="回复语言" value={value} disabled={!data||!session||busy}
-      onChange={next=>void apply(next)} options={options}/>
+    <span>语言</span>
+    <div ref={wrapRef} className={`custom-select-wrap lang-select-wrap ${open?'is-open':''}`}>
+      <button type="button" className="custom-select-trigger lang-trigger" disabled={!data||busy}
+        aria-label="回复语言" aria-haspopup="dialog" aria-expanded={open}
+        onClick={()=>setOpen(v=>!v)}>
+        <span className="custom-select-label">
+          {replyLanguageLabel(effective)}
+          {effectiveScope&&<span className="scope-meta">{effectiveScope}</span>}
+        </span>
+        <svg className="custom-select-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m6 9 6 6 6-6"/>
+        </svg>
+      </button>
+      {open&&<div className="lang-popover" role="dialog" aria-label="回复语言设置">
+        <div className="lang-popover-row">
+          <span className="lang-popover-cap">范围</span>
+          <CustomSelect ariaLabel="回复语言范围" value={active} disabled={!data||busy}
+            onChange={next=>setScope(next as PreferenceScope)}
+            options={[{value:'chat',label:'本会话'},{value:'robot',label:'本机器人'}]}/>
+        </div>
+        <div className="lang-popover-row">
+          <span className="lang-popover-cap">语言</span>
+          <CustomSelect ariaLabel="回复语言" value={value} disabled={!data||!session||busy}
+            onChange={next=>void apply(next)} options={options}/>
+        </div>
+        <p className="lang-popover-note">本会话设置优先于本机器人设置；改动立即保存。</p>
+      </div>}
+    </div>
     {error&&<span role="status" className="quality-note">语言未保存</span>}
   </div>;
 }

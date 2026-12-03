@@ -97,6 +97,7 @@ from annie_runtime.presence import DialoguePresence, canonical_wake_call
 from annie_runtime.repeat_guard import RepeatGuard, asked_again
 from annie_runtime.speaker_volume import VOLUME_MIN, volume_target
 from annie_runtime.speech_expression import EXPRESSION_HINT, ExpressionStream, StageDirections
+from annie_runtime.voice_profiles import SYSTEM_VOICE_NAME
 from annie_runtime.wakeword import WAKE_ADDRESS_INSTRUCTIONS, WakeAdmission
 
 logger = logging.getLogger(__name__)
@@ -2375,7 +2376,7 @@ class RealtimeRobot:
         if self.turn_identity != self.robot.session_state():
             raise ValueError("stale voice switch")
         if choice != "yes":
-            self._voice_offer = {"options": ["系统默认", *names], "at": time.monotonic(),
+            self._voice_offer = {"options": [SYSTEM_VOICE_NAME, *names], "at": time.monotonic(),
                                  "identity": dict(self.robot.session_state())}
             raise ValueError("voice selection requires explicit user request")
         return True

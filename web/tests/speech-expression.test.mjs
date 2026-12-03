@@ -120,6 +120,27 @@ test('reply language control writes the chosen scope; auto clears it',async()=>{
   assert.match(panel,/aria-label="回复语言"/);
 });
 
+test('toolbar shrinks to one line: merged language trigger, short labels, tight padding',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const panel=readFileSync(new URL('../src/speech-expression.tsx',import.meta.url),'utf8');
+  const css=readFileSync(new URL('../src/styles.css',import.meta.url),'utf8');
+  const workbench=readFileSync(new URL('../src/workbench.tsx',import.meta.url),'utf8');
+  const voice=readFileSync(new URL('../src/voice-settings.tsx',import.meta.url),'utf8');
+  // one trigger shows the effective language; scope+value editing lives in its popover
+  assert.match(panel,/saved\?\.chat\?\?saved\?\.robot\?\?null/);  // chat wins over robot
+  assert.match(panel,/effectiveScope=saved\?\.chat\?'本会话':saved\?\.robot\?'机器人':''/);
+  assert.match(panel,/lang-trigger/);
+  assert.match(panel,/aria-haspopup="dialog"/);
+  assert.match(panel,/role="dialog" aria-label="回复语言设置"/);
+  assert.match(panel,/ariaLabel="回复语言范围"/);  // both selects still exist, inside the popover
+  assert.match(panel,/<span>语言<\/span>/);
+  assert.match(workbench,/persona-live-switch">性格/);
+  assert.match(voice,/<span>音色<\/span>/);
+  assert.match(css,/\.stage-header-tools \.custom-select-trigger \{\n  padding: 5px 8px/);
+  assert.match(css,/\.lang-popover \{/);
+  assert.match(css,/\.scope-meta \{/);
+});
+
 test('compact workbench panel and role preference are identity scoped',async()=>{
   const {readFileSync}=await import('node:fs');
   const panel=readFileSync(new URL('../src/speech-expression.tsx',import.meta.url),'utf8');

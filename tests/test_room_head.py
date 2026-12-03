@@ -45,6 +45,17 @@ def test_the_older_head_yields_to_a_newer_one_only():
                                "head_name": "obj 娃娃小机器人"}
 
 
+
+def test_a_board_that_boots_before_its_wifi_shows_its_address_once_it_has_one():
+    # 181 (B) starts its service at boot, seconds before its Wi-Fi has an address.
+    addresses = iter([None, None, "192.168.1.181"])
+    head = head_module.Head("annie_b", "B机器人", find_address=lambda: next(addresses))
+    assert "address" not in head.active_message()["data"]  # only the host name for now
+    assert "address" not in head.active_message()["data"]
+    assert head.active_message()["data"]["address"] == "192.168.1.181"
+    assert head.ref()["address"] == "192.168.1.181"  # kept: no more lookups once found
+
+
 def test_head_options_are_opt_in_and_validated(monkeypatch):
     assert speaker.parse_args([]).head == ""  # a Windows test speaker never takes over
     monkeypatch.setenv("ROBOT_HEAD", "big_head")

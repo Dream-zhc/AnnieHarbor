@@ -1385,12 +1385,12 @@ def main(argv=None):
         if args.head:
             module = head_module()
             head = module.Head(args.head, args.head_name,
-                               address=module.local_address(args.host, args.port),
+                               find_address=lambda: module.local_address(args.host, args.port),
                                microphone=mic_input.name if mic_input else None,
                                speaker=speaker_name)
             head_identity = head.identity()
             logger.info("机器人头 %s（%s）。同一 Room 里后启动的头接管，先启动的自动停止。",
-                        head.head_name, head.address or head.host)
+                        head.head_name, head.ref()["address"] or head.host)
         module = mic_module()
         speaker_identity = None if playback is None else {
             **module.device_identity("speaker", speaker_name), **head_identity}

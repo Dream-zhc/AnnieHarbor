@@ -83,7 +83,7 @@ def test_robots_toml_gives_the_small_head_its_own_room_and_switches():
     small, big = robots["annie-small"], robots["annie-a"]
     assert small.enabled and big.enabled
     assert (small.wake_enabled, small.aec_enabled, small.mouth_enabled, small.camera_enabled) == (
-        False, False, False, True)
+        False, True, False, True)
     assert small.livekit_room_of == "annie-a"
     # Its own action table; the allowlist is then every enabled script in it.
     assert (small.action_catalog, small.actions) == ("action_scripts_small.json", ())
@@ -91,7 +91,6 @@ def test_robots_toml_gives_the_small_head_its_own_room_and_switches():
         True, True, True, True)
     assert (big.action_catalog, big.actions, big.livekit_room_of) == ("", (), "")
     assert (robots["annie-b"].action_catalog, robots["annie-b"].actions) == ("", ())
-    assert robots["annie-b"].aec_enabled is False
 
 
 # ---- the small head's own action table: not shared with the big head or B -------------

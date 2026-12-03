@@ -43,8 +43,8 @@ def _text(value, limit):
 
 
 class Head:
-    def __init__(self, head_id="", head_name="", *, address=None, microphone=None,
-                 speaker=None, clock=time.monotonic):
+    def __init__(self, head_id="", head_name="", *, address=None, find_address=None,
+                 microphone=None, speaker=None, clock=time.monotonic):
         self.clock = clock
         self.started = clock()
         self.instance_id = f"head-{uuid.uuid4().hex[:12]}"
@@ -52,6 +52,8 @@ class Head:
         self.head_id = _text(head_id, 40)
         self.head_name = _text(head_name, 40) or self.head_id or self.host
         self.address = address
+        # A board can boot before its Wi-Fi has an address: ref() keeps looking until it has one.
+        self.find_address = find_address
         self.started_at_ms = time.time_ns() // 1_000_000  # display only
         self.microphone = _text(microphone, 80)
         self.speaker = _text(speaker, 80)
@@ -64,6 +66,8 @@ class Head:
                 "head_name": self.head_name}
 
     def ref(self):
+        if self.address is None and self.find_address is not None:
+            self.address = self.find_address()
         return {"instance_id": self.instance_id, "head_id": self.head_id,
                 "head_name": self.head_name, "host": self.host, "address": self.address}
 

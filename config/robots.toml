@@ -20,6 +20,8 @@ audio_queue_capacity = 25
 audio_max_age_ms = 500
 aec_enabled = true
 
+# B：独立房间 roomv3，板子 192.168.1.181（2026-12-03 接入）。和小头一样不要唤醒词、不要嘴型，开云端 AEC；
+# 只有一路 LiveKit 画面，摄像头也和小头一样借大头的 LiveKit 房间。动作和大头一样用 action_scripts.json。
 [[robots]]
 robot_id = "annie-b"
 room_id = "roomv3"
@@ -31,6 +33,11 @@ queue_capacity = 16
 fake_delay_ms = 800
 audio_queue_capacity = 25
 audio_max_age_ms = 500
+wake_enabled = false
+aec_enabled = true
+mouth_enabled = false
+camera_enabled = true
+livekit_room_of = "annie-a"
 
 # 小头：独立房间 roomv4，不要唤醒词、不要嘴型，摄像头用大头的 LiveKit 房间。
 # 动作用自己的表 action_scripts_small.json（嵌入式给的 23 个），和大头、B 的 action_scripts.json 互不相通：

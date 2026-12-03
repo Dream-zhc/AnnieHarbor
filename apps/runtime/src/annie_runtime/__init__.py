@@ -949,6 +949,8 @@ class HarborRuntime:
         vision_look_decision: dict | None = None,
         camera_frames: dict | None = None,
         livekit: dict | None = None,
+        viseme_control_url: str | None = None,
+        viseme_socket_factory=None,
     ):
         if not configs or len({c.robot_id for c in configs}) != len(configs):
             raise ValueError("at least one config and unique robot_id values required")
@@ -1062,6 +1064,13 @@ class HarborRuntime:
         self.smallbrain_links = {}
         self.smallbrain_tasks = set()
         self._viseme_probe = None
+        # The mouth service serves only the rooms whose robot has mouth_enabled (12-03).
+        self.viseme_rooms = None
+        if viseme_control_url and room_server is not None:
+            from annie_runtime.viseme_rooms import VisemeRooms
+            self.viseme_rooms = VisemeRooms(
+                viseme_control_url, configs,
+                **({"socket_factory": viseme_socket_factory} if viseme_socket_factory else {}))
         self.realtime = {}
         if realtime_key:
             from annie_adapters.realtime import DEFAULT_URL, MODEL, QwenRealtimeSocket, validate_model
@@ -2050,6 +2059,8 @@ class HarborRuntime:
             for connection in connections:
                 connection.start()
         self._viseme_probe = asyncio.create_task(self._probe_viseme())
+        if self.viseme_rooms is not None:
+            self.viseme_rooms.start()
 
     def viseme_status(self):
         """External Windows tts_viseme liveness per Room, from its reb_sam viseme_health."""
@@ -2106,6 +2117,8 @@ class HarborRuntime:
         if self._viseme_probe is not None:
             self._viseme_probe.cancel()
             self._viseme_probe = None
+        if self.viseme_rooms is not None:
+            await self.viseme_rooms.close()
         if self.started:
             self.started = False
             for task in tuple(self.smallbrain_tasks):
@@ -2868,6 +2881,7 @@ class HarborRuntime:
             },
             # Mouth alignment runs as the standalone Windows tts_viseme service.
             "viseme": visemes,
+            "viseme_control": self.viseme_rooms.snapshot() if self.viseme_rooms else None,
             "capabilities": {
                 "brain": "fake",
                 "room": room_capability,

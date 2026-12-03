@@ -23,6 +23,7 @@ from annie_web import create_app
 
 from annie_runtime import HarborRuntime
 from annie_runtime.realtime import D3_MIN_LOOK_CONFIDENCE
+from annie_runtime.viseme_rooms import control_url
 
 # Physical scripts runnable without .env. Every motion users can name in
 # dialogue (decision_policy._MOTION_NAMES) is here: 摇头/往上看 were missing.
@@ -404,10 +405,12 @@ def main():
     )
     motions = motion_options(runtime_defaults.get("motions", {}), os.environ)
     robots = load_robots(root / "config/robots.toml")
+    room_server = load_room_server(root / "config/rooms.toml")
     runtime = HarborRuntime(
         robots,
         database,
-        load_room_server(root / "config/rooms.toml"),
+        room_server,
+        viseme_control_url=control_url(room_server.room_root),
         conversation_history_turns=runtime_defaults["conversation"]["history_turns"],
         realtime_history_turns=int(os.environ.get(
             "ANNIE_REALTIME_HISTORY_TURNS",

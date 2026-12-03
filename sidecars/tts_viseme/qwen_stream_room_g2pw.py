@@ -37,9 +37,15 @@ from forced_aligner_runtime import AlignedChar, QwenForcedAlignerRuntime
 
 DEFAULT_SAM_URL = "ws://192.168.1.47:8090/robot/room/reb_sam"
 DEFAULT_TTS_URL = "ws://192.168.1.47:8090/robot/room/reb_tts"
-# Annie V2 robots: A -> roomv2, B -> roomv3. Listened alongside the legacy room.
+# Annie V2 robots: A -> roomv2, B -> roomv3. Listened alongside the legacy room
+# until the annie brain says which rooms want mouths (below).
 DEFAULT_EXTRA_ROOMS = "roomv2,roomv3"
 EXTRA_ROOM_RE = re.compile(r"[A-Za-z0-9_-]+")
+# 12-03: the annie brain announces the robot rooms with mouth_enabled (robots.toml)
+# on this channel of A's server; extra rooms start and stop to follow it.
+CONTROL_ROOM = "annie"
+CONTROL_CHANNEL = "reb_viseme"
+MAX_BRAIN_ROOMS = 32
 DEFAULT_TEXT = "阿哦鹅衣乌鱼。阿姨今天和我一起出去，我觉得非常有趣。"
 ROOM_CONTROL_TYPES = frozenset({
     "welcome",
@@ -3369,6 +3375,12 @@ def parse_args() -> argparse.Namespace:
         help="comma-separated sibling rooms on project A's server; empty disables",
     )
     parser.add_argument(
+        "--control-url",
+        default=os.getenv("TTS_VISEME_CONTROL_URL"),
+        help="where the annie brain announces its mouth rooms; default A's server "
+             "/robot/annie/reb_viseme, empty stops following the brain",
+    )
+    parser.add_argument(
         "--conflict-policy",
         choices=["pypinyin", "g2pw"],
         default="pypinyin",
@@ -3434,6 +3446,102 @@ def sibling_room_url(url: str, room: str) -> str:
     return urlunsplit(parts._replace(path="/".join(segments)))
 
 
+def room_of(url: str) -> str:
+    """ws://host/robot/roomv2/reb_sam -> roomv2."""
+    segments = urlsplit(url).path.split("/")
+    return segments[-2] if len(segments) >= 3 else ""
+
+
+def control_url(args: argparse.Namespace) -> str:
+    """The brain's mouth-room channel on A's server; '' stops following the brain."""
+    if args.control_url is not None:
+        return args.control_url.strip()
+    parts = urlsplit(args.sam_url)
+    segments = parts.path.split("/")
+    if len(segments) < 3 or not segments[-1] or not segments[-2]:
+        raise ValueError(f"cannot derive the brain control channel from {args.sam_url}")
+    segments[-2:] = [CONTROL_ROOM, CONTROL_CHANNEL]
+    return urlunsplit(parts._replace(path="/".join(segments)))
+
+
+def _room_list(value: Any) -> Optional[List[str]]:
+    if (not isinstance(value, list) or len(value) > MAX_BRAIN_ROOMS
+            or not all(isinstance(room, str) and EXTRA_ROOM_RE.fullmatch(room) for room in value)):
+        return None
+    return sorted(set(value))
+
+
+class BrainRooms:
+    """Which extra rooms to serve: --extra-rooms until the annie brain says otherwise.
+
+    The brain announces viseme.rooms every few seconds: on = its robot rooms with
+    mouth_enabled, off = its other robot rooms. Rooms in off stop, rooms in on
+    start even if not listed at start, rooms it does not name keep the start
+    options. Project A/B rooms are never started or stopped here.
+    """
+
+    def __init__(self, static: Sequence[str], fixed: Sequence[str] = ()) -> None:
+        self.static = list(dict.fromkeys(static))
+        self.fixed = set(fixed)
+        self.on: Optional[List[str]] = None
+        self.off: List[str] = []
+        self.brain = ""
+        self.lock = threading.Lock()
+        self.changed = threading.Event()
+
+    def hear(self, obj: Dict[str, Any]) -> bool:
+        if obj.get("type") != "viseme.rooms":
+            return False
+        data = obj.get("data")
+        if not isinstance(data, dict) or data.get("sender") != "annie_brain":
+            return False
+        on, off = _room_list(data.get("on")), _room_list(data.get("off"))
+        if on is None or off is None or set(on) & set(off):
+            log("BRAIN_ROOMS", "ignored invalid announcement: "
+                + json.dumps(data, ensure_ascii=False)[:200])
+            return False
+        with self.lock:
+            if (on, off) == (self.on, self.off):
+                return False
+            self.on, self.off, self.brain = on, off, str(data.get("instance_id") or "")
+        viseme_log(f"brain {self.brain or '?'} mouth rooms on={','.join(on) or '-'} "
+                   f"off={','.join(off) or '-'}")
+        self.changed.set()
+        return True
+
+    def wanted(self) -> List[str]:
+        with self.lock:
+            rooms = list(self.static)
+            if self.on is not None:
+                rooms = [room for room in rooms if room not in self.off]
+                rooms += [room for room in self.on if room not in rooms]
+        return [room for room in rooms if room not in self.fixed]
+
+
+def reconcile_rooms(
+    running: Dict[str, Any],
+    wanted: Sequence[str],
+    start: Callable[[str], Any],
+    stop: Callable[[Any], None],
+) -> Tuple[List[str], List[str]]:
+    """Stop the room groups no longer wanted, then start the new ones."""
+    stopped = [room for room in running if room not in wanted]
+    for room in stopped:
+        stop(running.pop(room))
+    started = [room for room in wanted if room not in running]
+    for room in started:
+        running[room] = start(room)
+    return started, stopped
+
+
+def serving_message(rooms: Sequence[str], status: str) -> Dict[str, Any]:
+    """What this service really serves, answered on the brain's control channel."""
+    return {"type": "viseme.rooms.serving", "description": "嘴型服务正在出嘴型的房间",
+            "ts": now_ms(), "data": {"protocol_version": 1, "sender": "tts_viseme",
+                                     "pid": os.getpid(), "status": status,
+                                     "rooms": sorted(set(rooms))}}
+
+
 def main() -> int:
     args = parse_args()
     load_dotenv(args.env, override=False)
@@ -3443,6 +3551,7 @@ def main() -> int:
         return 0
 
     configs = room_configs(args)
+    brain_url = control_url(args)
 
     resolver = SharedG2P(args.conflict_policy)
 
@@ -3480,6 +3589,22 @@ def main() -> int:
             f"(singleton port {SINGLETON_PORT} busy)"
         ) from exc
 
+    fixed = [config for config in configs if config[0] in ("A", "B")]
+    plan = BrainRooms([name for name, _sam, _tts in configs if name not in ("A", "B")],
+                      fixed=[room_of(sam_url) for _name, sam_url, _tts in fixed])
+    serving: Dict[str, Any] = {"rooms": (), "status": "loading"}
+    control = None
+    if brain_url:
+        # Hear the brain while the models load, so the first rooms are already its rooms.
+        control = ReconnectingRoom(
+            brain_url, f"{CONTROL_ROOM}/{CONTROL_CHANNEL}", plan.hear,
+            outgoing=queue.Queue(maxsize=1),
+            heartbeat=lambda: serving_message(serving["rooms"], serving["status"]),
+            reconnect_min=args.reconnect_min, reconnect_max=args.reconnect_max,
+        )
+        control.start()
+        viseme_log(f"following the annie brain's mouth rooms on {brain_url}")
+
     forced_aligner = QwenForcedAlignerRuntime()
     viseme_log("loading Qwen3-ForcedAligner-0.6B once...")
     forced_aligner.load()
@@ -3498,29 +3623,55 @@ def main() -> int:
     viseme_log(f"forced aligner online warm ready {forced_aligner.describe()}")
     shared = SharedForcedAligner(forced_aligner)
 
-    groups = [
-        RoomPairRuntime(
+    def make_group(name: str, sam_url: str, tts_url: str) -> RoomPairRuntime:
+        return RoomPairRuntime(
             name, sam_url, tts_url, resolver, shared,
             reconnect_min=args.reconnect_min, reconnect_max=args.reconnect_max,
             observe_url=(os.getenv("TTS_VISEME_OBSERVE_URL") or "") if name == "A" else "",
         )
-        for name, sam_url, tts_url in configs
-    ]
+
+    def start_extra(room: str) -> RoomPairRuntime:
+        group = make_group(room, sibling_room_url(args.sam_url, room),
+                           sibling_room_url(args.tts_url, room))
+        viseme_log(f"[{room}] connecting {group.sam.url} / {group.tts.url}")
+        group.start()
+        return group
+
+    def follow_brain() -> None:
+        started, stopped = reconcile_rooms(extras, plan.wanted(), start_extra, RoomPairRuntime.stop)
+        serving["rooms"] = (*fixed_rooms, *extras)
+        if started or stopped:
+            viseme_log(f"mouth rooms now {','.join(serving['rooms']) or '-'}; "
+                       f"started={','.join(started) or '-'} stopped={','.join(stopped) or '-'}")
+
+    groups = [make_group(*config) for config in fixed]
+    fixed_rooms = tuple(room_of(group.sam.url) for group in groups)
+    extras: Dict[str, RoomPairRuntime] = {}
     try:
         for group in groups:
             viseme_log(f"[{group.name}] connecting {group.sam.url} / {group.tts.url}")
             group.start()
+        plan.changed.clear()
+        follow_brain()
+        serving["status"] = "ready"
         viseme_log(
-            f"listeners started; room pairs={len(groups)}, "
+            f"listeners started; room pairs={len(groups) + len(extras)}, "
             f"aligner instances=1, G2PW={resolver.engine}"
         )
         while True:
-            time.sleep(1.0)
+            if plan.changed.wait(1.0):
+                plan.changed.clear()
+                try:
+                    follow_brain()
+                except Exception as exc:
+                    log("BRAIN_ROOMS", f"could not follow the brain's rooms: {exc!r}")
     except KeyboardInterrupt:
         viseme_log("stopping")
     finally:
-        for group in groups:
+        for group in (*groups, *extras.values()):
             group.stop()
+        if control is not None:
+            control.stop()
         singleton.close()
     return 0
 

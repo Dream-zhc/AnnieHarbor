@@ -20,7 +20,7 @@ from tests.test_phase7_runtime import Publisher as ActionPublisher
 from tests.test_phase7_runtime import ready
 
 ROOT = Path(__file__).resolve().parents[1]
-CATALOG = ROOT / "config/action_scripts.json"  # the big head's and B's table
+CATALOG = ROOT / "config/action_scripts.json"  # the big head's table (B has its own since 12-03)
 SMALL_CATALOG = ROOT / "config/action_scripts_small.json"  # the small head's own table
 BIG_ALLOWLIST = ("agree_micro_nod", "look_left")  # the shared allowlist these tests give the big head
 ROOM_ROOT = "ws://localhost:1/robot"
@@ -90,7 +90,7 @@ def test_robots_toml_gives_the_small_head_its_own_room_and_switches():
     assert (big.wake_enabled, big.aec_enabled, big.mouth_enabled, big.camera_enabled) == (
         True, True, True, True)
     assert (big.action_catalog, big.actions, big.livekit_room_of) == ("", (), "")
-    assert (robots["annie-b"].action_catalog, robots["annie-b"].actions) == ("", ())
+    assert (robots["annie-b"].action_catalog, robots["annie-b"].actions) == ("action_scripts_b.json", ())
 
 
 # ---- the small head's own action table: not shared with the big head or B -------------
@@ -123,8 +123,7 @@ def test_the_big_heads_table_is_untouched_by_the_small_heads():
 def test_each_head_has_its_own_table_and_cannot_do_the_others_actions(tmp_path):
     actions = real_runtime(tmp_path).actions
     big, small = actions.catalog_for("annie-a"), actions.catalog_for("annie-small")
-    assert actions.catalog_for("annie-b") is big  # B has no table of its own: the shared one
-    assert small is not big
+    assert small is not big and actions.catalog_for("annie-b") not in (big, small)  # B: its own
     # One id on both heads, two durations: the small head's never reach the big head's.
     durations = {script: (big[script]["duration_ms"], small[script]["duration_ms"])
                  for script in ("look_left", "look_right", "look_up", "think_tilt")}
@@ -138,14 +137,13 @@ def test_each_head_has_its_own_table_and_cannot_do_the_others_actions(tmp_path):
         assert script not in actions.allowed("annie-small")
         with pytest.raises(ValueError, match="unknown or disabled"):
             resolve_action(small, script)
-    # ...and neither the big head nor B ever gets one that only the small head has.
+    # ...and the big head never gets one that only the small head has (B: tests/test_b_robot.py).
     small_only = set(small) - set(big)
     assert small_only == {"nod", "tilt_head_right", "tilt", "tilt_left", "look_down", "smile", "cry",
                           "sad", "smile_nod", "cry_look_down", "sad_look_down", "shake_cry",
                           "nod_look_down", "nod_serious"}
-    for robot_id in ("annie-a", "annie-b"):
-        assert actions.allowed(robot_id) == BIG_ALLOWLIST
-        assert not small_only & set(actions.allowed(robot_id))
+    assert actions.allowed("annie-a") == BIG_ALLOWLIST
+    assert not small_only & set(actions.allowed("annie-a"))
 
 
 def two_head_coordinator(tmp_path, name):
@@ -216,7 +214,8 @@ def test_the_health_view_lists_the_small_heads_whole_table_as_its_actions(tmp_pa
     robots = {item["robot_id"]: item for item in health["robots"]}
     assert robots["annie-small"]["switches"]["actions"] == list(SMALL_HEAD_ACTIONS)
     assert robots["annie-a"]["switches"]["actions"] == list(BIG_ALLOWLIST)
-    assert health["actions"]["robot_allowlists"] == {"annie-small": list(SMALL_HEAD_ACTIONS)}
+    assert health["actions"]["robot_allowlists"]["annie-small"] == list(SMALL_HEAD_ACTIONS)
+    assert "annie-a" not in health["actions"]["robot_allowlists"]  # the shared allowlist
 
 
 def test_a_robot_with_its_own_table_never_falls_back_to_the_shared_allowlist(tmp_path):

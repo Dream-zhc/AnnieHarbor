@@ -41,4 +41,5 @@ test('cloud-triggered actions display an action icon and badge next to 小安妮
   assert.match(workbench,/turn-action-icon/);
   assert.match(workbench,/🎭/);
   assert.match(workbench,/ACTION_SCRIPT_NAMES/);
+  assert.match(workbench,/nod:'点头',tilt_head_right:'右歪头',tuck_neck:'缩脖子'/);  // B's own ids
 });

@@ -22,7 +22,8 @@ const ADDRESSEE:Record<string,string>={
 const MOTION:Record<string,string>={
   none:'不做',surprise:'惊讶',smirk:'坏笑',proud:'得意',skeptical:'怀疑',shy:'害羞',
   agree_micro_nod:'点头',shake_head:'摇头',look_left:'看左边',look_right:'看右边',
-  look_up:'看上面',fast_double_blink:'眨眼',
+  look_up:'看上面',fast_double_blink:'眨眼',nod:'点头',tilt_head_right:'右歪头',
+  tilt_head_left:'左歪头',tuck_neck:'缩脖子',wink_left:'左眼 Wink',wink_right:'右眼 Wink',
 };
 
 const MODEL_NAME:Record<string,string>={

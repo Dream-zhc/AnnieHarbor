@@ -23,6 +23,12 @@ test('expressions name the chosen face and whether the model was asked',()=>{
     script:'agree_micro_nod',source:'explicit',text:'点个头'});
   assert.equal(named.detail,'用户点名，未调用模型');
   assert.equal(decisionEntry({seq:7,kind:'action.auto_decided',choice:'none',script:null}).outcome,'不做');
+  // B's own scripts (12-03) read in Chinese too, not as raw ids.
+  for(const [script,name] of [['nod','点头'],['tilt_head_right','右歪头'],['tilt_head_left','左歪头'],
+    ['tuck_neck','缩脖子'],['wink_right','右眼 Wink']]){
+    assert.equal(decisionEntry({seq:8,kind:'action.auto_decided',choice:script,script,source:'explicit'}).outcome,
+      '执行'+name);
+  }
 });
 
 test('recovered calls are listed; unrelated events are not',()=>{

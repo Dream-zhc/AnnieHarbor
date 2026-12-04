@@ -75,7 +75,7 @@ const ACTION_SCRIPT_NAMES:Record<string,string>={
   tilt_head_left:'左歪头',cross_eyes:'斗鸡眼',think_tilt:'思考倾',
   think_curious:'思考复合',fast_double_blink:'连眨两下',wink_left:'左眼 Wink',
   wink_right:'右眼 Wink',surprise:'惊讶',smirk:'坏笑',proud:'得意',
-  skeptical:'怀疑',shy:'害羞（脸部）',
+  skeptical:'怀疑',shy:'害羞（脸部）',nod:'点头',tilt_head_right:'右歪头',tuck_neck:'缩脖子',
   '喜':'喜悦','怒':'愤怒','哀':'悲伤','乐':'快乐','中':'中性',
 };
 

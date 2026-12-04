@@ -1,0 +1,13 @@
+{
+  "_doc": "B（annie-b）自己的动作表，robots.toml 里 action_catalog 指向它；只有 B 用，和大头的 action_scripts.json、小头的 action_scripts_small.json 互不相通，B 只能做这张表里的动作。id 和时长照 B 板嵌入式程序收云端动作的表（modules/motion/action_trigger_handler.py 的 SCRIPT_ID_TO_TAG、CATALOG_DURATION_MS）：板子只认这 8 个 script_id，别的一律当未知丢掉。端侧 tag 和云端 id 不同名的有 shake_head→shake、tilt_head_right→tilt、tilt_head_left→tilt_left、tuck_neck→retract。端侧还有 think_tilt、think_curious 两个预设，嵌入式没给云端 script_id，发了也会被丢掉，等嵌入式加上映射再补进来。说明取自嵌入式《云端触发对接-预设动作-reb_main》的动作表。",
+  "scripts": [
+    {"id":"nod","llm_id":1,"name":"点头","description":"缓慢点头。适合肯定、同意、确认、表示听懂或接受；否定、拒绝、明显疑问时不要选。","duration_ms":2200,"category":"primary","enabled":true},
+    {"id":"shake_head","llm_id":2,"name":"摇头","description":"缓慢左右摇头。适合否定、不同意、拒绝、劝阻或明确表示“不要/不是”；肯定和赞同时不要选。","duration_ms":3700,"category":"primary","enabled":true},
+    {"id":"tilt_head_right","llm_id":3,"name":"往右歪头","description":"缓慢向右歪头。适合疑惑、好奇、没听清、想确认或轻松观察；严肃警告和明确结论通常不需要。","duration_ms":1800,"category":"primary","enabled":true},
+    {"id":"tilt_head_left","llm_id":4,"name":"往左歪头","description":"缓慢向左歪头。适合疑惑、好奇、没听清、想确认或轻松观察；和往右歪头等价，任选一侧，一轮只选一个。","duration_ms":1800,"category":"primary","enabled":true},
+    {"id":"tuck_neck","llm_id":5,"name":"缩脖子","description":"缓慢低头缩一下。适合害羞、尴尬、被点破、轻微受惊或下意识躲一下的语境；正式说明和严肃安慰时不要乱用。","duration_ms":750,"category":"primary","enabled":true},
+    {"id":"fast_double_blink","llm_id":6,"name":"快速双眨","description":"双眼快速连眨两次。适合活泼、强调、示意“我在听”或轻松互动；严肃陈述时不要滥用。","duration_ms":550,"category":"micro","enabled":true},
+    {"id":"wink_left","llm_id":7,"name":"左眼 Wink","description":"左眼 wink 两次。适合俏皮、暗示、默契或半开玩笑；正式场合慎用。","duration_ms":520,"category":"special","enabled":true},
+    {"id":"wink_right","llm_id":8,"name":"右眼 Wink","description":"右眼 wink 两次。和左眼 Wink 一样，任选一侧，一轮只选一个。","duration_ms":520,"category":"special","enabled":true}
+  ]
+}

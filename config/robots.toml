@@ -21,7 +21,9 @@ audio_max_age_ms = 500
 aec_enabled = true
 
 # B：独立房间 roomv3，板子 192.168.1.181（2026-12-03 接入）。和小头一样不要唤醒词、不要嘴型，开云端 AEC；
-# 只有一路 LiveKit 画面，摄像头也和小头一样借大头的 LiveKit 房间。动作和大头一样用 action_scripts.json。
+# 只有一路 LiveKit 画面，摄像头也和小头一样借大头的 LiveKit 房间。
+# 动作用自己的表 action_scripts_b.json（B 板嵌入式收云端动作的 8 个 script_id，12-03 用户给定），
+# 和大头、小头的表互不相通：B 只能做自己表里的动作；表里启用的动作全部放行，所以这里不写 actions。
 [[robots]]
 robot_id = "annie-b"
 room_id = "roomv3"
@@ -38,9 +40,10 @@ aec_enabled = true
 mouth_enabled = false
 camera_enabled = true
 livekit_room_of = "annie-a"
+action_catalog = "action_scripts_b.json"
 
 # 小头：独立房间 roomv4，不要唤醒词、不要嘴型，摄像头用大头的 LiveKit 房间。
-# 动作用自己的表 action_scripts_small.json（嵌入式给的 23 个），和大头、B 的 action_scripts.json 互不相通：
+# 动作用自己的表 action_scripts_small.json（嵌入式给的 23 个），和大头的 action_scripts.json、B 的表互不相通：
 # 小头只能做自己表里的动作，同名 id 各按各的时长；表里启用的动作全部放行，所以这里不再写 actions。
 [[robots]]
 robot_id = "annie-small"

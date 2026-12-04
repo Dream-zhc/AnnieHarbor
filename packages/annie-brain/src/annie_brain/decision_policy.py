@@ -265,6 +265,7 @@ def _look(side, toward=None):
 
 _MOTION_NAMES = (
     ("agree_micro_nod", r"点(?:个|一下|下)?头"),
+    ("nod", r"点(?:个|一下|下)?头"),  # B and the small head nod with nod (12-03)
     ("shake_head", r"摇(?:个|一下|下)?头"),
     ("look_left", _look(r"左(?:边|手边|侧)", toward="左")),
     ("look_right", _look(r"右(?:边|手边|侧)", toward="右")),
@@ -272,6 +273,10 @@ _MOTION_NAMES = (
     ("fast_double_blink", r"眨(?:眨|两下|一下|个)?双?眼|眨两下"),
     ("listen_turn", r"侧耳(?:听|倾听)?|竖(?:起)?耳朵"),
     ("sniff_forward", r"嗅闻(?:寻源)?|闻(?:一)?闻|嗅(?:一)?嗅"),
+    # B's own table (12-03), the phrases its board's local commands use; left before the bare 歪头.
+    ("tilt_head_left", r"(?:往|向|朝)左边?歪|左边?歪头|歪(?:个|一下|下)?头(?:往|向|朝)?左"),
+    ("tilt_head_right", r"(?:往|向|朝)右边?歪|右边?歪头|歪(?:歪|个|一下|下)?头"),
+    ("tuck_neck", r"缩(?:个|一下|下)?脖子"),
 )
 LOOK_SCRIPTS = ("look_left", "look_right", "look_up")
 # "转头看看" names no side; "旋转头了吗" is a question, not a request.

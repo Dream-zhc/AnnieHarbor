@@ -121,6 +121,19 @@ def test_verdicts_need_confidence_and_concrete_choices():
     assert explicit_motion("闻一闻", named) == "sniff_forward"
     assert explicit_motion("做一个侧耳听", allowed) is None  # not enabled
     assert explicit_motion("做一个嗅闻寻源动作", allowed) is None  # not enabled
+    # B's own table (12-03) nods, tilts and tucks under its board's ids; the big head keeps its own.
+    b = ("nod", "shake_head", "tilt_head_right", "tilt_head_left", "tuck_neck", "fast_double_blink",
+         "wink_left", "wink_right")
+    assert explicit_motion("点个头", b) == explicit_motion("点点头", b) == "nod"
+    assert explicit_motion("点个头", allowed + ("nod",)) == "agree_micro_nod"
+    assert explicit_motion("摇摇头", b) == "shake_head"
+    for text in ("歪个头", "歪歪头", "歪一下头", "往右歪一下", "右边歪头"):
+        assert explicit_motion(text, b) == "tilt_head_right", text
+    for text in ("往左歪头", "向左歪一下", "左边歪头", "歪头左边"):
+        assert explicit_motion(text, b) == "tilt_head_left", text
+    assert explicit_motion("缩一下脖子", b) == explicit_motion("缩脖子", b) == "tuck_neck"
+    assert explicit_motion("别歪头了", b) is None and explicit_motion("不要缩脖子", b) is None
+    assert explicit_motion("歪个头", allowed) is None and explicit_motion("缩脖子", allowed) is None
     state = addressee_state(utterance="x" * 900, recent_lines=[str(i) for i in range(20)],
                             seconds_since_reply=3.7, robot_asked=True)
     assert len(state["当前这句话"]) == 300 and len(state["最近对话"]) == 6

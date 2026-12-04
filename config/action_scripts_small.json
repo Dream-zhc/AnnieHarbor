@@ -1,5 +1,5 @@
 {
-  "_doc": "小头（annie-small）自己的动作表，robots.toml 里 action_catalog 指向它；只有小头用，和 action_scripts.json（大头、B）互不相通：同一个 id 在两张表里各按各的名称、说明和时长，小头只能做这张表里的动作。嵌入式给什么就写什么，已有的 id 直接覆盖，没有的追加。tilt、tilt_left、sad、sad_look_down、nod_serious 与 tilt_head_right、tilt_head_left、cry、cry_look_down、nod_look_down 名称和时长相同（嵌入式清单里的同动作别名），名称相同让系统提示里的“你能做的动作”不重复列出。",
+  "_doc": "小头（annie-small）自己的动作表，robots.toml 里 action_catalog 指向它；只有小头用，和大头的 action_scripts.json、B 的 action_scripts_b.json 互不相通：同一个 id 在两张表里各按各的名称、说明和时长，小头只能做这张表里的动作。嵌入式给什么就写什么，已有的 id 直接覆盖，没有的追加。tilt、tilt_left、sad、sad_look_down、nod_serious 与 tilt_head_right、tilt_head_left、cry、cry_look_down、nod_look_down 名称和时长相同（嵌入式清单里的同动作别名），名称相同让系统提示里的“你能做的动作”不重复列出。",
   "scripts": [
     {"id":"shake_head","llm_id":1,"name":"摇头","description":"明确否定、不同意、拒绝、劝阻、不是这样时使用。","duration_ms":3700,"category":"primary","enabled":true},
     {"id":"nod","llm_id":2,"name":"点头","description":"明显点头，表示同意、肯定、答应、听懂或打招呼时使用。","duration_ms":2200,"category":"primary","enabled":true},

@@ -1,0 +1,256 @@
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-small/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-small/speech-expression HTTP/1.1" 200 OK
+2026-12-03 21:01:34,994 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-03 21:01:35,086 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-small/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-small/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-small/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-small/inner-life HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-small/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-small/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-small/voices HTTP/1.1" 200 OK
+2026-12-03 21:01:37,018 INFO annie_runtime.realtime turn_latency robot=annie-b model=qwen-audio-3.1-realtime-plus turn=93a0a24cb4ce4a4db6bf44f8f1292c49 input=audio status=completed endpoint_to_asr_final_ms=103.75 endpoint_to_first_text_ms=12664.82 asr_final_to_first_text_ms=12561.08 llm_request_to_first_text_ms=None tool_calls=0 reply_chars=28
+2026-12-03 21:01:37,090 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-03 21:01:37,091 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-03 21:01:37,091 INFO annie_runtime.realtime auto_expression robot=annie-b turn=93a0a24cb4ce4a4db6bf44f8f1292c49 choice=none confidence=0.51 accepted=False source=decision_model model=decision-model-preview latency_ms=76.1
+2026-12-03 21:01:37,091 INFO annie_runtime.realtime auto_expression_dropped robot=annie-b turn=93a0a24cb4ce4a4db6bf44f8f1292c49 script=None speech_turn=93a0a24cb4ce4a4db6bf44f8f1292c49 identity_match=True generation=295 robot_generation=295 pending=False
+2026-12-03 21:01:37,094 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+2026-12-03 21:01:37,182 INFO annie_runtime.realtime turn_people robot=annie-b turn=f899f4dc9849490da7728d86edcec367 here=0 speaker=unknown candidates=2
+2026-12-03 21:01:37,182 INFO annie_runtime.realtime turn_started robot=annie-b turn=f899f4dc9849490da7728d86edcec367 input=audio source=user cause=asr_final item=None chars=17 input_lost_frames=0 asr_text_ms=1 deltas=4
+2026-12-03 21:01:37,251 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-03 21:01:37,252 INFO annie_runtime.realtime absent_person_check robot=annie-b turn=f899f4dc9849490da7728d86edcec367 choice=present confidence=0.24 model=decision-model-preview ms=68
+2026-12-03 21:01:37,256 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-03 21:01:37,257 INFO annie_runtime.realtime vision_intent_decision robot=annie-b turn=f899f4dc9849490da7728d86edcec367 judge=decision model=decision-model-preview choice=up confidence=0.6 accepted=True script=look_up image=False frame_age_ms=None latency_ms=74.4 error=None stale=False text='小安妮，你看看，那算了，你看不见。'
+2026-12-03 21:01:37,357 INFO annie_runtime.realtime tts_latency robot=annie-b turn=93a0a24cb4ce4a4db6bf44f8f1292c49 connection=reused connect_ms=0.0 tts_submit_to_pcm_ms=328.01 run_to_first_pcm_ms=341.69 first_text_to_room_ms=343.16 endpoint_to_room_ms=13007.98
+2026-12-03 21:01:37,394 INFO annie_runtime.realtime speaker_latency robot=annie-b turn=93a0a24cb4ce4a4db6bf44f8f1292c49 endpoint_to_speaker_start_ms=13045.32 room_to_speaker_start_ms=37.34
+2026-12-03 21:01:37,399 INFO annie_runtime.cloud_aec cloud_aec status=unverified_or_stale_reference processed=1044 bypassed=27769 missing_reference=14 receipts=222 drops=0 errors=0 receipt_age_ms=4
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-small/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-small/room-observations HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-small/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-small/speech-expression HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-small/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-small/realtime HTTP/1.1" 200 OK
+2026-12-03 21:01:39,408 INFO annie_runtime.cloud_aec cloud_aec status=reference_aligned processed=1144 bypassed=27770 missing_reference=15 receipts=242 drops=0 errors=0 receipt_age_ms=34
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/session HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/conversations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/social-state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/persona-instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57491 - "GET /api/robots/annie-b/actions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57491 - "GET /api/robots/annie-b/realtime/stream?after=0 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+2026-12-03 21:01:42,142 INFO annie_runtime.realtime vision_intent robot=annie-b turn=f899f4dc9849490da7728d86edcec367 script=look_up receipt=timeout action_wait_ms=2516 status=failed route=cloud model= error=no_frame vision_wait_ms=2368 vision_latency_ms=2358 total_ms=4885
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:01:42,382 INFO annie_runtime.cloud_aec cloud_aec status=speaker_inactive processed=1292 bypassed=27771 missing_reference=15 receipts=272 drops=0 errors=0 receipt_age_ms=None
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:01:42,615 INFO annie_runtime.realtime turn_latency robot=annie-b model=qwen-audio-3.1-realtime-plus turn=f899f4dc9849490da7728d86edcec367 input=audio status=completed endpoint_to_asr_final_ms=210.6 endpoint_to_first_text_ms=5384.55 asr_final_to_first_text_ms=5173.95 llm_request_to_first_text_ms=213.97 tool_calls=0 reply_chars=28
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /health HTTP/1.1" 200 OK
+2026-12-03 21:01:42,665 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-03 21:01:42,687 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-03 21:01:42,825 INFO annie_runtime.realtime tts_latency robot=annie-b turn=f899f4dc9849490da7728d86edcec367 connection=reused connect_ms=0.0 tts_submit_to_pcm_ms=451.87 run_to_first_pcm_ms=465.33 first_text_to_room_ms=468.0 endpoint_to_room_ms=5852.55
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:01:42,873 INFO annie_runtime.realtime speaker_latency robot=annie-b turn=f899f4dc9849490da7728d86edcec367 endpoint_to_speaker_start_ms=5900.35 room_to_speaker_start_ms=47.8
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:01:44,386 INFO annie_runtime.cloud_aec cloud_aec status=reference_aligned processed=1367 bypassed=27796 missing_reference=17 receipts=288 drops=0 errors=0 receipt_age_ms=43
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+2026-12-03 21:01:48,004 INFO annie_runtime.cloud_aec cloud_aec status=speaker_inactive processed=1547 bypassed=27797 missing_reference=17 receipts=325 drops=0 errors=0 receipt_age_ms=None
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /health HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55235 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     192.168.1.47:61163 - "GET /api/robots/annie-a/inputs HTTP/1.1" 200 OK
+INFO:     192.168.1.47:55855 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /health HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     192.168.1.47:61163 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     192.168.1.47:61163 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:61163 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     192.168.1.47:61163 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:61163 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:02:05,331 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:61163 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+2026-12-03 21:02:06,519 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:02:08,371 INFO annie_runtime.realtime turn_people robot=annie-b turn=097720fdea6f43fd98a398c6a30ffc4a here=0 speaker=unknown candidates=2
+2026-12-03 21:02:08,371 INFO annie_runtime.realtime turn_started robot=annie-b turn=097720fdea6f43fd98a398c6a30ffc4a input=audio source=user cause=text_before_turn:resp_Qo9WWNHxKBYo9ZmDYtA6F item=item_FJLzIJs3ELwBYZvq3TUja chars=0 input_lost_frames=0 asr_text_ms=2 deltas=8
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:02:08,439 INFO annie_runtime.realtime turn_latency robot=annie-b model=qwen-audio-3.1-realtime-plus turn=097720fdea6f43fd98a398c6a30ffc4a input=audio status=completed endpoint_to_asr_final_ms=62.11 endpoint_to_first_text_ms=62.22 asr_final_to_first_text_ms=0.11 llm_request_to_first_text_ms=None tool_calls=0 reply_chars=40
+2026-12-03 21:02:08,463 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-03 21:02:08,465 INFO annie_runtime.realtime auto_expression robot=annie-b turn=097720fdea6f43fd98a398c6a30ffc4a choice=none confidence=0.74 accepted=False source=decision_model model=decision-model-preview latency_ms=83.0
+2026-12-03 21:02:08,465 INFO annie_runtime.realtime auto_expression_dropped robot=annie-b turn=097720fdea6f43fd98a398c6a30ffc4a script=None speech_turn=097720fdea6f43fd98a398c6a30ffc4a identity_match=True generation=295 robot_generation=295 pending=False
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:02:08,496 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/conversations/phase3-chat?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:02:09,132 INFO annie_runtime.realtime tts_latency robot=annie-b turn=097720fdea6f43fd98a398c6a30ffc4a connection=reused connect_ms=0.0 tts_submit_to_pcm_ms=742.74 run_to_first_pcm_ms=756.46 first_text_to_room_ms=760.39 endpoint_to_room_ms=822.61
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+2026-12-03 21:02:09,175 INFO annie_runtime.realtime speaker_latency robot=annie-b turn=097720fdea6f43fd98a398c6a30ffc4a endpoint_to_speaker_start_ms=864.79 room_to_speaker_start_ms=42.18
+INFO:     192.168.1.47:51777 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+2026-12-03 21:02:09,190 INFO annie_runtime.cloud_aec cloud_aec status=unverified_or_stale_reference processed=1547 bypassed=28855 missing_reference=18 receipts=326 drops=0 errors=0 receipt_age_ms=15
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55368 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55134 - "GET /api/robots/annie-b/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55192 - "GET /api/robots/annie-b/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55136 - "GET /api/robots/annie-b/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55133 - "GET /api/robots/annie-b/realtime HTTP/1.1" 200 OK

@@ -5,7 +5,9 @@ import importlib.util
 import json
 import logging
 import math
+import queue
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -379,3 +381,383 @@ def test_a_lost_microphone_says_goodbye_and_exits_for_a_restart(monkeypatch):
     assert result == "device_lost"
     stopped = next(m for m in heard if m["type"] == "mic.capture.stopped")
     assert stopped["data"]["reason"] == "device_lost"
+
+
+# ---- 12-04: the microphone may be plugged in and out; the speaker plays on ----------------
+class Args:
+    def __init__(self, **values):
+        defaults = {"no_speaker": False, "mic": True, "device": "DOV", "mic_device": "USB Composite",
+                    "mic_channel": 0, "prebuffer_ms": 180, "progress_ms": 100, "volume": 100,
+                    "volume_file": "/nonexistent/.speaker-volume", "hardware_volume": None}
+        self.__dict__.update({**defaults, **values})
+
+
+def fake_cards(monkeypatch, present):
+    """resolve/open fakes: present is the set of kinds ("output", "input") plugged in."""
+    opened = []
+
+    def resolve(spec, kind="output"):
+        if kind not in present:
+            raise mic.DeviceUnavailable(f"{'输出' if kind == 'output' else '输入'}设备“{spec}”匹配到 0 个")
+        return 1 if kind == "output" else 2
+
+    class Input:
+        name = "USB Composite Device: Audio (hw:1,0)"
+        rate, channels, capture = 48000, 1, None
+
+        def __init__(self, *_args):
+            opened.append("mic")
+
+        def stop(self):
+            opened.append("mic stopped")
+
+        def close(self):
+            opened.append("mic closed")
+
+    class Output:
+        def stop(self):
+            opened.append("speaker stopped")
+
+        def close(self):
+            opened.append("speaker closed")
+
+    monkeypatch.setattr(speaker, "resolve_device", resolve)
+    monkeypatch.setattr(speaker, "device_description", lambda device: ("DOV: USB Audio (hw:2,0)", 48000))
+    monkeypatch.setattr(speaker, "start_stream", lambda *a: opened.append("speaker") or Output())
+    monkeypatch.setattr(speaker, "import_sounddevice", lambda: None)
+    monkeypatch.setattr(mic, "MicInput", Input)
+    return opened
+
+
+def test_a_speaker_starts_alone_while_its_microphone_is_unplugged(monkeypatch, caplog):
+    opened = fake_cards(monkeypatch, {"output"})
+    with caplog.at_level(logging.WARNING, logger="speaker"):
+        playback, name, _store, mic_input, streams = speaker.open_devices(Args(), queue.Queue())
+    assert playback is not None and name.startswith("DOV") and mic_input is None
+    assert opened == ["speaker"] and len(streams) == 1
+    assert any("先只开扬声器" in record.getMessage() for record in caplog.records)
+    # With the microphone there both open, as before.
+    opened = fake_cards(monkeypatch, {"output", "input"})
+    assert speaker.open_devices(Args(), queue.Queue())[3] is not None and opened == ["speaker", "mic"]
+
+
+def test_a_microphone_starts_alone_while_its_speaker_is_unplugged_and_does_not_touch_hardware_volume(
+    monkeypatch, caplog,
+):
+    opened = fake_cards(monkeypatch, {"input"})
+    hw_calls = []
+    monkeypatch.setattr(speaker, "set_hardware_volume", lambda *a, **kw: hw_calls.append(a))
+    with caplog.at_level(logging.WARNING, logger="speaker"):
+        playback, name, store, mic_input, streams = speaker.open_devices(
+            Args(hardware_volume=85), queue.Queue())
+    assert playback is None and name is None and store is None and mic_input is not None
+    assert opened == ["mic"] and len(streams) == 1
+    assert hw_calls == []  # speaker absent: hardware volume must never touch another card
+    assert any("先只开麦克风" in record.getMessage() for record in caplog.records)
+    # Neither card present, or a single-device board missing its only card, still waits.
+    opened = fake_cards(monkeypatch, set())
+    with pytest.raises(mic.DeviceUnavailable, match="输出设备.*输入设备"):
+        speaker.open_devices(Args(), queue.Queue())
+    with pytest.raises(mic.DeviceUnavailable, match="输入设备"):
+        speaker.open_devices(Args(no_speaker=True), queue.Queue())
+    with pytest.raises(mic.DeviceUnavailable, match="输出设备"):
+        speaker.open_devices(Args(mic=False), queue.Queue())
+    assert opened == []
+
+
+def test_a_head_missing_its_mic_or_speaker_never_takes_a_room_another_head_is_using(monkeypatch):
+    opened = fake_cards(monkeypatch, {"output"})
+    asked = []
+
+    def busy():
+        asked.append(1)
+        return True
+
+    with pytest.raises(mic.DeviceUnavailable, match="另一个机器人头"):
+        speaker.open_devices(Args(), queue.Queue(), room_busy=busy)
+    assert asked == [1] and opened == []  # the speaker is not opened and closed on every retry
+    assert speaker.open_devices(Args(), queue.Queue(), room_busy=lambda: False)[0] is not None
+    # Same when the speaker is missing and only the microphone is present.
+    opened = fake_cards(monkeypatch, {"input"})
+    with pytest.raises(mic.DeviceUnavailable, match="另一个机器人头"):
+        speaker.open_devices(Args(), queue.Queue(), room_busy=busy)
+    assert asked == [1, 1] and opened == []
+    assert speaker.open_devices(Args(), queue.Queue(), room_busy=lambda: False)[3] is not None
+    # A board with both cards never even asks.
+    fake_cards(monkeypatch, {"output", "input"})
+    speaker.open_devices(Args(), queue.Queue(), room_busy=lambda: asked.append(2))
+    assert asked == [1, 1]
+
+
+def test_whether_another_head_uses_the_room_is_heard_on_reb_voice():
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+
+    async def run():
+        room = FakeRoom()
+        server = await serve(room.handler, "127.0.0.1", 0)
+        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/robot/roomv2/reb_voice"
+        try:
+            quiet = await speaker.room_has_other_head(url, "roomv2", listen=.3)
+            async with connect(url, proxy=None) as other:
+                await other.recv()  # WELCOME
+                announce = asyncio.create_task(announce_every(other, .1))
+                try:
+                    used = await speaker.room_has_other_head(url, "roomv2", listen=.5)
+                finally:
+                    announce.cancel()
+                    await asyncio.gather(announce, return_exceptions=True)
+        finally:
+            server.close()
+            await server.wait_closed()
+        gone = await speaker.room_has_other_head(url, "roomv2", listen=.3)
+        return quiet, used, gone
+
+    async def announce_every(ws, interval):
+        while True:
+            await ws.send(json.dumps({"type": "robot.head.active", "data": {
+                "sender": "room_audio", "instance_id": "head-other", "active_for_ms": 5000}}))
+            await asyncio.sleep(interval)
+
+    quiet, used, gone = asyncio.run(run())
+    assert (quiet, used) == (False, True)
+    assert gone is True  # a Room it cannot reach counts as in use: wait rather than take it
+
+
+def test_a_plugged_in_card_is_probed_at_once_and_taken_after_the_speaker_goes_idle():
+    async def run():
+        now, cards, idle, probes = [0.0], ["0 [duplexaudio ]"], [False], []
+
+        async def probe():
+            probes.append(now[0])
+            return len(probes) >= 2  # busy for a moment right after it appears
+
+        async def tick():
+            for _ in range(400):
+                await asyncio.sleep(0)
+                now[0] += .25
+                if now[0] == 3:
+                    cards[0] += "\n1 [Device ]: USB-Audio - USB Composite Device"
+                if now[0] == 20:
+                    idle[0] = True
+
+        clock = asyncio.create_task(tick())
+        await speaker.wait_for_card(probe, lambda: idle[0], poll=0, every=30, burst=2, quiet=1.5,
+                                    cards=lambda: cards[0], clock=lambda: now[0],
+                                    sleep=lambda _s: asyncio.sleep(0))
+        done_at = now[0]
+        clock.cancel()
+        return probes, done_at
+
+    probes, done_at = asyncio.run(run())
+    assert probes[0] == 3  # the card list changed: probed at once, not after 30 s
+    assert probes[1] - probes[0] <= 2.25  # tried again soon while it settles
+    assert 21.5 <= done_at <= 22.25  # waited until the speaker was idle for 1.5 s
+
+
+def test_without_a_card_list_change_the_probe_still_runs_now_and_then():
+    async def run():
+        now, probes = [0.0], []
+
+        async def probe():
+            probes.append(now[0])
+            return len(probes) == 2
+
+        async def tick():
+            for _ in range(1000):
+                await asyncio.sleep(0)
+                now[0] += .5
+
+        clock = asyncio.create_task(tick())
+        await speaker.wait_for_card(probe, lambda: True, poll=0, every=30, quiet=0,
+                                    cards=lambda: "same", clock=lambda: now[0],
+                                    sleep=lambda _s: asyncio.sleep(0))
+        clock.cancel()
+        return probes
+
+    assert asyncio.run(run()) == [30.0, 60.0]
+
+
+def test_an_unplugged_microphone_is_let_go_while_the_speaker_plays_on(monkeypatch):
+    """Unplug: only the microphone stops. Plug back in: restart once to take it, when idle."""
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+
+    monkeypatch.setattr(mic, "NO_DATA_REPORTS", 2)
+    monkeypatch.setattr(speaker, "CARD_POLL_SECONDS", .05)
+    monkeypatch.setattr(speaker, "PROBE_EVERY_SECONDS", .1)
+    monkeypatch.setattr(speaker, "IDLE_BEFORE_RESTART_SECONDS", .2)
+    monkeypatch.setattr(speaker, "alsa_cards", lambda: "0 [CD002AUDIO ]")
+
+    async def run():
+        room = FakeRoom()
+        server = await serve(room.handler, "127.0.0.1", 0)
+        root = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/robot"
+        heard, plugged, lost = [], asyncio.Event(), []
+        playback = speaker.Playback(48000)
+        head = speaker.head_module().Head("annie_b", "B机器人", microphone="USB Composite",
+                                         speaker="CD002")
+
+        async def callbacks():  # the speaker's output callback keeps running
+            while True:
+                playback.callback_at = time.monotonic()
+                await asyncio.sleep(.05)
+
+        async def probe():
+            return plugged.is_set()
+
+        try:
+            async with connect(f"{root}/roomv3/reb_voice", proxy=None) as listener:
+                await listener.recv()  # WELCOME
+                await listener.send(json.dumps({"type": "SUBSCRIBE", "data": {"types": ["*"]}}))
+                await listener.recv()  # ACK
+                ticking = asyncio.create_task(callbacks())
+                capture = mic.MicCapture(16000)  # unplugged: no more data
+                serving = asyncio.create_task(speaker.serve(
+                    f"{root}/roomv3/reb_tts", f"{root}/roomv3/reb_voice", "roomv3", playback,
+                    queue.Queue(), speaker_identity=mic.device_identity("speaker", "CD002"),
+                    mic=(f"{root}/roomv3/reb_mic", capture,
+                         mic.device_identity("microphone", "USB Composite")),
+                    head=head, watch_devices=True, mic_probe=probe,
+                    on_mic_lost=lambda: lost.append(1)))
+                async with asyncio.timeout(8):
+                    while not any(m["type"] == "mic.capture.stopped" for m in heard):
+                        heard.append(json.loads(await listener.recv()))
+                    stopped = [m for m in heard if m["type"] == "mic.capture.stopped"]
+                    after = len(heard)
+                    while len([m for m in heard[after:] if m["type"] == "robot.head.active"]) < 2:
+                        heard.append(json.loads(await listener.recv()))
+                still_serving = not serving.done()
+                plugged.set()
+                result = await asyncio.wait_for(serving, 5)
+                ticking.cancel()
+        finally:
+            server.close()
+            await server.wait_closed()
+        return stopped, heard[after:], still_serving, lost, result, head
+
+    stopped, later, still_serving, lost, result, head = asyncio.run(run())
+    assert stopped[0]["data"]["reason"] == "device_lost" and lost == [1]
+    assert still_serving  # the speaker went on after the microphone was gone
+    heads = [m for m in later if m["type"] == "robot.head.active"]
+    assert heads and all("microphone" not in m["data"] for m in heads)  # the brain sees it gone
+    assert "speaker" in heads[-1]["data"] and head.microphone is None
+    assert result == "device_changed"  # plugged back in: start again to take it
+
+
+def test_a_speaker_lost_together_with_its_microphone_still_restarts(monkeypatch):
+    """The big head's hub resets on every plug: both cards vanish, so the program starts again."""
+    from websockets.asyncio.server import serve
+
+    monkeypatch.setattr(mic, "NO_DATA_REPORTS", 2)
+
+    async def run():
+        room = FakeRoom()
+        server = await serve(room.handler, "127.0.0.1", 0)
+        root = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/robot"
+        try:
+            async def never():
+                return False
+
+            return await asyncio.wait_for(speaker.serve(
+                f"{root}/roomv2/reb_tts", f"{root}/roomv2/reb_voice", "roomv2",
+                speaker.Playback(48000), queue.Queue(),
+                speaker_identity=mic.device_identity("speaker", "DOV"),
+                mic=(f"{root}/roomv2/reb_mic", mic.MicCapture(16000),
+                     mic.device_identity("microphone", "USB Composite")),
+                watch_devices=True, mic_probe=never), 12)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    assert asyncio.run(run()) == "device_lost"  # no output callbacks either
+
+
+def test_the_probes_open_a_missing_card_in_a_fresh_process(monkeypatch):
+    opened = fake_cards(monkeypatch, {"input"})
+    assert speaker.main(["--probe-mic", "USB Composite"]) == 0
+    assert opened == ["mic", "mic stopped", "mic closed"]
+    assert speaker.main(["--probe-speaker", "CD002"]) == 1
+    opened = fake_cards(monkeypatch, {"output"})
+    assert speaker.main(["--probe-speaker", "CD002"]) == 0
+    assert opened == ["speaker", "speaker stopped", "speaker closed"]
+    fake_cards(monkeypatch, set())
+    assert speaker.main(["--probe-mic", "USB Composite"]) == 1
+    assert speaker.main(["--probe-speaker", "CD002"]) == 1
+
+
+def test_a_microphone_running_alone_restarts_once_its_speaker_is_plugged_in(monkeypatch):
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+
+    monkeypatch.setattr(speaker, "CARD_POLL_SECONDS", .05)
+    monkeypatch.setattr(speaker, "PROBE_EVERY_SECONDS", .1)
+    monkeypatch.setattr(speaker, "IDLE_BEFORE_RESTART_SECONDS", .1)
+    monkeypatch.setattr(speaker, "alsa_cards", lambda: "0 [Device ]")
+
+    async def run():
+        room = FakeRoom()
+        server = await serve(room.handler, "127.0.0.1", 0)
+        root = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/robot"
+        heard, plugged = [], asyncio.Event()
+        head = speaker.head_module().Head("annie_b", "B机器人", microphone="USB Composite")
+        capture = mic.MicCapture(16000)
+        chunk = np.full((320, 1), 0.01, dtype=np.float32)
+        capture.feed(chunk)
+
+        async def feeding():
+            while True:
+                capture.feed(chunk)
+                await asyncio.sleep(.05)
+
+        async def probe():
+            return plugged.is_set()
+
+        try:
+            async with connect(f"{root}/roomv3/reb_voice", proxy=None) as listener:
+                await listener.recv()  # WELCOME
+                await listener.send(json.dumps({"type": "SUBSCRIBE", "data": {"types": ["*"]}}))
+                await listener.recv()  # ACK
+                feed = asyncio.create_task(feeding())
+                serving = asyncio.create_task(speaker.serve(
+                    f"{root}/roomv3/reb_tts", f"{root}/roomv3/reb_voice", "roomv3", None,
+                    queue.Queue(),
+                    mic=(f"{root}/roomv3/reb_mic", capture,
+                         mic.device_identity("microphone", "USB Composite")),
+                    head=head, watch_devices=True, speaker_probe=probe))
+                async with asyncio.timeout(5):
+                    while not any(m["type"] == "robot.head.active" for m in heard):
+                        heard.append(json.loads(await listener.recv()))
+                plugged.set()
+                result = await asyncio.wait_for(serving, 5)
+                feed.cancel()
+        finally:
+            server.close()
+            await server.wait_closed()
+        return heard, result
+
+    heard, result = asyncio.run(run())
+    heads = [m for m in heard if m["type"] == "robot.head.active"]
+    assert heads and "microphone" in heads[-1]["data"] and "speaker" not in heads[-1]["data"]
+    assert result == "device_changed"
+
+
+def test_the_hardware_volume_is_set_on_the_card_being_opened_and_only_when_asked():
+    calls = []
+
+    def run(command, **_kwargs):
+        calls.append(command)
+        return type("Result", (), {"returncode": 0 if command[4] == "PCM" else 1})()
+
+    assert speaker.alsa_card("DOV: USB Audio (hw:2,0)") == 2
+    assert speaker.alsa_card("default") is None and speaker.alsa_card(None) is None
+    assert speaker.set_hardware_volume("CD002-AUDIO: USB Audio (hw:1,0)", 85, run=run) is True
+    assert calls == [["amixer", "-c", "1", "sset", "PCM", "85%"]]
+    # Not configured, or no ALSA card in the name: the card is left alone (never card 0 by guess).
+    assert speaker.set_hardware_volume("DOV: USB Audio (hw:2,0)", None, run=run) is None
+    assert speaker.set_hardware_volume("Speakers (Realtek)", 85, run=run) is None
+    assert len(calls) == 1
+    assert speaker.parse_args([]).hardware_volume is None
+    assert speaker.parse_args(["--hardware-volume", "85"]).hardware_volume == 85
+    with pytest.raises(SystemExit):
+        speaker.parse_args(["--hardware-volume", "101"])

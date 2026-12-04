@@ -5,10 +5,12 @@ same process also sends the board microphone to reb_mic (microphone.py). This
 process only plays, captures and reports what the audio callbacks really did.
 One Room has one speaker and one microphone. With --head the program names its
 robot head, and of two heads in one Room the one started later takes over
-(head.py).
+(head.py). When both cards are configured, whichever is present opens first
+(2026-12-04): unplugging the microphone lets the speaker keep playing, and a
+missing card is taken in once plugged back in.
 
 Exit codes: 0 stopped, 10 taken over by a newer head (stay stopped), 75 a sound
-card was lost (start again).
+card was lost or a missing card came back (start again).
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import os
 import queue
 import re
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -36,6 +39,14 @@ MAX_BUFFER_SECONDS = 30
 EXIT_DEVICE_LOST = 75
 DEVICE_RETRY_SECONDS = 5
 STALL_SECONDS = 5  # the output callback runs all the time, also in silence
+ROOM_HEAD_LISTEN_SECONDS = 3  # heads announce every 2 s (head.py): one is heard in 3 s
+CARD_POLL_SECONDS = 1  # /proc/asound/cards: a card plugged in shows up there at once
+PROBE_BURST_SECONDS = 2  # a new card may still be busy for a moment (PulseAudio looks first)
+SETTLE_PROBES = 5  # probes every PROBE_BURST_SECONDS after the card list changed
+PROBE_EVERY_SECONDS = 30  # a card already listed may become free later
+NO_CARD_LIST_PROBE_SECONDS = 10  # Windows/macOS: no card list to watch
+PROBE_TIMEOUT_SECONDS = 15
+IDLE_BEFORE_RESTART_SECONDS = 1.5  # restart to take a microphone only between replies
 logger = logging.getLogger("speaker")
 
 
@@ -936,6 +947,38 @@ async def run_channel(url, room, robot_id, types, on_message, events, voice=None
         delay = min(15.0, delay * 2)
 
 
+async def room_has_other_head(url, room, *, listen=ROOM_HEAD_LISTEN_SECONDS, timeout=3):
+    """True if another robot head announces itself on reb_voice within listen seconds.
+
+    A Room that cannot be reached counts as in use: a board missing its microphone
+    then waits rather than take a Room it cannot see.
+    """
+    from websockets.asyncio.client import connect
+
+    try:
+        async with connect(url, open_timeout=timeout, close_timeout=1, proxy=None) as ws:
+            await handshake(ws, room, "reb_voice", ["*"], timeout)
+            deadline = time.monotonic() + listen
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), remaining)
+                except asyncio.TimeoutError:
+                    return False
+                try:
+                    message = json.loads(raw) if isinstance(raw, str) else None
+                except json.JSONDecodeError:
+                    continue
+                data = message.get("data") if isinstance(message, dict) else None
+                if (isinstance(data, dict) and message.get("type") == "robot.head.active"
+                        and data.get("sender") == "room_audio"):
+                    return True
+    except Exception:
+        return True
+
+
 async def _flush(events, seconds=0.3):
     """Give report_receipts a moment to send a stop receipt already queued."""
     deadline = time.monotonic() + seconds
@@ -953,19 +996,87 @@ async def watch_speaker(playback, *, stall=STALL_SECONDS, interval=1.0, clock=ti
             raise mic_module().DeviceLost(f"扬声器 {stall:g} 秒没有回调，声卡可能已断开")
 
 
+def alsa_cards():
+    """The kernel's list of sound cards; None where there is none (Windows, macOS)."""
+    try:
+        with open("/proc/asound/cards", encoding="utf-8", errors="replace") as file:
+            return file.read()
+    except OSError:
+        return None
+
+
+async def wait_for_card(probe, idle, *, poll=CARD_POLL_SECONDS, every=PROBE_EVERY_SECONDS,
+                        burst=PROBE_BURST_SECONDS, quiet=IDLE_BEFORE_RESTART_SECONDS,
+                        label="麦克风", cards=None, clock=time.monotonic, sleep=asyncio.sleep):
+    """Return once a missing card opens again and the speaker has been idle for quiet seconds.
+
+    PortAudio lists the cards only when it starts, and starting it again would close the
+    running stream, so probe() asks a fresh process. It asks at once when the
+    kernel's card list changes (a card was plugged in), a few more times shortly after,
+    as a new card may still be busy, and every `every` seconds otherwise.
+    """
+    cards = cards or alsa_cards
+    seen = cards()
+    period = every if seen is not None else min(every, NO_CARD_LIST_PROBE_SECONDS)
+    last = clock()
+    retries = 0
+    next_retry = None
+    while True:
+        now = clock()
+        listed = cards()
+        due = False
+        if listed != seen:
+            seen, retries, due = listed, SETTLE_PROBES, True
+        elif retries and now >= next_retry:
+            due = True
+        elif now - last >= period:
+            due = True
+        if due:
+            last = now
+            if await probe():
+                break
+            if retries:
+                retries -= 1
+                next_retry = now + burst
+        await sleep(poll)
+    if label == "麦克风":
+        logger.info("麦克风插上了，等扬声器空闲后重新启动接上")
+    else:
+        logger.info("%s插上了，准备重新启动接上", label)
+    since = None
+    while True:
+        now = clock()
+        if not idle():
+            since = None
+        elif since is None:
+            since = now
+        if since is not None and now - since >= quiet:
+            return
+        await sleep(0.25)
+
+
 async def serve(tts_url, voice_url, room, playback, events, *, speaker_identity=None,
-                mic=None, head=None, volume_store=None, watch_devices=False):
+                mic=None, head=None, volume_store=None, watch_devices=False,
+                mic_probe=None, speaker_probe=None, on_mic_lost=None):
     """playback=None runs the microphone alone; mic=(url, capture, identity).
 
     With head (head.py) this program announces its robot head and returns
     "taken_over" once a head started later takes the Room. With watch_devices
     it returns "device_lost" when a sound card stops delivering callbacks.
+
+    With mic_probe / speaker_probe a missing card may be plugged in later: a
+    lost microphone beside a speaker is let go (on_mic_lost) while the speaker
+    plays on, and once the probe finds the missing card again serve() returns
+    "device_changed" (after the speaker is idle) so the program starts again
+    and takes it in.
     """
     device_lost = mic_module().DeviceLost
     lost = None
+    changed = False
     voice = VoiceLink()
     gate = CommandGate()
     taken_over = asyncio.Event()
+    attached = {"mic": mic}  # the microphone in use; None while it is unplugged
 
     def on_tts(message):
         kind = str(message.get("type") or "") if isinstance(message, dict) else ""
@@ -1016,41 +1127,97 @@ async def serve(tts_url, voice_url, room, playback, events, *, speaker_identity=
                 report_presence(reports, speaker_identity, playback), name="presence"))
         if watch_devices:
             tasks.append(asyncio.create_task(watch_speaker(playback), name="speaker_watch"))
+    mic_tasks = []
     if mic is not None:
         module = mic_module()
         mic_url, capture, mic_identity = mic
         link = module.MicLink()
-        tasks += [
+        mic_tasks = [
             asyncio.create_task(module.run_mic_channel(mic_url, room, capture, link),
                                 name="reb_mic"),
             asyncio.create_task(module.report_mic(capture, link, reports, mic_identity,
                                                   watch=watch_devices),
                                 name="mic_receipts"),
         ]
+        tasks += mic_tasks
     if head is not None:
         def delivering():
+            current = attached["mic"]
             return ((playback is None or playback.callback_at is not None)
-                    and (mic is None or mic[1].captured_samples > 0))
+                    and (current is None or current[1].captured_samples > 0))
 
         tasks.append(asyncio.create_task(head_module().report_head(
             voice, head, ready=delivering if watch_devices else None), name="head"))
+    watcher = None
+    watched_label = None
+
+    def idle():
+        return playback is None or playback.state in {"idle", "done"}
+
+    def watch_for_missing(probe, label):
+        nonlocal watcher, watched_label
+        watched_label = label
+        watcher = asyncio.create_task(wait_for_card(
+            probe, idle, poll=CARD_POLL_SECONDS, every=PROBE_EVERY_SECONDS,
+            quiet=IDLE_BEFORE_RESTART_SECONDS, label=label), name="card_watch")
+        tasks.append(watcher)
+
+    async def let_go_of_mic(exc):
+        # Its stream is not stopped or closed: on a vanished card that blocked for
+        # 38 s or aborted inside PortAudio (10-21). The program leaves it to the OS.
+        logger.warning("%s：只停麦克风，扬声器照常；插回来后自动接上", exc)
+        for task in mic_tasks:
+            task.cancel()
+        await asyncio.gather(*mic_tasks, return_exceptions=True)
+        for task in mic_tasks:
+            tasks.remove(task)
+        mic_tasks.clear()
+        current, attached["mic"] = attached["mic"], None
+        if head is not None:
+            head.microphone = None  # the next robot.head.active tells the brain
+        if on_mic_lost is not None:
+            on_mic_lost()
+        await mic_module().send_mic_stopped(voice, current[2], current[1], "device_lost")
+        watch_for_missing(mic_probe, "麦克风")
+
+    if mic is None and playback is not None and mic_probe is not None:
+        watch_for_missing(mic_probe, "麦克风")
+    elif playback is None and mic is not None and speaker_probe is not None:
+        watch_for_missing(speaker_probe, "扬声器")
     waiter = asyncio.create_task(taken_over.wait(), name="taken_over")
     try:
-        # Not gather(): cancelling gather() cancels the children at once, and
-        # the reb_voice link would be gone before the goodbye below is sent.
-        done, _ = await asyncio.wait([*tasks, waiter], return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            if task is not waiter:
+        while True:
+            # Not gather(): cancelling gather() cancels the children at once, and
+            # the reb_voice link would be gone before the goodbye below is sent.
+            done, _ = await asyncio.wait([*tasks, waiter], return_when=asyncio.FIRST_COMPLETED)
+            ended = False
+            for task in done:
+                if task is waiter:
+                    continue
+                if task is watcher:
+                    task.result()
+                    changed = True
+                    continue
                 try:
                     task.result()
                 except device_lost as exc:
+                    if task in mic_tasks and mic_probe is not None and playback is not None:
+                        await let_go_of_mic(exc)
+                        continue
                     lost = exc
+                else:
+                    ended = True  # a task meant to run until cancelled returned
+            if lost is not None or changed or ended or waiter in done:
+                break
         if lost is not None:
             logger.warning("%s，停止并退出，重新启动后再打开声卡", lost)
             if playback is not None and playback.key is not None:
                 for event in playback.stop(playback.key[0], playback.key[1], "device_lost"):
                     enqueue(events, event)
             return "device_lost"
+        if changed:
+            logger.info("重新启动，接上刚插上的%s", watched_label or "声卡")
+            return "device_changed"
         if waiter not in done:
             return None
         logger.warning("%s（%s）后启动，已接管本房间；本机停止麦克风和扬声器并退出。"
@@ -1060,7 +1227,8 @@ async def serve(tts_url, voice_url, room, playback, events, *, speaker_identity=
         return "taken_over"
     finally:
         reason = ("taken_over" if taken_over.is_set()
-                  else "device_lost" if lost is not None else "exit")
+                  else "device_lost" if lost is not None
+                  else "device_changed" if changed else "exit")
         # Sound and audio stop first; the reports below still need reb_voice.
         media = [task for task in tasks if task.get_name() in {"reb_tts", "reb_mic"}]
         for task in media + [waiter]:
@@ -1070,8 +1238,9 @@ async def serve(tts_url, voice_url, room, playback, events, *, speaker_identity=
         async def goodbye():
             if playback is not None:
                 await _flush(events)
-            if mic is not None:
-                await mic_module().send_mic_stopped(voice, mic[2], mic[1], reason)
+            current = attached["mic"]
+            if current is not None:
+                await mic_module().send_mic_stopped(voice, current[2], current[1], reason)
             if playback is not None and speaker_identity is not None:
                 await voice.send(json.dumps(build_speaker_presence(
                     speaker_identity, playback, state="stopped"), ensure_ascii=False))
@@ -1173,6 +1342,34 @@ def device_description(device):
         raise mic_module().DeviceUnavailable(f"扬声器不可用：{exc}") from exc
     rate = int(round(float(info["default_samplerate"])))
     return str(info["name"]), rate
+
+
+def alsa_card(device_name):
+    """ALSA card number in a PortAudio device name such as 'DOV: USB Audio (hw:2,0)'."""
+    match = re.search(r"\(hw:(\d+),\d+\)", device_name or "")
+    return int(match.group(1)) if match else None
+
+
+def set_hardware_volume(device_name, percent, *, run=subprocess.run):
+    """SPEAKER_ALSA_VOLUME_PCT: pin the card's own PCM (or Master) level, apart from the
+    software volume. USB cards often come back low after re-enumeration or alsactl
+    restore, so this runs each time the speaker opens (B, 2026-12-04). Only the card
+    being opened is touched; None when not asked or when the name has no ALSA card.
+    """
+    card = alsa_card(device_name)
+    if percent is None or card is None:
+        return None
+    for control in ("PCM", "Master"):
+        try:
+            result = run(["amixer", "-c", str(card), "sset", control, f"{percent}%"],
+                         capture_output=True, text=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError):
+            break
+        if result.returncode == 0:
+            logger.info("硬件音量 card%s %s → %s%%（软件音量另算）", card, control, percent)
+            return True
+    logger.warning("硬件音量设置失败 card%s（PCM/Master）", card)
+    return False
 
 
 def start_stream(playback, events, device, rate):
@@ -1298,9 +1495,15 @@ def parse_args(argv):
     parser.add_argument("--volume-file", default=env_text(
         "SPEAKER_VOLUME_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                             ".speaker-volume")))
+    parser.add_argument("--hardware-volume", type=int,
+                        default=env_int("SPEAKER_ALSA_VOLUME_PCT", None),
+                        help="扬声器声卡的硬件音量 0-100（amixer PCM/Master），每次打开声卡都设一遍；"
+                             "不设就不动")
     parser.add_argument("--list-devices", action="store_true")
+    parser.add_argument("--probe-mic", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--probe-speaker", default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if not args.list_devices:
+    if not args.list_devices and args.probe_mic is None and args.probe_speaker is None:
         if args.head and not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", args.head):
             raise SystemExit("--head 只能用字母、数字、下划线和短横线，最多 40 个字符")
         if args.head_name and not args.head:
@@ -1311,6 +1514,8 @@ def parse_args(argv):
             raise SystemExit("--mic-channel 不能是负数")
         if not 0 <= args.volume <= 100:
             raise SystemExit("--volume 需要在 0 到 100 之间")
+        if args.hardware_volume is not None and not 0 <= args.hardware_volume <= 100:
+            raise SystemExit("--hardware-volume 需要在 0 到 100 之间")
         if not args.room or any(char in args.room for char in "/\\ \t"):
             raise SystemExit("room 无效")
         if not 0 <= args.prebuffer_ms <= 1000:
@@ -1320,43 +1525,167 @@ def parse_args(argv):
     return args
 
 
-def open_devices(args, events):
-    """Open every configured card: (playback, speaker name, volume store, mic input, streams).
+def open_devices(args, events, *, room_busy=None):
+    """Open the configured cards: (playback, speaker name, volume store, mic input, streams).
 
-    All cards are looked up before any is opened, so waiting for a missing
-    microphone never keeps opening and closing the speaker. Raises
-    DeviceUnavailable after closing whatever it had already opened.
+    When both speaker and microphone are configured, whichever card is present opens
+    first (2026-12-04), and serve() watches for the missing one to come back. A board
+    configured for only one card still waits for it, and when neither card is there
+    the program waits for either to appear.
+
+    All cards are looked up before any is opened, so waiting never keeps opening and
+    closing a sound card. A head missing one of its configured cards takes the Room
+    only if no other head uses it (room_busy), so an incomplete board never pushes out
+    a board that works. Raises DeviceUnavailable after closing whatever it had opened.
     """
-    speaker_device = None if args.no_speaker else resolve_device(args.device)
-    mic_device = resolve_device(args.mic_device, "input") if args.mic else None
+    module = mic_module()
+    speaker_device = missing_speaker = None
+    if not args.no_speaker:
+        try:
+            speaker_device = resolve_device(args.device)
+        except module.DeviceUnavailable as exc:
+            if not args.mic:
+                raise
+            missing_speaker = exc
+    mic_device = missing_mic = None
+    if args.mic:
+        try:
+            mic_device = resolve_device(args.mic_device, "input")
+        except module.DeviceUnavailable as exc:
+            if args.no_speaker:
+                raise
+            missing_mic = exc
+    if speaker_device is None and mic_device is None:
+        raise module.DeviceUnavailable(f"{missing_speaker}；{missing_mic}")
+    checked_busy = False
+    if (missing_speaker is not None or missing_mic is not None) and room_busy is not None:
+        checked_busy = True
+        if room_busy():
+            missing = missing_speaker or missing_mic
+            raise module.DeviceUnavailable(f"{missing}，房间里另一个机器人头在用（或连不上房间），先不接管")
     streams = []
     playback = speaker_name = volume_store = mic_input = None
     try:
-        if not args.no_speaker:
-            speaker_name, rate = device_description(speaker_device)
+        if speaker_device is not None:
             try:
-                playback = Playback(rate, prebuffer_ms=args.prebuffer_ms,
-                                    progress_ms=args.progress_ms)
-            except ValueError as exc:
-                raise mic_module().DeviceUnavailable(f"扬声器 {speaker_name}：{exc}") from exc
-            volume_store = VolumeStore(args.volume_file)
-            playback.set_volume(volume_store.load(args.volume))
-            streams.append(start_stream(playback, events, speaker_device, rate))
-        if args.mic:
-            module = mic_module()
-            mic_input = module.MicInput(
-                import_sounddevice(), mic_device,
-                lambda rate: module.MicCapture(rate, channel=args.mic_channel))
-            streams.append(mic_input)
+                speaker_name, rate = device_description(speaker_device)
+                try:
+                    playback = Playback(rate, prebuffer_ms=args.prebuffer_ms,
+                                        progress_ms=args.progress_ms)
+                except ValueError as exc:
+                    raise module.DeviceUnavailable(f"扬声器 {speaker_name}：{exc}") from exc
+                volume_store = VolumeStore(args.volume_file)
+                playback.set_volume(volume_store.load(args.volume))
+                set_hardware_volume(speaker_name, args.hardware_volume)
+                streams.append(start_stream(playback, events, speaker_device, rate))
+                # Some USB cards show their mixer only once the stream is open.
+                set_hardware_volume(speaker_name, args.hardware_volume)
+            except module.DeviceUnavailable as exc:
+                if mic_device is None:
+                    raise
+                playback = speaker_name = volume_store = None
+                missing_speaker = exc
+                if not checked_busy and room_busy is not None:
+                    checked_busy = True
+                    if room_busy():
+                        raise module.DeviceUnavailable(
+                            f"{exc}，房间里另一个机器人头在用（或连不上房间），先不接管") from exc
+        if mic_device is not None:
+            try:
+                mic_input = module.MicInput(
+                    import_sounddevice(), mic_device,
+                    lambda rate: module.MicCapture(rate, channel=args.mic_channel))
+            except module.DeviceUnavailable as exc:
+                if playback is None:
+                    raise
+                missing_mic = exc
+                if not checked_busy and room_busy is not None:
+                    checked_busy = True
+                    if room_busy():
+                        raise module.DeviceUnavailable(
+                            f"{exc}，房间里另一个机器人头在用（或连不上房间），先不接管") from exc
+            else:
+                streams.append(mic_input)
     except BaseException:
         close_streams(streams)
         raise
     if playback is not None:
         logger.info("扬声器 %s @ %s Hz，音量 %s", speaker_name, playback.device_rate, playback.volume)
+    elif missing_speaker is not None:
+        logger.warning("%s：先只开麦克风，扬声器插上后自动接上", missing_speaker)
     if mic_input is not None:
         logger.info("麦克风 %s @ %s Hz × %s 声道，取第 %s 路，发送 16 kHz 单声道",
                     mic_input.name, mic_input.rate, mic_input.channels, args.mic_channel)
+    elif missing_mic is not None:
+        logger.warning("%s：先只开扬声器，麦克风插上后自动接上", missing_mic)
     return playback, speaker_name, volume_store, mic_input, streams
+
+
+def probe_mic(args):
+    """--probe-mic: 0 if the microphone opens now, else 1. Run in a fresh process (wait_for_card)."""
+    module = mic_module()
+    try:
+        device = resolve_device(args.probe_mic, "input")
+        stream = module.MicInput(import_sounddevice(), device,
+                                 lambda rate: module.MicCapture(rate, channel=args.mic_channel))
+    except module.DeviceUnavailable:
+        return 1
+    close_streams([stream])
+    return 0
+
+
+def probe_speaker(args):
+    """--probe-speaker: 0 if the speaker opens now, else 1. Run in a fresh process (wait_for_card)."""
+    module = mic_module()
+    try:
+        device = resolve_device(args.probe_speaker)
+        speaker_name, rate = device_description(device)
+        try:
+            playback = Playback(rate, prebuffer_ms=args.prebuffer_ms,
+                                progress_ms=args.progress_ms)
+        except ValueError as exc:
+            raise module.DeviceUnavailable(f"扬声器 {speaker_name}：{exc}") from exc
+        stream = start_stream(playback, queue.Queue(), device, rate)
+    except module.DeviceUnavailable:
+        return 1
+    close_streams([stream])
+    return 0
+
+
+def _subprocess_probe(command, error_message):
+    async def probe():
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL)
+        except OSError as exc:
+            logger.warning(error_message, exc)
+            return False
+        try:
+            return await asyncio.wait_for(process.wait(), PROBE_TIMEOUT_SECONDS) == 0
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            return False
+
+    return probe
+
+
+def mic_probe_for(args):
+    """serve()'s mic_probe: can a fresh process open the microphone now?"""
+    return _subprocess_probe(
+        [sys.executable, os.path.abspath(__file__), "--probe-mic", args.mic_device or "",
+         "--mic-channel", str(args.mic_channel)],
+        "检查麦克风失败：%s")
+
+
+def speaker_probe_for(args):
+    """serve()'s speaker_probe: can a fresh process open the speaker now?"""
+    return _subprocess_probe(
+        [sys.executable, os.path.abspath(__file__), "--probe-speaker", args.device or "",
+         "--prebuffer-ms", str(args.prebuffer_ms),
+         "--progress-ms", str(args.progress_ms)],
+        "检查扬声器失败：%s")
 
 
 def main(argv=None):
@@ -1367,15 +1696,30 @@ def main(argv=None):
     if args.list_devices:
         print(list_all_devices())
         return 0
+    if args.probe_mic is not None:
+        return probe_mic(args)
+    if args.probe_speaker is not None:
+        return probe_speaker(args)
     events = queue.Queue()
     tts_url = args.tts_url or room_url(args.host, args.port, args.room, "reb_tts")
     voice_url = args.voice_url or room_url(args.host, args.port, args.room, "reb_voice")
     mic_url = args.mic_url or room_url(args.host, args.port, args.room, "reb_mic")
+    room_busy = None
+    if args.head and args.mic and not args.no_speaker:
+        def room_busy():
+            return asyncio.run(room_has_other_head(voice_url, args.room))
     try:
         playback, speaker_name, volume_store, mic_input, streams = open_when_ready(
-            lambda: open_devices(args, events))
+            lambda: open_devices(args, events, room_busy=room_busy))
     except KeyboardInterrupt:
         return 0
+    abandoned = []  # a microphone that was unplugged: never stopped or closed in this process
+
+    def let_go_of_mic():
+        if mic_input in streams:
+            streams.remove(mic_input)
+            abandoned.append(mic_input)
+
     result = None
     try:
         # The head's running time starts only now: a board that waited for a
@@ -1402,19 +1746,24 @@ def main(argv=None):
             result = asyncio.run(until_stopped(serve(
                 tts_url, voice_url, args.room, playback, events,
                 speaker_identity=speaker_identity, mic=mic, head=head,
-                volume_store=volume_store, watch_devices=True)))
+                volume_store=volume_store, watch_devices=True,
+                mic_probe=mic_probe_for(args) if args.mic and playback is not None else None,
+                speaker_probe=(speaker_probe_for(args)
+                               if not args.no_speaker and mic is not None else None),
+                on_mic_lost=let_go_of_mic)))
         except KeyboardInterrupt:
             logger.info("已退出")
     finally:
-        if result == "device_lost":
-            # stop()/close() on a vanished card blocked for 38 s on the board;
-            # the stop reports are out and the OS releases the cards on exit.
+        code = (head_module().EXIT_TAKEN_OVER if result == "taken_over"
+                else EXIT_DEVICE_LOST if result in {"device_lost", "device_changed"} else 0)
+        if result in {"device_lost", "device_changed"} or abandoned:
+            # stop()/close() on a vanished card blocked for 38 s on the board, and so would
+            # PortAudio's own cleanup at exit; the stop reports are out and the OS releases
+            # the cards on exit.
             logging.shutdown()
-            os._exit(EXIT_DEVICE_LOST)
+            os._exit(code)
         close_streams(streams)
-    if result == "taken_over":
-        return head_module().EXIT_TAKEN_OVER
-    return EXIT_DEVICE_LOST if result == "device_lost" else 0
+    return code
 
 
 if __name__ == "__main__":

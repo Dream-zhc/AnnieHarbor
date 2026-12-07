@@ -98,6 +98,7 @@ from annie_runtime.repeat_guard import RepeatGuard, asked_again
 from annie_runtime.speaker_volume import VOLUME_MIN, volume_target
 from annie_runtime.speech_expression import EXPRESSION_HINT, ExpressionStream, StageDirections
 from annie_runtime.voice_profiles import SYSTEM_VOICE_NAME
+from annie_runtime.voice_timing import VoiceTiming, ms_between
 from annie_runtime.wakeword import WAKE_ADDRESS_INSTRUCTIONS, WakeAdmission
 
 logger = logging.getLogger(__name__)
@@ -254,6 +255,16 @@ def asked_to_confirm_forget(reply):
     return bool(FORGET_ASKED.search(reply or "") and re.search(r"[吗么嘛？?]", reply))
 
 
+VOICE_LOOKBACK_SECONDS = 30
+# Written beside the recording with their place in heard.wav (audio_archive marks, 12-07).
+MARKED_EVENTS = frozenset({
+    "transcript.done", "transcript.ambient", "transcript.ignored", "transcript.dropped",
+    "turn.started", "turn.done", "tts.first_published", "tts.playback.started",
+    "tts.playback.held", "tts.playback.resumed", "tts.playback.stopped", "tts.playback.drained",
+    "playback.hold_requested", "playback.resume_requested", "playback.interrupt_confirmed",
+    "wakeword.detected", "wakeword.sleep_command"})
+MARK_FIELDS = ("turn_id", "item_id", "text", "user_text", "reason", "source", "status",
+               "played_ms", "total_ms")
 LATENCY_LOG_EVENTS = frozenset({"turn.done", "tts.first_published", "tts.playback.started",
                                 "tool.result", "tool.followup"})
 BEIJING = timezone(timedelta(hours=8))
@@ -358,6 +369,8 @@ class RealtimeRobot:
         self._persona_display_name = None
         self._persona_physical = False
         self._main_audio_samples = 0
+        self.voice_timing = VoiceTiming()
+        self._speech_start_ms = self._speech_start_sent_t = None
         self._acoustic_windows = deque(maxlen=32)
         self._acoustic_pending = deque(maxlen=8)
         self._acoustic_rejected = 0
@@ -728,6 +741,8 @@ class RealtimeRobot:
         observed_t = time.monotonic()
         if kind == "speech.started":
             self._last_provider_speech_started_t = observed_t
+        if kind in MARKED_EVENTS:
+            self._mark(kind, **{name: fields.get(name) for name in MARK_FIELDS})
         if kind == "tts.playback.drained" and fields.get("source") == "speaker":
             self._unheard_output_ids.pop(fields.get("turn_id"), None)
             turn = self.robot.turn_cache.get(fields.get("turn_id"))
@@ -932,6 +947,40 @@ class RealtimeRobot:
             logger.info("speaker_latency robot=%s turn=%s endpoint_to_speaker_start_ms=%s "
                         "room_to_speaker_start_ms=%s", robot, snap["turn_id"],
                         d["endpoint_to_speaker_start_ms"], d["room_to_speaker_start_ms"])
+
+    def _mark(self, kind, provider_ms=None, **fields):
+        archive = getattr(self.robot, "audio_archive", None)
+        if archive is not None:
+            archive.mark(kind, provider_ms, **fields)
+
+    def _her_reply_out(self):
+        return bool(self.speech is not None and getattr(self.speech, "turn_id", None))
+
+    def _log_endpoint(self, event, invalid):
+        """When the provider called the turn over, against when the user's voice ended (11-19).
+
+        Live 12-07: smart_turn's audio_end_ms is where its decision fell, 1.3-1.4 s after
+        the last word, not the end of the speech; audio_start_ms is the true start.
+        """
+        stopped_t = time.monotonic()
+        start_ms, end_ms = self._speech_start_ms, event.get("audio_end_ms")
+        end_sent = self.voice_timing.sent_at(end_ms)
+        since = self._speech_start_sent_t or (
+            (self._last_provider_speech_started_t or stopped_t) - VOICE_LOOKBACK_SECONDS)
+        voice_end = self.voice_timing.voice_end(since)
+        wait_ms = ms_between(voice_end, stopped_t)
+        logger.info("speech_vad robot=%s item=%s event=stopped state=%s invalid=%s speech_ms=%s "
+                    "endpoint_ms=%s voice_end_to_stopped_ms=%s audio_end_after_voice_ms=%s "
+                    "floor_dbfs=%s her_voice=%s audio_start_ms=%s audio_end_ms=%s",
+                    self.robot.config.robot_id, event.get("item_id"),
+                    self.wake.state if self.wake else None, invalid,
+                    end_ms - start_ms if type(end_ms) is int and type(start_ms) is int else None,
+                    ms_between(end_sent, stopped_t), wait_ms,
+                    round((end_sent - voice_end) * 1000)
+                    if end_sent is not None and voice_end is not None else None,
+                    self.voice_timing.floor_dbfs(), self._her_reply_out(), start_ms, end_ms)
+        self._mark("speech_stopped", end_ms, item_id=event.get("item_id"), invalid=invalid,
+                   voice_end_to_stopped_ms=wait_ms, her_voice=self._her_reply_out())
 
     def subscribe(self):
         queue = asyncio.Queue(maxsize=128)
@@ -3399,6 +3448,7 @@ class RealtimeRobot:
             try:
                 self.invalidate_acoustic('realtime_connection', reset_policy=True)
                 self._main_audio_samples = 0
+                self.voice_timing.reset()
                 self._language_pending_update = None
                 self._instruction_wait = None
                 if self.acoustic:
@@ -3889,6 +3939,10 @@ class RealtimeRobot:
                     break
                 async with asyncio.timeout(AUDIO_SEND_DEADLINE_SECONDS):
                     await self.socket.send(audio_append(chunk))
+                archive = getattr(self.robot, "audio_archive", None)
+                if archive is not None:
+                    archive.heard(chunk, self.robot.session_state(), self._main_audio_samples)
+                self.voice_timing.sent(chunk, self._main_audio_samples)
                 if self.speakers is not None:
                     self.speakers.observe(chunk)
                 if self.acoustic:
@@ -4848,6 +4902,16 @@ class RealtimeRobot:
             self._last_conversation_activity_t = time.monotonic()
             self.last_provider_speech_ms = time.time_ns() // 1_000_000
             self.publish("speech.started", item_id=event.get("item_id"))
+            self._speech_start_ms = event.get("audio_start_ms")
+            self._speech_start_sent_t = self.voice_timing.sent_at(self._speech_start_ms)
+            logger.info("speech_vad robot=%s item=%s event=started state=%s start_lag_ms=%s "
+                        "her_voice=%s audio_start_ms=%s", self.robot.config.robot_id, new_item_id,
+                        self.wake.state if self.wake else None,
+                        ms_between(self._speech_start_sent_t, self._last_provider_speech_started_t),
+                        self._her_reply_out(), self._speech_start_ms)
+            self._mark("speech_started", self._speech_start_ms, item_id=new_item_id,
+                       state=self.wake.state if self.wake else None,
+                       her_voice=self._her_reply_out())
             if self._refresh_clock():
                 self.visual_changed()  # lands before smart_turn ends this utterance
             if not (self.wake and self.wake.state == "SLEEP"):
@@ -4927,6 +4991,7 @@ class RealtimeRobot:
                 self.last_provider_stopped_ms = time.time_ns() // 1_000_000
                 self._last_provider_stopped_t = time.monotonic()
             self.publish("speech.stopped", invalid=invalid, item_id=event.get("item_id"))
+            self._log_endpoint(event, invalid)
             if self.speakers is not None:
                 await self.speakers.finish(invalid=invalid)
             if (invalid and not self._candidate_confirmed

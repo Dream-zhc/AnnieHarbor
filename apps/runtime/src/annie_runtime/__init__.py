@@ -365,6 +365,7 @@ class RobotRuntime:
     ):
         self.config = config
         self.recorder = recorder
+        self.audio_archive = None  # var/recordings when [recording] is on
         self.store = store
         self.ledger = ledger
         self.context_limit = context_limit
@@ -876,6 +877,9 @@ class HarborRuntime:
         realtime_socket_factory=None,
         acoustic_enabled: bool = False,
         tts_expression_enabled: bool = False,
+        recording_dir: Path | None = None,
+        recording_keep_days: int = 7,
+        recording_min_free_gb: float = 0,
         tts_mixed_mode_enabled: bool = False,
         acoustic_url: str | None = None,
         acoustic_socket_factory=None,
@@ -1029,6 +1033,24 @@ class HarborRuntime:
             )
             for c in configs
         }
+        if recording_dir is not None:
+            from annie_runtime.audio_archive import AudioArchive
+
+            if type(recording_keep_days) is not int or recording_keep_days < 1:
+                raise ValueError("recording_keep_days must be a positive integer")
+            if (isinstance(recording_min_free_gb, bool)
+                    or not isinstance(recording_min_free_gb, int | float)
+                    or recording_min_free_gb < 0):
+                raise ValueError("recording_min_free_gb must be a number of at least 0")
+            min_free = int(recording_min_free_gb * 2 ** 30)
+            removed = AudioArchive.prune(recording_dir, recording_keep_days,
+                                         min_free_bytes=min_free)
+            logger.info("audio_archive_config dir=%s keep_days=%s min_free_gb=%s pruned=%s",
+                        recording_dir, recording_keep_days, recording_min_free_gb,
+                        ",".join(removed) or "-")
+            for robot_id, robot in self.robots.items():
+                robot.audio_archive = AudioArchive(recording_dir, robot_id,
+                                                   min_free_bytes=min_free)
         # One microphone and one speaker per Room: observed, never enforced.
         self.audio_devices = {
             robot_id: RoomAudioDevices(
@@ -2112,6 +2134,9 @@ class HarborRuntime:
 
     async def close(self):
         await self.process_probe.close()
+        for robot in self.robots.values():
+            if robot.audio_archive is not None:
+                robot.audio_archive.close()
         for aec in self.cloud_aec.values():
             aec.close()
         if self._viseme_probe is not None:

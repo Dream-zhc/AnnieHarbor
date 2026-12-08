@@ -301,20 +301,27 @@ def day_start_ms(now_ms):
     return int(datetime(day.year, day.month, day.day, tzinfo=BEIJING).timestamp() * 1000)
 
 
-def _line(row):
-    when = datetime.fromtimestamp(row["created_ms"] / 1000, BEIJING).strftime("%H:%M")
+def _diary_ago(at_ms, now_ms):
+    minutes = max(0, now_ms - at_ms) // 60_000
+    return "刚刚" if minutes < 2 else f"约{minutes}分钟前" if minutes < 60 else f"约{minutes // 60}小时前"
+
+
+def _line(row, now_ms=None):
+    when = (_diary_ago(row.get("updated_ms") or row["created_ms"], now_ms)
+            if now_ms is not None
+            else datetime.fromtimestamp(row["created_ms"] / 1000, BEIJING).strftime("%H:%M"))
     count = row.get("count") or 1
     return f"{when} {row['text']}" + (f"（共{count}次）" if count > 1 else "")
 
 
-def diary_lines(rows, now_ms, *, limit=DIARY_LIMIT, budget=DIARY_CHARS, kinds=None):
+def diary_lines(rows, now_ms, *, limit=DIARY_LIMIT, budget=DIARY_CHARS, kinds=None, relative=False):
     """Today's newest lines within the budget, oldest first. rows: newest first."""
     start = day_start_ms(now_ms)
     picked, used = [], 0
     for row in rows:
         if row["created_ms"] < start or (kinds is not None and row["kind"] not in kinds):
             continue
-        line = _line(row)
+        line = _line(row, now_ms if relative else None)
         if used + len(line) > budget:
             break
         picked.append(line)
@@ -331,11 +338,11 @@ def _private_to(row, who):
     return {**row, "text": f"和{row['person']}聊了一会儿"}
 
 
-def public_day(rows, now_ms):
+def public_day(rows, now_ms, *, relative=False):
     """Her own bodily day for a stranger-facing idle remark: no names, no talk."""
     lines = []
     for line in diary_lines(rows, now_ms, limit=PUBLIC_LIMIT, budget=200,
-                            kinds={"touch", "smell", "close"}):
+                            kinds={"touch", "smell", "close"}, relative=relative):
         lines.append(line)
     if any(row["kind"] == "arrival" and row["created_ms"] >= day_start_ms(now_ms)
            for row in rows):

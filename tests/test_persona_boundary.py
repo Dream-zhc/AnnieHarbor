@@ -140,3 +140,43 @@ def test_a_switch_in_the_workbench_is_heard_at_once_unless_someone_is_talking(tm
             await rt.close()
 
     asyncio.run(exercise())
+
+
+def test_switch_opener_drops_old_topic_after_long_gap_or_empty_history(tmp_path, monkeypatch):
+    import time
+
+    assert realtime.SWITCH_OPENER_STALE_PROMPT != realtime.SWITCH_OPENER_PROMPT
+    monkeypatch.setattr(realtime, "SWITCH_OPENER_SETTLE_SECONDS", .02)
+
+    async def exercise():
+        rt = runtime(tmp_path, persona_profiles=PROFILES)
+        await ready(rt)
+        client = rt.realtime["a"]
+        prompts = []
+
+        async def submit_text(text, *, source="user", **_):
+            prompts.append(text)
+            return {"turn_id": f"opener-{len(prompts)}"}
+
+        client.submit_text = submit_text
+        now_ms = time.time_ns() // 1_000_000
+        try:
+            for turns in ([{"created_ms": now_ms - 20 * 3_600_000}],
+                          [{"created_ms": now_ms - 2 * 60_000}],
+                          []):
+                client.robot.recent_context = lambda rows=turns: rows
+                client.note_switch(voice="邻家姐姐")
+                client.open_after_switch()
+                before = len(prompts)
+                for _ in range(100):
+                    if len(prompts) > before:
+                        break
+                    await asyncio.sleep(.01)
+            assert len(prompts) == 3
+            assert "过去很久" in prompts[0] and "可以接刚才的话题" not in prompts[0]
+            assert "可以接刚才的话题" in prompts[1]
+            assert "过去很久" in prompts[2] and "可以接刚才的话题" not in prompts[2]
+        finally:
+            await rt.close()
+
+    asyncio.run(exercise())

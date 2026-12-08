@@ -59,6 +59,23 @@ def test_a_lingering_smell_also_fades_and_without_the_option_nothing_changes():
             for at in (0, 4_000, 8_000, 12_000)] == ["need_response"] * 4
 
 
+def test_touches_all_over_within_a_minute_ask_her_to_answer_the_run():
+    route = router(EventPolicy(habituation=True))
+    shoulder = route("sensor.touch", {"id": 4, "level": 1}, 0)
+    again = route("sensor.touch", {"id": 4, "level": 1}, 9_000)
+    forehead = route("sensor.touch", {"id": 1, "level": 1}, 15_000)
+    cheek = route("sensor.touch", {"id": 3, "level": 1}, 34_000)
+    assert "这一分钟里" not in shoulder["prompt"] and "这一分钟里" not in again["prompt"]
+    assert again["prompt"].endswith(BRIEF_AGAIN)
+    assert "被碰了3次（肩膀、额头）" in forehead["prompt"] and "别再猜TA想干什么" in forehead["prompt"]
+    assert "被碰了4次（肩膀、额头、脸颊）" in cheek["prompt"]
+    nose = route("sensor.touch", {"id": 2, "level": 1}, 34_000 + 61_000)
+    assert "这一分钟里" not in nose["prompt"]
+    off = router(EventPolicy())
+    for at, spot in ((0, 4), (5_000, 1), (9_000, 3)):
+        assert "这一分钟里" not in (off("sensor.touch", {"id": spot, "level": 1}, at)["prompt"] or "")
+
+
 class Client:
     def __init__(self):
         self.published = []

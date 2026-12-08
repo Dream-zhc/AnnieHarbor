@@ -155,7 +155,7 @@ class InnerLifeService:
             return {"mood": "", "own_day": ""}
         now = self.clock()
         return {"mood": mood_text(self.moods[robot_id], now, with_reason=not public),
-                "own_day": "；".join(public_day(self.day[robot_id], now)) if public else ""}
+                "own_day": "；".join(public_day(self.day[robot_id], now, relative=True)) if public else ""}
 
     def proactive_block(self, robot_id, now_ms=None):
         """Why her next unprompted remark must wait (shared with the 8C idle remark)."""

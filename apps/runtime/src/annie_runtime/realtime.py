@@ -189,6 +189,11 @@ SWITCH_OPENER_READY_SECONDS = 10.0
 SWITCH_OPENER_PROMPT = ("【内部切换展示，非用户发言】你刚在工作台换了性格或声音，现在没人在说话。"
                         "照【刚换了性格】或【刚换了声音】那条主动开口，来一两句；可以接刚才的话题或眼前的事，"
                         "别编新事，别提工作台，别说已切换，不调用工具。")
+# 12-08 demo: the opener said “刚才聊得挺开心吧？要不要再来点法语” about a chat twenty
+# hours old: the restored turns were marked as old, but the prompt invites “接刚才的话题”.
+SWITCH_OPENER_STALE_PROMPT = SWITCH_OPENER_PROMPT.replace(
+    "可以接刚才的话题或眼前的事，",
+    "之前的对话已经过去很久了，不接也不提，从你自己此刻的心情或眼前的事起头；")
 NAME_NOTE = ("\n【称呼】你刚才的回复提到了眼前没认出的人，已替你隐去。画面里没认出、也没在说话的人，"
              "不叫名字、不说TA在场；用户问起时再提。")
 
@@ -3299,8 +3304,11 @@ class RealtimeRobot:
         if (self.speech_active or self.turn_id or self.response_id
                 or (self.speech is not None and self.speech.turn_id is not None)):
             return self._opener_done("skipped", "busy")
+        newest = max((turn.get("created_ms") or 0 for turn in self.robot.recent_context()), default=0)
+        stale = time.time_ns() // 1_000_000 - newest > IDLE_SESSION_GAP_SECONDS * 1000
         try:
-            result = await self.submit_text(SWITCH_OPENER_PROMPT, source="external")
+            result = await self.submit_text(
+                SWITCH_OPENER_STALE_PROMPT if stale else SWITCH_OPENER_PROMPT, source="external")
         except RobotUnavailableError:
             return self._opener_done("skipped", "busy")
         self._opener_done("spoken", None, turn_id=result.get("turn_id"))

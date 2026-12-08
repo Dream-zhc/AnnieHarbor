@@ -133,6 +133,9 @@ def test_her_day_is_today_only_in_order_and_strangers_hear_no_names_or_talk():
     assert "10:30 和张三聊了周末去爬山" in own["today"] and "眼前跟你说话的就是张三" in own["instruction"]
     public = public_day(day, MORNING + 40 * MINUTE)
     assert public == ["10:20 有人轻轻按了你的额头（共3次）", "今天有认识的人来看过你"]
+    assert public_day(day, MORNING + 40 * MINUTE, relative=True) == [
+        "约20分钟前 有人轻轻按了你的额头（共3次）", "今天有认识的人来看过你"
+    ]
     assert my_day([], MORNING)["status"] == "empty"
     assert repeats(day[1], "touch", "有人轻轻按了你的额头", MORNING + 25 * MINUTE)
     assert not repeats(day[1], "touch", "有人轻轻按了你的额头", MORNING + 40 * MINUTE)
@@ -523,6 +526,7 @@ def test_idle_planner_gets_her_mood_and_bodily_day_but_no_names():
         system, user = seen[0]
         assert user["own_day"] == "10:20 有人摸了你的头顶" and user["mood"] == "心情不错"
         assert "own_day里小安妮自己今天真实经历过的事" in system and "不编造" in system
+        assert "不说成‘刚才’" in system and "冷暖" in system
         system, user = seen[1]
         assert user["mood"] == "有点累了" and "own_day" not in user
         assert "mood是小安妮自己此刻真实的心情" in system

@@ -65,6 +65,14 @@ RADAR_PROMPT = (
     + "说你的反应：被吓一跳、好奇TA想看什么、让TA退后一点或看个仔细，选最像你的一种。" + _SAY
 )
 BRIEF_AGAIN = "这是这一会儿里的第二回了：换个不一样的开头，只用几个字陈述或感叹应一下，不反问，像人被连着碰时那样带点不耐烦或无奈。"
+# 12-08 demo: shoulder, shoulder, forehead, cheek in 35 s; every spot was new, so each got
+# a quip, four of them “是想……吗？”. Each spot still gets its reply (11-19: a guide shows
+# the spots one by one); from the third touch anywhere within a minute she is told so, to
+# answer the run of touches rather than guess again.
+BURST_WINDOW_MS = 60_000
+BURST_FROM = 3
+BURST_NOTE = ("这一分钟里你已经被碰了{n}次（{parts}），这次又来："
+              "直接说说你对被这样一处接一处地碰是什么态度，换一种和刚才不一样的说法，别再猜TA想干什么，不用问句收尾。")
 STRONG_LEVEL = 4
 
 
@@ -80,6 +88,7 @@ class EventPolicy:
     habituation: bool = False
     habit_quiet_ms: int = 120_000
     habit: dict = field(default_factory=dict)
+    body_recent: deque = field(default_factory=lambda: deque(maxlen=16))
 
     def snapshot(self, now_ms: int):
         self._prune(now_ms)
@@ -107,6 +116,19 @@ class EventPolicy:
         count = seen["count"] + 1 if seen else 1
         self.habit[stimulus] = {"count": count, "last_ms": now_ms}
         return "fresh" if count == 1 else "brief" if count == 2 or strong else "silent"
+
+    def _body_burst(self, part, now_ms):
+        """Touches anywhere within a minute; "" below BURST_FROM or with habituation off."""
+        if not self.habituation:
+            return ""
+        recent = self.body_recent
+        recent.append((now_ms, part))
+        while recent and now_ms - recent[0][0] > BURST_WINDOW_MS:
+            recent.popleft()
+        if len(recent) < BURST_FROM:
+            return ""
+        parts = "、".join(dict.fromkeys(spot for _at, spot in recent))
+        return BURST_NOTE.format(n=len(recent), parts=parts)
 
     def route(self, event: NormalizedEvent, *, robot_id: str, transport: str,
               identity: dict, now_ms: int) -> dict:
@@ -149,6 +171,7 @@ class EventPolicy:
             else:
                 gas = event.kind == "sensor.gas"
                 stimulus = "gas" if gas else "body"
+                burst = "" if gas else self._body_burst(touch_phrase(event.payload)[0] or "身上", now_ms)
                 habit = self._habituated(
                     ("gas",) if gas else ("body", touch_phrase(event.payload)[0] or ""), now_ms,
                     strong=not gas and level >= STRONG_LEVEL)
@@ -157,7 +180,7 @@ class EventPolicy:
                 else:
                     decision = "need_response"
                     prompt = ((GAS_PROMPT if gas else _body_prompt(event.payload))
-                              + (BRIEF_AGAIN if habit == "brief" else ""))
+                              + burst + (BRIEF_AGAIN if habit == "brief" else ""))
         elif not reason and event.kind == "sensor.radar":
             # Embedded already decided the person is too close. Reply once,
             # then ignore repeats until the cooldown so a held trigger cannot spam.

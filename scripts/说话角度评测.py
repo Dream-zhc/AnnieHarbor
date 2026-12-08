@@ -342,7 +342,9 @@ async def converse(cfg, instructions, history, turns, day):
             await socket.send(item("user", "input_text", user))
             await socket.send(item("assistant", "output_text", reply))
         replies = []
-        for text in turns:
+        for turn_i, text in enumerate(turns):
+            if turn_i > 0:
+                await asyncio.sleep(1.0)
             await socket.send(item("user", "input_text", text))
             sent_t = time.monotonic()
             await socket.send({"type": "response.create", "response": {"modalities": ["text"]}})
@@ -449,7 +451,7 @@ async def run_case(cfg, args, case, gate, state):
                 async with state["pace"]:
                     loop = asyncio.get_running_loop()
                     await asyncio.sleep(max(0.0, state["next"] - loop.time()))
-                    state["next"] = loop.time() + PACE_SECONDS
+                    state["next"] = loop.time() + state["pace_seconds"]
                 if state["quota"]:
                     return rows
                 try:
@@ -749,6 +751,10 @@ def main():
     parser.add_argument("--noise", help="和“前”同一提示词的另一次结果，用来估噪声")
     parser.add_argument("--wait", type=float, default=0,
                         help="题目按现在的代码备好后，等这么多秒再开始跑（排在另一次评测后面）")
+    parser.add_argument("--pace", type=float, default=PACE_SECONDS,
+                        help="每开一个新会话的最小间隔秒数（默认 2.4，提示词更长时可调大避开 TPM 限流）")
+    parser.add_argument("--concurrency", type=int, default=3, help="最大并发会话数")
+    parser.add_argument("--resume", action="store_true", help="续跑已有 <label>.jsonl 中未完成的题目")
     parser.add_argument("--database", type=Path, default=ROOT / "var/runtime.db")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -759,15 +765,21 @@ def main():
         parser.error("需要 --label 或 --compare")
     cfg = setup(args.model)
     cases, sizes = build_cases(cfg, args, time.time_ns() // 1_000_000)
-    print(f"{len(cases)} 段对话，模型 {cfg['model']}……", flush=True)
+    existing_rows = []
+    if args.resume and (OUT / f"{args.label}.jsonl").exists():
+        existing_rows = [row for row in read_rows(args.label) if "error" not in row]
+        done = {(row["set"], row["key"], row["persona"]) for row in existing_rows}
+        cases = [c for c in cases if (c["meta"]["set"], c["meta"]["key"], c["meta"]["persona"]) not in done]
+    print(f"{len(cases)} 段对话（已有 {len(existing_rows)} 条），模型 {cfg['model']}，"
+          f"间隔 {args.pace}s，并发 {args.concurrency}……", flush=True)
 
     async def run_all():
-        gate = asyncio.Semaphore(3)
-        state = {"quota": None, "pace": asyncio.Lock(), "next": 0.0}
+        gate = asyncio.Semaphore(max(1, args.concurrency))
+        state = {"quota": None, "pace": asyncio.Lock(), "next": 0.0, "pace_seconds": max(0.0, args.pace)}
         if args.wait:
             await asyncio.sleep(args.wait)
         results = await asyncio.gather(*(run_case(cfg, args, case, gate, state) for case in cases))
-        return [row for rows in results for row in rows], state
+        return existing_rows + [row for rows in results for row in rows], state
 
     rows, state = asyncio.run(run_all())
     (OUT / f"{args.label}.jsonl").write_text(

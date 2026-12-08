@@ -548,6 +548,7 @@ class RealtimeRobot:
         self._persona_offer = None  # styles the robot just asked the user to pick from
         self._voice_offer = None  # voice names she just asked the user to pick from
         self.inner_life = None  # InnerLifeService: her mood and her own day (optional)
+        self.face_emotion = None  # FaceEmotionService: facial emotion perception & output (optional)
         self._asked_quiet_at = None  # monotonic time of the last “退下/闭嘴”
         self.motions = None  # InteractionMotions: listening / speaking / reaction motions
         # Decision model: addressee gate and automatic expressions (optional).
@@ -937,6 +938,14 @@ class RealtimeRobot:
             if queue.full():
                 queue.get_nowait()
             queue.put_nowait(event)
+        if kind in {"text.done", "turn.done"} and fields.get("turn_id") and self.face_emotion is not None:
+            self.face_emotion.on_turn_text(
+                self.robot.config.robot_id,
+                fields["turn_id"],
+                fields.get("text"),
+                status=fields.get("status") if kind == "turn.done" else "speaking",
+                final=(kind == "turn.done"),
+            )
         if kind in {"session.ready", "turn.done", "speech.stopped", "tts.stream_finished", "tts.playback.drained",
                     "tts.playback.stopped", "tts.output_stopped", "response.done", "session.updated"}:
             callback = getattr(self, "event_activity", None)

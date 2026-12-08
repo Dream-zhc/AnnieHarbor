@@ -974,6 +974,8 @@ class HarborRuntime:
         vision_look_decision: dict | None = None,
         camera_frames: dict | None = None,
         livekit: dict | None = None,
+        face_emotion_options: dict | None = None,
+        face_emotion_llm=None,
         viseme_control_url: str | None = None,
         viseme_socket_factory=None,
     ):
@@ -1438,7 +1440,26 @@ class HarborRuntime:
             client.event_activity = wake_external
         self.vision_intents = None
         self.vision_look_decision = None
-        self.camera_frames = {}  # robot_id -> LiveKitFrames for the look decision's picture
+        self.camera_frames = {}  # robot_id -> LiveKitFrames for camera-backed brain decisions
+        self.face_emotion = None
+        fe_opts = dict(face_emotion_options or {})
+        if fe_opts.get("enabled"):
+            from annie_runtime.face_emotion import FaceEmotionService
+
+            self.face_emotion = FaceEmotionService(
+                self,
+                llm=face_emotion_llm,
+                enabled=True,
+                min_interval_seconds=float(fe_opts.get("min_interval_seconds", 5.0)),
+                change_interval_seconds=float(fe_opts.get("change_interval_seconds", 2.5)),
+                voice_cooldown_seconds=float(fe_opts.get("voice_cooldown_seconds", 35.0)),
+                action_cooldown_seconds=float(fe_opts.get("action_cooldown_seconds", 10.0)),
+                speech_quiet_seconds=float(fe_opts.get("speech_quiet_seconds", 15.0)),
+                d3_min_confidence=float(fe_opts.get("d3_min_confidence", 0.45)),
+                use_camera_frame=bool(fe_opts.get("use_camera_frame", True)),
+            )
+            for client in self.realtime.values():
+                client.face_emotion = self.face_emotion
         if room_server is not None:
             from annie_adapters.playback import RoomEventListener
 
@@ -1564,6 +1585,30 @@ class HarborRuntime:
                     ),
                     lambda source_id=source_id: self._room_input_disconnected(source_id),
                 )
+        if (self.face_emotion is not None and self.face_emotion.use_camera_frame
+                and (camera_frames or livekit)):
+            frames = dict(self.camera_frames)
+            if camera_frames:
+                for robot_id, item in camera_frames.items():
+                    if robot_id in self.robots and robot_id not in frames:
+                        frames[robot_id] = item
+            rooms = (livekit or {}).get("rooms") or {}
+            if livekit:
+                from annie_adapters.livekit_frames import LiveKitFrames
+
+                by_room = {getattr(item, "room_name", None): item for item in frames.values()}
+                for config in configs:
+                    if not config.enabled or not config.camera_enabled:
+                        continue
+                    robot_id = config.robot_id
+                    room_name = rooms.get(robot_id)
+                    if robot_id not in frames and room_name:
+                        if room_name not in by_room:
+                            by_room[room_name] = LiveKitFrames(
+                                livekit["url"], livekit["api_key"], livekit["api_secret"],
+                                room_name, livekit["source"], label=robot_id)
+                        frames[robot_id] = by_room[room_name]
+            self.camera_frames = frames
 
     def bind_input_source(self, source_id: str, robot_ids, *, local=False):
         if not isinstance(source_id, str) or not source_id.strip():
@@ -1958,6 +2003,9 @@ class HarborRuntime:
             "face", "object", "gesture",
         }:
             return
+        if channel == "visualdata" and self.room_monitors[robot_id].on_face_perception(message):
+            if self.face_emotion is not None:
+                self.face_emotion.on_visual_update(robot_id)
         if self._repeated_perception(robot_id, message):
             return
         source = f"room:{self.robots[robot_id].config.room_id}:{channel}-event"
@@ -2018,6 +2066,8 @@ class HarborRuntime:
             client = self.realtime.get(robot_id)
             if client is not None:
                 client.visual_changed()
+            if self.face_emotion is not None:
+                self.face_emotion.on_visual_update(robot_id)
 
     def _current_visual(self, robot_id):
         listeners = self.playback_listeners.get(robot_id, ())
@@ -2047,7 +2097,37 @@ class HarborRuntime:
         snapshot["visual"]["llm_context"] = (
             client.visual_context_snapshot() if client else {"state": "not_configured"}
         )
+        snapshot["face_emotion"] = (
+            self.face_emotion.summary(robot_id) if self.face_emotion is not None
+            else {"enabled": False, "state": "disabled"}
+        )
         return snapshot
+
+    def face_emotion_snapshot(self, robot_id: str):
+        if robot_id not in self.robots:
+            raise KeyError(robot_id)
+        if self.face_emotion is None:
+            room_id = self.robots[robot_id].config.room_id
+            return {
+                "robot_id": robot_id, "room_id": room_id, "enabled": False, "started": False,
+                "person_present": False, "models": {}, "camera": None,
+                "actions_enabled": bool(self.actions and self.actions.enabled),
+                "display_channel": None, "latest": None, "history": [],
+                "display_messages": [], "stats": {}, "emotions": [],
+            }
+        return self.face_emotion.snapshot(robot_id)
+
+    async def face_emotion_analyze(self, robot_id: str, *, expression=None,
+                                   scene_note=None, force_output=False):
+        if robot_id not in self.robots:
+            raise KeyError(robot_id)
+        if self.face_emotion is None:
+            raise RobotUnavailableError("face emotion perception is disabled")
+        record = await self.face_emotion.analyze_now(
+            robot_id, manual=True, expression=expression,
+            scene_note=scene_note, force_output=force_output,
+        )
+        return {"record": record, "snapshot": self.face_emotion.snapshot(robot_id)}
 
     def room_routes(self):
         routes = []
@@ -2112,6 +2192,8 @@ class HarborRuntime:
         await self.idle.start()
         if self.inner_life is not None:
             await self.inner_life.start()
+        if self.face_emotion is not None:
+            await self.face_emotion.start()
         for realtime in self.realtime.values():
             realtime.start()
         if self.decision is not None and self._owns_decision:
@@ -2200,6 +2282,8 @@ class HarborRuntime:
             await self.events.close()
             if self.inner_life is not None:
                 await self.inner_life.close()
+            if self.face_emotion is not None:
+                await self.face_emotion.close()
             if self.motions is not None:
                 await self.motions.close()
             for realtime in self.realtime.values():

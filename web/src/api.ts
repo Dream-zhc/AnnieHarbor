@@ -38,6 +38,18 @@ export type RealtimeEvent={
   saved?:number;target_samples?:number;previous?:number;volume?:number;
   image?:boolean;judge?:string|null;model?:string|null;frame_age_ms?:number|null;
   route?:string|null;chars?:number;total_ms?:number|null;
+  cycle_id?:string;stage?:string;person_present?:boolean;people_count?:number;
+  subject?:string|null;display_subject?:string|null;
+  emotion?:string;emotion_label?:string;emoji?:string;
+  intensity?:string;intensity_label?:string;has_image?:boolean;
+  perception_text?:string;display_perception_text?:string;
+  thinking_text?:string;display_thinking_text?:string;
+  output_mode?:string;output_mode_label?:string;channels?:string[];
+  output_text?:string;display_output_text?:string;
+  action_script?:string|null;action_name?:string|null;action_status?:string|null;
+  expression?:string|null;sound_cue?:string|null;speech_intent?:string|null;
+  speech_status?:string|null;speech_reason?:string|null;speech_text?:string|null;
+  gate_reason?:string|null;
 };
 export type RealtimeEvents={events:RealtimeEvent[];gap:boolean;latest:number};
 export const robotPath = (id:string) => `/api/robots/${encodeURIComponent(id)}`;

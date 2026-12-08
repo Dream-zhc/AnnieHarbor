@@ -320,6 +320,44 @@ def vision_intent_options(vision: dict, environ, robot_ids=(), room_of=None) -> 
     }
 
 
+def face_emotion_options(vision: dict, llm: dict, environ) -> dict:
+    """HarborRuntime kwargs for facial emotion perception & brain expression.
+
+    ANNIE_FACE_EMOTION_ENABLED=0/1 overrides [vision.emotion].enabled.
+    Uses d3 (with LiveKit camera frame when online) + main text LLM (qwen3.8-flash)
+    for plain-language perception and multimodal output planning.
+    """
+    section = vision.get("emotion", {})
+    enabled = environ.get(
+        "ANNIE_FACE_EMOTION_ENABLED",
+        "1" if section.get("enabled", True) else "0",
+    ) == "1"
+    brain_llm = None
+    if enabled and environ.get("DASHSCOPE_API_KEY"):
+        from annie_adapters.diary_summary import DiarySummarizer
+
+        main_llm = llm.get("main", {})
+        brain_llm = DiarySummarizer(
+            environ["DASHSCOPE_API_KEY"],
+            model=main_llm.get("model", "qwen3.8-flash"),
+            base_url=llm["base_url"],
+            timeout_ms=int(section.get("llm_timeout_ms", 6000)),
+        )
+    return {
+        "face_emotion_options": {
+            "enabled": enabled,
+            "min_interval_seconds": float(section.get("min_interval_seconds", 5.0)),
+            "change_interval_seconds": float(section.get("change_interval_seconds", 2.5)),
+            "voice_cooldown_seconds": float(section.get("voice_cooldown_seconds", 35.0)),
+            "action_cooldown_seconds": float(section.get("action_cooldown_seconds", 10.0)),
+            "speech_quiet_seconds": float(section.get("speech_quiet_seconds", 15.0)),
+            "d3_min_confidence": float(section.get("d3_min_confidence", 0.45)),
+            "use_camera_frame": bool(section.get("use_camera_frame", True)),
+        },
+        "face_emotion_llm": brain_llm,
+    }
+
+
 def main():
     root = Path(__file__).resolve().parents[4]
     parser = argparse.ArgumentParser(description="Annie Harbor — Phase 4 workbench and Runtime")
@@ -500,6 +538,7 @@ def main():
                                 [robot.robot_id for robot in robots],
                                 {robot.robot_id: robot.livekit_room_of
                                  for robot in robots if robot.livekit_room_of}),
+        **face_emotion_options(runtime_defaults["vision"], provider_defaults["llm"], os.environ),
     )
     try:
         runtime.preflight()

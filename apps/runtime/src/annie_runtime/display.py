@@ -20,6 +20,7 @@ DISPLAY_KINDS = frozenset({
     "tts.playback.stopped", "tts.playback.drained",
     "transcript.ambient", "transcript.ignored", "transcript.dropped", "ambient.heard",
     "addressee.decided", "action.auto_decided",
+    "emotion.perceived", "emotion.output",
 })
 PLAYBACK_STATES = {"tts.playback.started": "playing", "tts.playback.resumed": "playing",
                    "tts.playback.held": "held", "tts.playback.stopped": "stopped",
@@ -49,6 +50,8 @@ _LABELS = {
     "playback.state": "扬声器播放状态",
     "speech.ignored": "听到但没有回复",
     "decision": "决策",
+    "emotion.perceived": "大脑情绪感知",
+    "emotion.output": "大脑情绪输出",
 }
 
 
@@ -143,6 +146,53 @@ def build_display_message(kind, event, robot_id, room_id):
             "judge": event.get("source"), "model": event.get("model"),
             "latency_ms": event.get("latency_ms"),
             "summary": f"做表情 {event.get('choice')}" if accepted else "不做表情"}
+    elif kind == "emotion.perceived":
+        extra = {
+            "cycle_id": event.get("cycle_id"),
+            "person_present": bool(event.get("person_present")),
+            "people_count": event.get("people_count"),
+            "subject": _clip(event.get("display_subject") or "面前这位朋友", 24)
+            if event.get("person_present") else None,
+            "emotion": event.get("emotion"),
+            "emotion_label": _clip(event.get("emotion_label"), 24),
+            "emoji": _clip(event.get("emoji"), 8),
+            "intensity": event.get("intensity"),
+            "intensity_label": _clip(event.get("intensity_label"), 16),
+            "confidence": event.get("confidence"),
+            "perception_text": _clip(
+                event.get("display_perception_text") or event.get("perception_text"), 200),
+            "source": event.get("source"),
+            "has_image": bool(event.get("has_image")),
+            "model": event.get("model"),
+            "latency_ms": event.get("latency_ms"),
+        }
+    elif kind == "emotion.output":
+        extra = {
+            "cycle_id": event.get("cycle_id"),
+            "stage": event.get("stage") or "executed",
+            "emotion": event.get("emotion"),
+            "emotion_label": _clip(event.get("emotion_label"), 24),
+            "emoji": _clip(event.get("emoji"), 8),
+            "perception_text": _clip(
+                event.get("display_perception_text") or event.get("perception_text"), 200),
+            "thinking_text": _clip(
+                event.get("display_thinking_text") or event.get("thinking_text"), 200),
+            "output_mode": event.get("output_mode"),
+            "output_mode_label": _clip(event.get("output_mode_label"), 24),
+            "channels": list(event.get("channels") or ()),
+            "output_text": _clip(
+                event.get("display_output_text") or event.get("output_text"), 200),
+            "action_script": event.get("action_script"),
+            "action_name": _clip(event.get("action_name"), 24) or None,
+            "action_status": event.get("action_status"),
+            "expression": event.get("expression"),
+            "sound_cue": _clip(event.get("sound_cue"), 24) or None,
+            "speech_text": _clip(event.get("speech_text"), 300) or None,
+            "speech_status": event.get("speech_status"),
+            "turn_id": event.get("turn_id"),
+            "model": event.get("model"),
+            "latency_ms": event.get("latency_ms"),
+        }
     if extra is None:
         return None
     return {

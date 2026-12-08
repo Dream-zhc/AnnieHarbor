@@ -168,6 +168,13 @@ class MemoryRestore(BaseModel):
     version: int = Field(ge=1)
 
 
+class FaceEmotionAnalyzeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expression: str | None = Field(default=None, max_length=24)
+    scene_note: str | None = Field(default=None, max_length=260)
+    force_output: bool = False
+
+
 def create_app(runtime, dashboard_dir: Path) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
@@ -219,6 +226,25 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
     async def room_observations(robot_id: str):
         require_robot(robot_id)
         return runtime.room_observations(robot_id)
+
+    @app.get("/api/robots/{robot_id}/face-emotion")
+    async def face_emotion(robot_id: str):
+        require_robot(robot_id)
+        return runtime.face_emotion_snapshot(robot_id)
+
+    @app.post("/api/robots/{robot_id}/face-emotion/analyze")
+    async def face_emotion_analyze(robot_id: str, body: FaceEmotionAnalyzeInput | None = None):
+        require_robot(robot_id)
+        payload = body or FaceEmotionAnalyzeInput()
+        try:
+            return await runtime.face_emotion_analyze(
+                robot_id,
+                expression=payload.expression,
+                scene_note=payload.scene_note,
+                force_output=payload.force_output,
+            )
+        except RobotUnavailableError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/debug/robots/{robot_id}/room-pcm")
     async def debug_room_pcm(robot_id: str, request: Request, source: str):

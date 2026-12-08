@@ -81,6 +81,10 @@ class EventService:
             if motions is not None and client is not None:
                 row["motion"] = motions.react_quietly(robot_id, client, row["stimulus"])
         self._publish(robot_id, row)
+        if row["kind"] == "vision.emotion":
+            fe = getattr(self.runtime, "face_emotion", None)
+            if fe is not None and row["status"] in {"dropped", "expired"}:
+                fe.on_event_status(robot_id, row["event_id"], status=row["status"], reason=row["reason"])
         return row
 
     def wake(self, robot_id):
@@ -103,12 +107,14 @@ class EventService:
                 pending.popleft()
                 row.update(status="expired", reason="ttl_expired")
                 self._publish(robot_id, row)
+                self._notify_emotion(robot_id, row)
                 continue
             if any(row[k] != robot.session_state()[k] for k in
                    ("chat_id", "persona_id", "session_epoch", "generation")):
                 pending.popleft()
                 row.update(status="dropped", reason="session_changed")
                 self._publish(robot_id, row)
+                self._notify_emotion(robot_id, row)
                 continue
             client = self.runtime.realtime.get(robot_id)
             if client is None or not client.ready:
@@ -141,6 +147,7 @@ class EventService:
                 except Exception as exc:
                     row.update(status="failed", reason=type(exc).__name__)
                 self._publish(robot_id, row)
+                self._notify_emotion(robot_id, row)
                 continue
             row.update(status="waiting", reason=blocked)
             self._publish(robot_id, row)
@@ -149,6 +156,16 @@ class EventService:
                 await asyncio.wait_for(wakeup.wait(), (row["expires_at_ms"]-now_ms)/1000)
             except asyncio.TimeoutError:
                 pass
+
+    def _notify_emotion(self, robot_id, row):
+        if row.get("kind") != "vision.emotion":
+            return
+        fe = getattr(self.runtime, "face_emotion", None)
+        if fe is not None:
+            fe.on_event_status(
+                robot_id, row.get("event_id"), status=row.get("status"),
+                turn_id=row.get("turn_id"), reason=row.get("reason"),
+            )
 
     async def close(self):
         for task in self.tasks.values():

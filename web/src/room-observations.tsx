@@ -1,5 +1,6 @@
 import {Fragment,useEffect,useId,useState} from 'react';
-import {api,robotPath} from './api';
+import {api,robotPath,type RealtimeEvent} from './api';
+import {pillState,type FaceEmotionSummary} from './face-emotion-state';
 import {type MouthRound,mouthRoundRows,mouthRoundTitle} from './mouth-round';
 import './room-observations.css';
 
@@ -11,6 +12,7 @@ export type RoomObservations={
     last_round:MouthRound|null};
   visual:{state:string;description:string|null;age_ms:number|null;
     llm_context:{state:string;sent_seq?:number;confirmed_seq?:number}};
+  face_emotion?:FaceEmotionSummary;
 };
 
 const visemeLabel:Record<string,string>={
@@ -27,7 +29,15 @@ const llmLabel:Record<string,string>={
   not_configured:'LLM 未接入',
 };
 
-export function RoomObservationsBar({robotId}:{robotId:string}){
+export function RoomObservationsBar({
+  robotId,
+  liveEmotion,
+  onOpenFaceEmotion,
+}:{
+  robotId:string;
+  liveEmotion?:RealtimeEvent|null;
+  onOpenFaceEmotion?:()=>void;
+}){
   const [data,setData]=useState<RoomObservations|null>(null);
   const [error,setError]=useState(false);
   const popoverId=useId();
@@ -58,6 +68,7 @@ export function RoomObservationsBar({robotId}:{robotId:string}){
   const round=viseme?.last_round??null;
   const heartbeat=viseme?.heartbeat_age_ms!=null?` · 心跳 ${(viseme.heartbeat_age_ms/1000).toFixed(1)} 秒前`:'';
   const visualTooltip = `视觉描述 · ${visualStatus}${visual?.description ? `\n画面描述：${visual.description}` : ''}${visual?.llm_context?.state ? `\nLLM：${llmLabel[visual.llm_context.state] ?? visual.llm_context.state}` : ''}`;
+  const emotionPill=pillState(data?.face_emotion,liveEmotion,error);
 
   return <div className="room-observations" aria-label="房间实时观测">
     <div className="room-observation-wrap">
@@ -84,5 +95,16 @@ export function RoomObservationsBar({robotId}:{robotId:string}){
       <span className={'status-dot '+(visual?.state==='online'?'dot-good':visual?.state==='disconnected'||error?'dot-bad':'dot-warn')}/>
       <span>视觉 · {visualStatus}</span>
     </div>
+    <button
+      type="button"
+      className="room-observation-pill room-observation-button"
+      onClick={onOpenFaceEmotion}
+      disabled={!robotId}
+      title={emotionPill.title}
+      aria-label={`感知微表情：${emotionPill.label}（点击查看识别和输出文本）`}
+    >
+      <span className={'status-dot '+(emotionPill.tone==='good'?'dot-good':emotionPill.tone==='bad'?'dot-bad':emotionPill.tone==='warn'?'dot-warn':'')}/>
+      <span>感知微表情 · {emotionPill.label}</span>
+    </button>
   </div>;
 }

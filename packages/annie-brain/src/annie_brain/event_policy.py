@@ -22,15 +22,15 @@ PAT_WORDS = {1: "轻轻拍了", 2: "拍了", 3: "拍了", 4: "重重拍了", 5: 
 # of the stimulus, identical across personas. No example lines here: the model
 # copies them verbatim (see config/personas.toml). 11-02: “可以顺着正在进行的话题”
 # pulled four touches in a row back to an old topic, so an event is answered on its own.
-_IN_CHARACTER = (
-    "这不是用户说的话，也不是要你照念的台词；这一轮没有人开口，没有原话可接。"
-    "用你当前性格平时说话的招牌手法、口味和立场来接，只回应这件事本身，"
-    "不要借机把话题拉回之前聊过的内容，"
-    "要让人一听就知道是你，而不是谁都会说的通用反应。"
-    "说给面前的人听，一两句口语，说完就收；只说出口的话，不写自己的动作、神态或心理过程。"
-    "如果刚才已经对同一件事反应过，这次换个角度，不要再说一遍“又……了”。"
-    "不要用单独的语气词开头（哎哟、嗯、咦、啧之类），不要用“某处被碰了”这类被动句复述发生的事，"
-    "不要复述这段说明，不要提及传感器或数字，不要执行物理动作。"
+# 12-07: the list of don'ts above (“不要用‘某处被碰了’这类被动句”) was in every prompt and the
+# demo still said “额头被轻轻碰了一下，感觉好温柔呀” six times in two minutes. Each event now
+# says whose it is and what she may say to the person, instead of what not to say.
+_MINE = "这不是谁说的话，是发生在你身上的事；这一轮没有人开口，没有原话可接，也不是要你照念的台词。"
+_SAY = (
+    "开口就冲着面前的人说，第一句说的是TA或你想要的，发生了什么留在心里不复述，不说某处被碰或被拍了、不添冷暖软硬；"
+    "只回应这件事本身，不借机拉回之前的话题。"
+    "一两句口语，按你当前的性格和此刻的心情来；只说出口的话，不写动作、神态或心理过程，"
+    "不提传感器或数字，不执行物理动作。"
 )
 
 
@@ -50,25 +50,21 @@ def touch_phrase(payload: dict) -> tuple[str | None, str]:
 def _body_prompt(payload: dict) -> str:
     _part, touched = touch_phrase(payload)
     return (
-        f"现场情况：有人{touched}。"
-        "被碰的是你本人：把话说给碰你的人，回应TA这一下，而不是描述你被碰的感受。"
-        + _IN_CHARACTER
+        f"现场情况：有人{touched}。" + _MINE
+        + "对碰你的人说你的反应：喜欢还是嫌烦，想让TA继续、轻点、换个地方还是住手，"
+        "或者问TA想干什么、跟TA提个条件，选最像你的一种。" + _SAY
     )
 
 
 GAS_PROMPT = (
-    "现场情况：你这里飘来一股气味，只知道有气味，不知道是什么、从哪来。"
-    "说说你对这股气味的态度或反应；不要编造它具体是什么味道、来源或是否危险，"
-    "也不要用“像是/可能是/让我想起”绕着猜。" + _IN_CHARACTER
+    "现场情况：你闻到了一股气味，分不出是什么、从哪来。" + _MINE
+    + "说你闻到之后的反应：好奇、嫌弃，或者问面前的人是谁带了什么来；不猜它是什么味、危不危险。" + _SAY
 )
 RADAR_PROMPT = (
-    "现场情况：有人靠得很近。这不是用户说的话，也不是要你照念的台词。"
-    "按你当前的性格，就这次靠近自己组织一句自然的口头回应，"
-    "不要借机把话题拉回之前聊过的内容。"
-    "不要使用固定套话，不要复述这段说明，不要提及传感器、雷达或具体数字，不要执行物理动作。"
+    "现场情况：有人凑到你跟前，离得很近。" + _MINE
+    + "说你的反应：被吓一跳、好奇TA想看什么、让TA退后一点或看个仔细，选最像你的一种。" + _SAY
 )
-BRIEF_AGAIN = ("这事刚刚才发生过一次：这回只用几个字随口应一下，像人被连着碰时那样，"
-               "别再抖机灵、别反问，也别说“又……了”。")
+BRIEF_AGAIN = "这是这一会儿里的第二回了：换个不一样的开头，只用几个字陈述或感叹应一下，不反问，像人被连着碰时那样带点不耐烦或无奈。"
 STRONG_LEVEL = 4
 
 
@@ -191,6 +187,7 @@ class EventPolicy:
                 prompt = (
                     f"现场情况：你认出{name}刚来到你面前。这不是用户说的话，也不是要你照念的台词。"
                     "按你当前的性格，用一句很短、自然的话跟TA打招呼，可以叫名字。"
+                    "话从你这边起头，说你看到TA的第一反应，不问TA最近怎么样。"
                     "不要提摄像头、识别或画面，不要复述这段说明，不要执行物理动作。"
                 )
                 self.cooldown[greet_key] = now_ms + self.greet_cooldown_ms

@@ -353,6 +353,11 @@ IDENTITY_RULES = ("\n【认人】你只能通过画面认出人。看不到画�
 # 11-02: “北京天气怎么样” got “没错，就是那扇门…”, touches kept going back to an old
 # topic and whole earlier lines came back word for word.
 LOOK_CLOSELY_RULE = "问到穿着、长相、在做什么或让你介绍面前某人时，先调用look_closely看细节再答。"
+# 12-07: asked “有什么有趣的事” she recited trivia although her real day was one tool call
+# away. “你怎么样” is answered from her mood and what just happened: no tool round trip
+# (about a second) on the commonest greeting.
+MY_DAY_RULE = ("\n【你自己的一天】被问你今天干了什么、有什么好玩的、谁来过，而对话里没有现成的事可说时，"
+               "调用recall_my_day；被问“你怎么样”直接用此刻的心情和刚发生的事答，不为它查。")
 CURRENT_TURN_RULE = ("\n【以当前这句为准】回答以用户刚说的这一句（或刚发生的这件事）为准："
                      "这句换了话题就跟着换，不再接旧话题或旧问题；前面的对话只用来理解这句里的指代和省略。")
 
@@ -374,6 +379,7 @@ def visual_instructions(base, description, *, fresh=False):
             "穿着、动作、拿着什么也一样：用户说的和画面不一致时，礼貌说出你看到的，不附和、不改口；"
             "画面没写到的就说看不清，不猜。" + ("" if fresh else LOOK_CLOSELY_RULE)
             + "\n【视觉交谈】问看到了什么就直接答主体、动作或位置；问具体物品就只答该物品。"
+            "说的是你亲眼看到的：用“我看到”“在我面前”，对方说“你面前”时换成你的视角。"
             "事实只取描述里写到的，说法用你当前人格平时说话的口吻和招牌手法：一句答案，"
             "再带半句你自己的态度或反应；不照念描述里的句子，也不要换哪个人格都一样的播报腔。"
             "围绕本轮问题接话，不强行玩梗或追问；"
@@ -429,6 +435,7 @@ class RealtimeRobot:
         self._main_audio_samples = 0
         self.voice_timing = VoiceTiming()
         self.hotwords = None
+        self.self_notes = ""  # this robot's looks and belongings ([self_notes]); never invented
         self._speech_start_ms = self._speech_start_sent_t = None
         self._last_voice_end_t = self._last_audio_end_sent_t = None
         self._acoustic_windows = deque(maxlen=32)
@@ -3572,6 +3579,7 @@ class RealtimeRobot:
         text, snapshot = session_instructions(
             self.robot.persona_id, self.persona_profiles, self.social_state,
             self._persona_display_name, physical_actions=self._persona_physical,
+            self_notes=self.self_notes,
         )
         self._persona_text = text
         self._visual_base_instructions = text + self._instruction_tail
@@ -4188,7 +4196,7 @@ class RealtimeRobot:
                 physical = bool(self.actions and self.actions.enabled and self.speech)
                 persona_text, persona_snapshot = session_instructions(
                     self.robot.persona_id, self.persona_profiles, social, role_name,
-                    physical_actions=physical,
+                    physical_actions=physical, self_notes=self.self_notes,
                 )
                 self._persona_text = persona_text
                 self._persona_display_name = role_name
@@ -4296,6 +4304,8 @@ class RealtimeRobot:
                     tail += SOUNDS_HINT
                 if self._mimic_available():
                     tail += MIMIC_RULE
+                if self.inner_life is not None:
+                    tail += MY_DAY_RULE
                 tail += CURRENT_TURN_RULE
                 self._instruction_tail = tail
                 self._refresh_clock()

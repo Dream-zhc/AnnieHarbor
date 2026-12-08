@@ -44,7 +44,8 @@ def test_presets_keep_stable_ids_two_character_labels_schema_and_budget():
     profiles = load_personas(CONFIG)
     assert set(profiles) == set(STYLE_MARKERS)
     for style_id, profile in profiles.items():
-        assert set(profile) == {"label", "style", "opener", "quirks", "tts"}
+        assert set(profile) == {"label", "style", "opener", "quirks", "self", "tts"}
+        assert 1 <= len(profile["self"]) <= 240
         assert 1 <= len(profile["opener"]) <= 200
         assert 1 <= len(profile["quirks"]) <= 240
         assert profile["label"] == STYLE_MARKERS[style_id][0]
@@ -158,15 +159,15 @@ def test_tts_table_is_validated_at_load(tmp_path):
 
 
 def test_shared_craft_keeps_talk_sharp_without_muzzling_styles():
-    assert 250 <= len(COMPANION_CORE) <= 350
+    assert 250 <= len(COMPANION_CORE) <= 400
     # A savage style is told to roast weaknesses; the shared core must not forbid it.
     assert "不拿个人弱点当笑料" not in COMPANION_CORE + CONVERSATION_CRAFT
     assert "给明确判断和一个理由" in CONVERSATION_CRAFT
     assert "不重复自我介绍" in CONVERSATION_CRAFT
     # 11-04: a traffic answer was invented with no data behind it.
     assert "没有查询工具就直说查不到" in CONVERSATION_CRAFT
-    assert "任何性格都先收起玩笑稳稳接住" in CONVERSATION_CRAFT
     instructions, _ = session_instructions("annie", load_personas(CONFIG), {})
+    assert "先放下自己的事，稳稳接住" in instructions  # 12-07: moved to 【你是主角之一】
     assert instructions.index("【当前表达风格") < instructions.index("【聊得有意思】")
 
 

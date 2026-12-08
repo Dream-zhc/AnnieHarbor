@@ -424,6 +424,7 @@ def main():
         realtime_model=(os.environ.get("ANNIE_REALTIME_MODEL")
                         or provider_defaults.get("realtime", {}).get("model") or None),
         realtime_hotwords=dict(provider_defaults.get("realtime", {}).get("hotwords", {})),
+        self_notes=runtime_defaults.get("self_notes"),
         acoustic_enabled=os.environ.get("ANNIE_ACOUSTIC_SIDECAR_ENABLED", "0") == "1",
         acoustic_url=os.environ.get("ANNIE_ACOUSTIC_SIDECAR_URL") or None,
         tts_expression_enabled=os.environ.get("ANNIE_TTS_EXPRESSION_ENABLED", "0") == "1",

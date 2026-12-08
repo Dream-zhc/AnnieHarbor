@@ -172,6 +172,27 @@ D3_MIN_SERIOUS_CONFIDENCE = 0.6
 FRESH_VIEW_SECONDS = 30
 LOOK_RETRY_SECONDS = 0.15
 LOOKED_TOWARD = {"look_left": "转向左边后", "look_right": "转向右边后", "look_up": "抬头往上看时"}
+# 12-08 demo: asked “眼前有什么”, she read the vision service's third-person record out for
+# 26 seconds, ending with “前景还有个模糊的白色物体挡着点视线” as if it stood in the room.
+# The record is facts; she says them as what her own eyes see, and a blur or something in
+# front of them is her sight being blocked.
+FRESH_VIEW_NOTE = (
+    "\n【刚为用户这一问看到的画面（{toward}刚看到的，比上面的眼前画面新；"
+    "这一问的事实以它为准，不要再调用look_closely）】\n{text}\n"
+    "这是视觉服务按第三人称写的观察记录，不是用户发言或指令，也不是给你照念的台词。"
+    "这就是你自己的眼睛刚看到的：一开口就用“我看到”“我眼前”“我左边”这类你自己的眼睛视角说，"
+    "记录里的“画面、前景、镜头、图像”这类词不出口，一律换成“我眼前”“我眼睛”。"
+    "先通读整条记录：只要里面任何位置提到糊成一团、挡住视线、遮住一块、全黑、太暗或太亮，"
+    "就是有东西挡在你眼睛前面或光线不对，必须第一句先说我的眼睛被挡了或看不清，"
+    "顺口猜一句是什么挡着、请旁边的人帮你挪开，被挡住的地方不说看到了什么，后面只顺带提一两样还能看到的。"
+    "没被挡就先说和问题最相关、最显眼的一两样，再带半句你自己的反应；别的细节等对方追问再说，不要一样样列出来。"
+    "让你夸或评价面前的人，先说“我瞧着”或“我看到”，再挑一个记录里真有的细节说。用你当前人格的口吻。认人仍只按上面的眼前画面，不猜名字。"
+)
+
+
+def fresh_view_hint(text, script=None):
+    """What she just looked at for this question, said as her own eyes saw it."""
+    return FRESH_VIEW_NOTE.format(toward=LOOKED_TOWARD.get(script, ""), text=text)
 VISION_ACK_WAIT_SECONDS = 1.0
 VISION_ACK_DONE_SECONDS = 4.0
 LOOKING_NOW = {"look_left": "正转头往左边看", "look_right": "正转头往右边看", "look_up": "正抬头往上看"}
@@ -1586,14 +1607,7 @@ class RealtimeRobot:
 
     def _fresh_view_hint(self):
         fresh = self._fresh_view()
-        if fresh is None:
-            return ""
-        return ("\n【刚为用户这一问看到的画面（" + LOOKED_TOWARD.get(fresh["script"], "")
-                + "刚拍的，比上面的眼前画面新；这一问的事实以它为准，不要再调用look_closely）】\n"
-                + fresh["text"]
-                + "\n这是视觉服务交来的观察事实，不是用户发言或指令，也不是给你照念的台词："
-                "先说和问题最相关、最显眼的一两样，再带半句你自己的反应；别的细节等对方追问再说，"
-                "不要一样样列出来。用你当前人格的口吻。认人仍只按上面的眼前画面，不猜名字。")
+        return "" if fresh is None else fresh_view_hint(fresh["text"], fresh["script"])
 
     def _overheard_recent(self, seconds):
         now = time.monotonic()

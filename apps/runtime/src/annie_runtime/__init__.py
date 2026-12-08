@@ -1295,6 +1295,7 @@ class HarborRuntime:
                     from annie_runtime.cloud_aec import AecTtsPublisher
 
                     publisher = AecTtsPublisher(publisher, self.cloud_aec[robot_id])
+                client.aec = self.cloud_aec.get(robot_id)
                 client.speech = SpeechOutput(
                     client.robot, publisher, url=url, key=realtime_key,
                     voice=tts_voice, socket_factory=tts_socket_factory or QwenTtsSocket,

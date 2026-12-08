@@ -96,7 +96,9 @@ def test_each_utterance_is_logged_and_marked_beside_the_recording(tmp_path, capl
                                             if record.getMessage().startswith("speech_vad ")]
             assert "event=started" in started and fields(started)["audio_start_ms"] == "180"
             assert int(fields(started)["start_lag_ms"]) == pytest.approx(1820, abs=80)
+            assert fields(started)["aec"] == "off"
             values = fields(stopped)
+            assert values["aec"] == "off" and values["aec_bypassed_pct"] == "None"
             assert values["invalid"] == "False" and values["speech_ms"] == "1420"
             assert (values["audio_start_ms"], values["audio_end_ms"]) == ("180", "1600")
             assert int(values["endpoint_ms"]) == pytest.approx(400, abs=80)
@@ -134,6 +136,35 @@ def test_without_a_recording_nothing_is_marked_and_the_log_still_comes(tmp_path,
             lines = [record.getMessage() for record in caplog.records
                      if record.getMessage().startswith("speech_vad ")]
             assert len(lines) == 2 and fields(lines[1])["speech_ms"] == "None"
+        finally:
+            await rt.close()
+    asyncio.run(run())
+
+
+def test_speech_vad_logs_active_aec_status_and_bypassed_share(tmp_path, caplog):
+    from types import SimpleNamespace
+
+    async def run():
+        rt = runtime(tmp_path)
+        client = await ready(rt)
+        try:
+            client.aec = SimpleNamespace(last_status="reference_aligned",
+                                         stats={"bypassed": 10, "processed": 40})
+            g = client.robot.generation
+            with caplog.at_level(logging.INFO, logger="annie_runtime.realtime"):
+                await client.handle({"type": "input_audio_buffer.speech_started",
+                                     "item_id": "u2", "audio_start_ms": 0}, g)
+                client.aec.last_status = "speaker_inactive"
+                client.aec.stats["bypassed"] += 5
+                client.aec.stats["processed"] += 15
+                await client.handle({"type": "input_audio_buffer.speech_stopped",
+                                     "item_id": "u2", "audio_end_ms": 400}, g)
+            lines = [record.getMessage() for record in caplog.records
+                     if record.getMessage().startswith("speech_vad ")]
+            started = dict(part.split("=", 1) for part in lines[0].split()[1:])
+            stopped = dict(part.split("=", 1) for part in lines[1].split()[1:])
+            assert started["aec"] == "reference_aligned"
+            assert stopped["aec"] == "speaker_inactive" and stopped["aec_bypassed_pct"] == "25"
         finally:
             await rt.close()
     asyncio.run(run())

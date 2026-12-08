@@ -84,8 +84,10 @@ def test_each_turn_logs_how_long_the_provider_took_to_call_it_over(tmp_path, cap
             started, stopped = lines
             values = dict(part.split("=", 1) for part in stopped.split()[1:])
             assert "event=started" in started and "event=stopped" in stopped
-            assert int(dict(part.split("=", 1) for part in started.split()[1:])[
-                "start_lag_ms"]) == pytest.approx(1820, abs=80)
+            started_vals = dict(part.split("=", 1) for part in started.split()[1:])
+            assert int(started_vals["start_lag_ms"]) == pytest.approx(1820, abs=80)
+            assert started_vals["aec"] == "off"
+            assert values["aec"] == "off" and values["aec_bypassed_pct"] == "None"
             assert values["invalid"] == "False" and values["speech_ms"] == "1420"
             assert int(values["endpoint_ms"]) == pytest.approx(400, abs=80)
             assert int(values["voice_end_to_stopped_ms"]) == pytest.approx(820, abs=80)
@@ -117,6 +119,35 @@ def test_a_dropped_utterance_leaves_no_voice_end_for_the_next_turn(tmp_path):
             await client.handle({"type": "input_audio_buffer.speech_stopped", "item_id": "u1",
                                  "audio_end_ms": 1600, "reason": "turn_invalid"}, g)
             assert client._last_voice_end_t is None and client._last_audio_end_sent_t is None
+        finally:
+            await rt.close()
+    asyncio.run(run())
+
+
+def test_speech_vad_logs_active_aec_status_and_bypassed_share(tmp_path, caplog):
+    from types import SimpleNamespace
+
+    async def run():
+        rt = runtime(tmp_path)
+        client = await ready(rt)
+        try:
+            client.aec = SimpleNamespace(last_status="reference_aligned",
+                                         stats={"bypassed": 10, "processed": 40})
+            g = client.robot.generation
+            with caplog.at_level(logging.INFO, logger="annie_runtime.realtime"):
+                await client.handle({"type": "input_audio_buffer.speech_started",
+                                     "item_id": "u2", "audio_start_ms": 0}, g)
+                client.aec.last_status = "speaker_inactive"
+                client.aec.stats["bypassed"] += 5
+                client.aec.stats["processed"] += 15
+                await client.handle({"type": "input_audio_buffer.speech_stopped",
+                                     "item_id": "u2", "audio_end_ms": 400}, g)
+            lines = [record.getMessage() for record in caplog.records
+                     if record.getMessage().startswith("speech_vad ")]
+            started = dict(part.split("=", 1) for part in lines[0].split()[1:])
+            stopped = dict(part.split("=", 1) for part in lines[1].split()[1:])
+            assert started["aec"] == "reference_aligned"
+            assert stopped["aec"] == "speaker_inactive" and stopped["aec_bypassed_pct"] == "25"
         finally:
             await rt.close()
     asyncio.run(run())

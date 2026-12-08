@@ -101,6 +101,7 @@ from annie_runtime.language import (
 from annie_runtime.name_guard import PAST_PERSON, NameGuard
 from annie_runtime.presence import DialoguePresence, canonical_wake_call
 from annie_runtime.repeat_guard import RepeatGuard, asked_again
+from annie_runtime.self_echo import sounds_like_her
 from annie_runtime.speaker_volume import VOLUME_MIN, volume_target
 from annie_runtime.speech_expression import (
     EXPRESSION_HINT,
@@ -137,6 +138,7 @@ OVERHEARD_WINDOW_SECONDS = 180  # memory only; never persisted or memorised
 OVERHEARD_CONTEXT_SECONDS = 90
 CJK_WORD = re.compile(r"[\u4e00-\u9fff]{2}")
 ECHO_TAIL_SECONDS = 1.5  # room reverb and receipt lag after her last sample
+ECHO_LINES_SECONDS = 20  # 12-08: echo may span an interrupted reply and the next one
 RECENT_REPLY_SECONDS = 15  # an unclear utterance this soon after a reply still counts
 # Qwen sends the final ASR of a turn_invalid item about 0.8 s later (live).
 INVALID_RECOVERY_SECONDS = 5
@@ -462,6 +464,10 @@ class RealtimeRobot:
         self.voice_timing = VoiceTiming()
         self.hotwords = None
         self.self_notes = ""  # this robot's looks and belongings ([self_notes]); never invented
+        self.aec = None  # CloudAec for this robot when enabled (D1 diagnostic logs only)
+        self._speech_aec_start = None
+        self._her_lines = deque(maxlen=6)
+        self._echo_resumed_item = None
         self._speech_start_ms = self._speech_start_sent_t = None
         self._last_voice_end_t = self._last_audio_end_sent_t = None
         self._acoustic_windows = deque(maxlen=32)
@@ -1069,6 +1075,9 @@ class RealtimeRobot:
         self._decision_tasks.add(task)
         task.add_done_callback(self._decision_tasks.discard)
 
+    def _aec_status(self):
+        return getattr(self.aec, "last_status", "off") if self.aec is not None else "off"
+
     def _log_endpoint(self, event, invalid):
         """How long after the user's voice ended the provider called the turn over (11-19)."""
         stopped_t = time.monotonic()
@@ -1080,16 +1089,25 @@ class RealtimeRobot:
         start_ms = self._speech_start_ms
         self._last_voice_end_t = None if invalid else voice_end
         self._last_audio_end_sent_t = None if invalid else end_sent
+        aec_bypassed_pct = None
+        if self.aec is not None and self._speech_aec_start is not None:
+            b0, p0 = self._speech_aec_start
+            db = max(0, self.aec.stats["bypassed"] - b0)
+            dp = max(0, self.aec.stats["processed"] - p0)
+            if db + dp > 0:
+                aec_bypassed_pct = round(100 * db / (db + dp))
+        self._speech_aec_start = None
         logger.info("speech_vad robot=%s item=%s event=stopped state=%s invalid=%s speech_ms=%s "
                     "endpoint_ms=%s voice_end_to_stopped_ms=%s audio_end_after_voice_ms=%s "
-                    "floor_dbfs=%s her_voice=%s", self.robot.config.robot_id, event.get("item_id"),
+                    "floor_dbfs=%s her_voice=%s aec=%s aec_bypassed_pct=%s",
+                    self.robot.config.robot_id, event.get("item_id"),
                     self.wake.state if self.wake else None, invalid,
                     end_ms - start_ms if type(end_ms) is int and type(start_ms) is int else None,
                     ms_between(end_sent, stopped_t), ms_between(voice_end, stopped_t),
                     round((end_sent - voice_end) * 1000)
                     if end_sent is not None and voice_end is not None else None,
                     self.voice_timing.floor_dbfs(),
-                    self._her_reply_out())
+                    self._her_reply_out(), self._aec_status(), aec_bypassed_pct)
 
     def _her_reply_out(self):
         return bool(self.speech is not None and getattr(self.speech, "turn_id", None))
@@ -3285,7 +3303,7 @@ class RealtimeRobot:
 
     def _is_self_echo(self, text):
         """Her own voice heard back while it plays (AEC missed it, 10/21 demo:
-        “颐和园天坛” right after she said “故宫、颐和园、天坛”).
+        “颐和园天坛” right after she said “故宫、颐和园、天坛”; 12-08: across two replies).
 
         Only while the speaker plays or within ECHO_TAIL_SECONDS after: a person
         repeating her words rarely talks over her. A call by name is never echo.
@@ -3293,8 +3311,13 @@ class RealtimeRobot:
         heard = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", text)
         if len(heard) < 2 or WAKE_NAME.match(heard) or not self._her_voice_audible():
             return False
-        said = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "",
-                      (self.text if self.turn_id else "") + (self._last_reply_text or ""))
+        now = time.monotonic()
+        parts = [line for at, line in self._her_lines if now - at <= ECHO_LINES_SECONDS]
+        if self._last_reply_text and (not parts or parts[-1] != self._last_reply_text):
+            parts.append(self._last_reply_text)
+        if self.turn_id and self.text and (not parts or parts[-1] != self.text):
+            parts.append(self.text)
+        said = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", "".join(parts))
         if not said:
             return False
         if heard in said:
@@ -3302,7 +3325,19 @@ class RealtimeRobot:
         # ASR mishears a little (“北京美食考一” for “北京美食？烤鸭”).
         pairs = {heard[i:i + 2] for i in range(len(heard) - 1)}
         hers = {said[i:i + 2] for i in range(len(said) - 1)}
-        return len(heard) >= 4 and len(pairs & hers) / len(pairs) >= .6
+        if len(heard) >= 4 and len(pairs & hers) / len(pairs) >= .6:
+            return True
+        return sounds_like_her(heard, said)
+
+    def _resume_after_echo(self, item_id):
+        """12-08: each echo held her reply 3-4 s, waiting for smart_turn to drop it."""
+        speech = self.speech
+        if (not speech or not speech.turn_id or item_id == self._echo_resumed_item
+                or getattr(speech, "control_state", "") not in {"hold_requested", "held_confirmed"}):
+            return
+        self._echo_resumed_item = item_id
+        self.publish("playback.resume_requested", turn_id=speech.turn_id, reason="self_echo")
+        speech.request_playback_control("resume", reason="self_echo")
 
     def _her_voice_audible(self):
         """She plays, or played within ECHO_TAIL_SECONDS: the microphone may hear her."""
@@ -4887,6 +4922,8 @@ class RealtimeRobot:
                      asr_final_ms=now if audio else None)
 
     def _finish(self, status, *, cancel_source=None):
+        if self.text:
+            self._her_lines.append((time.monotonic(), self.text))
         if self._vision_hold is not None:
             self._drop_vision_hold(cancel_source or status)
         if self._once_notes.pop("look_acked", None) is not None:
@@ -5594,11 +5631,13 @@ class RealtimeRobot:
             self.publish("speech.started", item_id=event.get("item_id"))
             self._speech_start_ms = event.get("audio_start_ms")
             self._speech_start_sent_t = self.voice_timing.sent_at(self._speech_start_ms)
+            self._speech_aec_start = ((self.aec.stats["bypassed"], self.aec.stats["processed"])
+                                      if self.aec is not None else None)
             logger.info("speech_vad robot=%s item=%s event=started state=%s start_lag_ms=%s "
-                        "her_voice=%s", self.robot.config.robot_id, new_item_id,
+                        "her_voice=%s aec=%s", self.robot.config.robot_id, new_item_id,
                         self.wake.state if self.wake else None,
                         ms_between(self._speech_start_sent_t, self._last_provider_speech_started_t),
-                        self._her_reply_out())
+                        self._her_reply_out(), self._aec_status())
             if self._refresh_clock():
                 self.visual_changed()  # lands before smart_turn ends this utterance
             if not (self.wake and self.wake.state == "SLEEP"):
@@ -5790,6 +5829,7 @@ class RealtimeRobot:
                 meaningful = False
             if meaningful and self._is_self_echo(stable):
                 meaningful = False  # her own voice through a missed AEC: keep playing
+                self._resume_after_echo(event.get("item_id"))
             if (meaningful and not AMBIENT_FILLER.fullmatch(stable)
                     and not self._candidate_confirmed and self._turn_waiting()
                     and self.turn_id and self.audio_turn_id != self.turn_id):

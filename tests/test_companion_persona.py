@@ -44,16 +44,16 @@ def test_personality_preferences_overlay_same_companion_baseline(style_id):
         {"persona_style": {"source": "user_setting", "value": style_id}},
     )
     assert instructions.startswith(persona.COMPANION_CORE)
-    assert "只回应当前用户意图" in instructions
-    assert "表达观察、偏好与不同意见，不机械附和" in instructions
-    assert "复杂问题完整解释" in instructions
+    assert "以对方刚说的这句为准" in instructions
+    assert "被问喜欢哪个、怎么看，就选一边" in instructions
+    assert "正事和讲解照样答完整" in instructions
     assert "不改变事实或执行权限" in instructions
     assert PROFILES[style_id]["style"] in instructions
     assert snapshot["style_id"] == style_id
 
 
 def test_core_stays_bounded_and_operational_rules_are_outside_personality():
-    assert 250 <= len(persona.COMPANION_CORE) <= 350
+    assert 250 <= len(persona.COMPANION_CORE) <= 400
     assert "只用自然中文口语" not in persona.COMPANION_CORE
     assert "就用那种回答" in persona.COMPANION_CORE
     assert "整句外语必须跟随" in persona.COMPANION_CORE
@@ -72,11 +72,11 @@ def test_every_style_knows_its_body_but_senses_only_what_arrives():
     for style_id in PROFILES:
         text, _ = persona.session_instructions(style_id, PROFILES, {})
         assert text.count(persona.EMBODIMENT) == 1
-        assert text.index("当前表达风格") < text.index("【你的身体和能力】") < text.index("【语言能力】")
-    for fact in ("桌面", "半身", "不能走动", "触觉和压力传感器", "分不出是什么味", "嘴型舵机", "表情"):
+        assert text.index("当前表达风格") < text.index("【你的身体】") < text.index("【语言能力】")
+    for fact in ("桌面", "半身", "走不了", "分得出轻重", "分不出是什么味", "嘴会动", "表情"):
         assert fact in persona.EMBODIMENT
-    assert "平时不主动介绍自己" in persona.EMBODIMENT
-    assert "没收到就不说自己看到、摸到或闻到了什么" in persona.EMBODIMENT
+    assert "不报清单" in persona.EMBODIMENT
+    assert "没收到就是没有" in persona.EMBODIMENT
     assert "以当前工具和动作清单为准" in persona.EMBODIMENT
 
 

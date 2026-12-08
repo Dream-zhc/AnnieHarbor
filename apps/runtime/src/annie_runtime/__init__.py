@@ -22,7 +22,7 @@ from annie_adapters import (
 from annie_adapters.playback import PLAYBACK_EVENTS as PLAYBACK_RECEIPTS
 from annie_adapters.playback import playback_receipt
 from annie_brain import FakeBrain
-from annie_brain.persona import CHAT_PREFERENCES, active_style_id
+from annie_brain.persona import CHAT_PREFERENCES, SELF_NOTES_LIMIT, active_style_id
 from annie_core import (
     AudioFormat,
     InputRejectedError,
@@ -46,6 +46,23 @@ from annie_runtime.speaker_volume import SpeakerVolume
 from annie_runtime.speech import SpeechOutput
 
 logger = logging.getLogger(__name__)
+
+
+def validate_self_notes(notes, robots) -> dict[str, str]:
+    """[self_notes] of runtime_defaults.toml: what each robot looks like and owns, per robot."""
+    if notes is None:
+        return {}
+    if not isinstance(notes, dict):
+        raise ValueError("self_notes must map a robot id to a short description")
+    result = {}
+    for robot_id, note in notes.items():
+        if robot_id not in robots:
+            raise ValueError(f"self_notes names an unknown robot: {robot_id}")
+        if not isinstance(note, str) or len(note.strip()) > SELF_NOTES_LIMIT:
+            raise ValueError(f"self_notes for {robot_id} must be text of at most {SELF_NOTES_LIMIT} characters")
+        if note.strip():
+            result[robot_id] = note.strip()
+    return result
 PERCEPTION_REPEAT_SECONDS = 5.0
 
 # Tracking frames arrive many times a second. The snapshot and event policy
@@ -875,6 +892,7 @@ class HarborRuntime:
         realtime_url: str | None = None,
         realtime_model: str | None = None,
         realtime_hotwords: dict | None = None,
+        self_notes: dict | None = None,
         realtime_socket_factory=None,
         acoustic_enabled: bool = False,
         tts_expression_enabled: bool = False,
@@ -1129,6 +1147,9 @@ class HarborRuntime:
             }
             for client in self.realtime.values():
                 client.hotwords = hotwords
+            for robot_id, note in validate_self_notes(self_notes, self.robots).items():
+                if robot_id in self.realtime:
+                    self.realtime[robot_id].self_notes = note
         if type(acoustic_enabled) is not bool:
             raise ValueError('acoustic_enabled must be boolean')
         if self.realtime:

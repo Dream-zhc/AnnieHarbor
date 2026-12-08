@@ -162,10 +162,10 @@ def test_radar_too_close_replies_once_then_cools_down(tmp_path):
             client = rt.realtime["a"]
             assert sum(item["type"] == "response.create" for item in client.socket.outbound) == 1
             prompt = client.robot.cached_turn(client.turn_id)["external_prompt"]
-            assert "靠得很近" in prompt
+            assert "离得很近" in prompt
             assert "当前的性格" in prompt
-            assert "正在进行的对话" not in prompt and "不要借机把话题拉回" in prompt
-            assert "固定套话" in prompt
+            assert "正在进行的对话" not in prompt and "不借机拉回之前的话题" in prompt
+            assert "说你的反应" in prompt
             assert "请对方稍微退开" not in prompt
             assert "非用户发言" in prompt
             rt.dispatch_room_event("room:roomv2:main-event", packet)
@@ -189,9 +189,9 @@ def test_body_and_gas_sensors_reply_once_per_stimulus():
     press = route("sensor.pressure", {"id": 1, "name": "额头", "level": 1}, now)
     assert press["decision"] == "need_response"
     assert "轻轻碰了你的额头" in press["prompt"]
-    assert "传感器" in press["prompt"] and "不要执行物理动作" in press["prompt"]
+    assert "传感器" in press["prompt"] and "不执行物理动作" in press["prompt"]
     # Persona carries the reply; the prompt gives no reaction menu to copy.
-    assert "当前性格" in press["prompt"] and "说给碰你的人" in press["prompt"]
+    assert "当前的性格" in press["prompt"] and "对碰你的人说你的反应" in press["prompt"]
     assert "好奇" not in press["prompt"] and "喊轻点" not in press["prompt"]
     # Held at 1 Hz: one reply only, until release or a 3 s quiet gap.
     assert route("sensor.pressure", {"id": 1, "level": 3}, now + 1000)["reason"] == "sensor_held"
@@ -206,8 +206,8 @@ def test_body_and_gas_sensors_reply_once_per_stimulus():
 
     gas = route("sensor.gas", {"level": 1}, now)
     assert gas["decision"] == "need_response"
-    assert "一股气味" in gas["prompt"] and "不要编造" in gas["prompt"]
-    assert "当前性格" in gas["prompt"] and "不要再说一遍" in gas["prompt"]
+    assert "一股气味" in gas["prompt"] and "不猜它是什么味" in gas["prompt"]
+    assert "当前的性格" in gas["prompt"] and "说你闻到之后的反应" in gas["prompt"]
     # A lingering smell is re-reported every 1-5 s: one reply until 10 s quiet.
     for at in (2000, 6000, 10_500, 15_000):
         assert route("sensor.gas", {"level": 1}, now + at)["reason"] == "sensor_held"

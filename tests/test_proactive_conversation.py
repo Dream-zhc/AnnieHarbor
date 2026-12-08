@@ -13,9 +13,9 @@ PROFILES = {
 def test_default_preference_encourages_contextual_initiative(style_id):
     instructions, snapshot = session_instructions(style_id, PROFILES, {})
     assert snapshot["question_pressure"] == "normal"
-    assert "自然追问一句" in instructions
-    assert "不必一直等用户提出下一个问题" in instructions
-    assert "不为热闹强行追问" in instructions
+    assert "只问一个你真想知道的具体问题" in instructions
+    assert "再说一句你自己的看法或相似的真实经历" in instructions
+    assert "不为热闹强行找话" in instructions
     assert "每轮都追问" not in instructions
 
 

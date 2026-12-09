@@ -1452,6 +1452,7 @@ class HarborRuntime:
                 enabled=True,
                 camera_routing_mode=str(fe_opts.get("camera_routing_mode", "auto_active")),
                 inject_into_dialogue=bool(fe_opts.get("inject_into_dialogue", True)),
+                vlm_fallback_enabled=bool(fe_opts.get("vlm_fallback_enabled", True)),
                 min_interval_seconds=float(fe_opts.get("min_interval_seconds", 5.0)),
                 change_interval_seconds=float(fe_opts.get("change_interval_seconds", 2.5)),
                 voice_cooldown_seconds=float(fe_opts.get("voice_cooldown_seconds", 35.0)),

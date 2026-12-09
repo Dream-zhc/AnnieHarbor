@@ -164,7 +164,13 @@ export type FaceEmotionSnapshot={
   dialogue_inject_enabled?:boolean;
   dialogue_hint_active?:boolean;
   dialogue_hint_preview?:string|null;
-  models:{decision_judge?:string|null;decision_model?:string|null;llm_model?:string|null};
+  models:{
+    decision_judge?:string|null;
+    decision_model?:string|null;
+    llm_model?:string|null;
+    vlm_fallback_enabled?:boolean;
+    vlm_fallback_model?:string|null;
+  };
   camera:{status?:string;room?:string;source?:string;frames?:number;frame_age_ms?:number|null}|null;
   latest_frame_url?:string|null;
   actions_enabled:boolean;

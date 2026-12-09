@@ -123,13 +123,17 @@ class FakeBrainLlm:
 
 
 class FakeStreamingBrainLlm:
-    def __init__(self, chunks, *, model="qwen3.8-flash"):
+    def __init__(self, chunks, *, model="qwen3.8-flash", supports_images=False, fail=False):
         self.chunks = list(chunks)
         self.model = model
+        self.supports_images = supports_images
+        self.fail = fail
         self.calls = []
 
-    async def stream_complete(self, system, user, *, max_tokens=240):
-        self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+    async def stream_complete(self, system, user, *, max_tokens=240, images=None):
+        self.calls.append({"system": system, "user": user, "max_tokens": max_tokens, "images": images})
+        if self.fail:
+            raise TimeoutError("vlm slow")
         for chunk in self.chunks:
             await asyncio.sleep(0)
             yield chunk
@@ -852,6 +856,126 @@ class FaceEmotionRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(fe._frames["annie-a"]), len(fe.history["annie-a"]))
         finally:
             await runtime.close()
+
+    async def test_d3_offline_vlm_fallback_reads_camera_jpeg_no_person_and_person_stream(self):
+        from annie_adapters.diary_summary import DiarySummarizer
+
+        # 1. Verify DiarySummarizer attaches image_url and sets enable_thinking=False for qwen3.8-flash
+        captured = {}
+
+        class FakeResponse:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"choices": [{"message": {"content": '{"ok":true}'}}]}
+
+        class FakeHttpClient:
+            async def post(self, url, *, json, headers):
+                captured["body"] = json
+                return FakeResponse()
+
+        summarizer = DiarySummarizer("k", model="qwen3.8-flash", client=FakeHttpClient())
+        await summarizer.complete("sys", "usr", images=["data:image/jpeg;base64,AAAA"])
+        self.assertIs(captured["body"]["enable_thinking"], False)
+        user_content = captured["body"]["messages"][1]["content"]
+        self.assertEqual(user_content[0]["type"], "image_url")
+        self.assertEqual(user_content[0]["image_url"]["url"], "data:image/jpeg;base64,AAAA")
+
+        # 2. d3 offline + empty room -> VLM fallback streams "无人：..." and returns honest no_person
+        frames = FakeFrames(jpeg=b"\xff\xd8\xff\xe0VLM_EMPTY\xff\xd9", room_name="robot-test")
+        vlm_empty = FakeStreamingBrainLlm(
+            ["无人：画面里只有空工位和背景，没有人。\n"],
+            model="qwen3.8-flash",
+            supports_images=True,
+        )
+        runtime_empty = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "vlm_empty.db",
+            d3_route=FakeD3Route(FakeDecisionClient(fail=True), ready=False),
+            camera_frames={"annie-a": frames},
+            face_emotion_options={"enabled": True, "vlm_fallback_enabled": True},
+            face_emotion_llm=vlm_empty,
+        )
+        await runtime_empty.start()
+        try:
+            snap_init = runtime_empty.face_emotion_snapshot("annie-a")
+            self.assertEqual(snap_init["models"]["vlm_fallback_model"], "qwen3.8-flash")
+            rec = await runtime_empty.face_emotion.analyze_now("annie-a", manual=True)
+            self.assertFalse(rec["person_present"])
+            self.assertEqual(rec["emotion_label"], "无人画面")
+            self.assertEqual(rec["decision_detail"]["judge"], "vlm_fallback")
+            self.assertEqual(rec["decision_detail"]["has_person"]["choice"], "no")
+            self.assertEqual(len(vlm_empty.calls), 1)
+            self.assertTrue(vlm_empty.calls[0]["images"][0].startswith("data:image/jpeg;base64,"))
+            self.assertEqual(runtime_empty.face_emotion.frame_bytes("annie-a", rec["cycle_id"]), frames.jpeg)
+        finally:
+            await runtime_empty.close()
+
+        # 3. d3 offline + person visible -> VLM fallback streams perception/thinking/output/tone & injects dialogue hint
+        vlm_person = FakeStreamingBrainLlm(
+            [
+                "感知：看到你对着镜头微微扬起嘴角，", "整个人很放松。\n",
+                "思考：你心情挺好的，我轻轻点个头回应你。\n",
+                "输出：选择【动作表情】：轻点小头。\n",
+                "语气：语气轻快带笑，顺着好心情聊。\n",
+                '方案：{"has_person":true,"people_count":1,"position":"画面中央",'
+                '"face_action":"正对着镜头微笑","raw_expression":"微笑","emotion":"happy",'
+                '"emotion_label":"开心微笑","confidence":0.82,"intensity":"moderate",'
+                '"output_mode":"action","action_script":"wink_left","expression":"喜",'
+                '"sound_cue":null,"speech_intent":null}',
+            ],
+            model="qwen3.8-flash",
+            supports_images=True,
+        )
+        frames_p = FakeFrames(jpeg=b"\xff\xd8\xff\xe0VLM_PERSON\xff\xd9", room_name="robot-test")
+        runtime_person = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2", actions=("wink_left",))],
+            self.tmp / "vlm_person.db",
+            d3_route=FakeD3Route(FakeDecisionClient(fail=True), ready=False),
+            camera_frames={"annie-a": frames_p},
+            action_catalog=Path(__file__).resolve().parents[1] / "config/action_scripts.json",
+            actions_enabled=False,
+            face_emotion_options={"enabled": True, "vlm_fallback_enabled": True, "min_interval_seconds": 0.01},
+            face_emotion_llm=vlm_person,
+        )
+        await runtime_person.start()
+        try:
+            # Periodic scheduler must still run when d3 is offline because VLM fallback is ready!
+            runtime_person.face_emotion.last_scan_at["annie-a"] = -1e9
+            runtime_person.face_emotion._maybe_schedule("annie-a", periodic=True)
+            await asyncio.sleep(0.08)
+            rec_p = runtime_person.face_emotion.latest["annie-a"]
+            self.assertIsNotNone(rec_p)
+            self.assertTrue(rec_p["person_present"])
+            self.assertEqual(rec_p["emotion"], "happy")
+            self.assertEqual(rec_p["decision_detail"]["judge"], "vlm_fallback")
+            self.assertTrue(rec_p["decision_detail"]["used_image"])
+            self.assertEqual(rec_p["face_info"]["position"], "画面中央")
+            self.assertEqual(rec_p["face_info"]["raw_expression"], "微笑")
+            self.assertEqual(rec_p["reply_tone"], "语气轻快带笑，顺着好心情聊。")
+            self.assertIn("语气轻快带笑", runtime_person.face_emotion.dialogue_hint("annie-a"))
+            self.assertEqual(runtime_person.face_emotion.frame_bytes("annie-a", rec_p["cycle_id"]), frames_p.jpeg)
+        finally:
+            await runtime_person.close()
+
+        # 4. VLM fallback failure/timeout -> honest no_person, never hallucinate
+        vlm_fail = FakeStreamingBrainLlm([], model="qwen3.8-flash", supports_images=True, fail=True)
+        runtime_fail = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "vlm_fail.db",
+            d3_route=FakeD3Route(FakeDecisionClient(fail=True), ready=False),
+            camera_frames={"annie-a": frames_p},
+            face_emotion_options={"enabled": True, "vlm_fallback_enabled": True},
+            face_emotion_llm=vlm_fail,
+        )
+        await runtime_fail.start()
+        try:
+            rec_f = await runtime_fail.face_emotion.analyze_now("annie-a", manual=True)
+            self.assertFalse(rec_f["person_present"])
+            self.assertEqual(rec_f["decision_detail"]["error"], "TimeoutError")
+        finally:
+            await runtime_fail.close()
 
 
 class FaceEmotionHttpApiTests(unittest.TestCase):

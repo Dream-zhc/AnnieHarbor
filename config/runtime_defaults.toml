@@ -138,6 +138,9 @@ camera_routing_mode = "auto_active"
 # true = 真实对话实时生效（说话时自然调整语气/共情）；false = 仅旁路展示与主动事件。
 # .env 的 ANNIE_FACE_EMOTION_DIALOGUE_INJECT=0/1 覆盖本项。
 inject_into_dialogue = true
+# d3 离线/超时且只有纯摄像头帧时，自动回退到主模型（qwen3.8-flash，关闭思考）直接看图判断有人/无人与情绪。
+# .env 的 ANNIE_FACE_EMOTION_VLM_FALLBACK=0/1 覆盖本项。
+vlm_fallback_enabled = true
 min_interval_seconds = 5.0
 change_interval_seconds = 2.5
 voice_cooldown_seconds = 35.0

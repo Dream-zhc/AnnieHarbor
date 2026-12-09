@@ -294,10 +294,15 @@ export function FaceEmotionPanel({
     }
   }
 
-  const modelsText=[
-    merged?.models?.decision_model?`决策 ${merged.models.decision_model}`:null,
-    merged?.models?.llm_model?`解读 ${merged.models.llm_model}`:null,
-  ].filter(Boolean).join(' + ')||'本地规则兜底（未配置云端模型）';
+  const modelsText=merged?.models?.decision_judge!=='d3'&&merged?.models?.vlm_fallback_model
+    ?[
+      `看图兜底 ${merged.models.vlm_fallback_model}（d3离线）`,
+      merged.models.decision_model?`文本决策 ${merged.models.decision_model}`:null,
+    ].filter(Boolean).join(' + ')
+    :[
+      merged?.models?.decision_model?`决策 ${merged.models.decision_model}`:null,
+      merged?.models?.llm_model?`解读 ${merged.models.llm_model}`:null,
+    ].filter(Boolean).join(' + ')||'本地规则兜底（未配置云端模型）';
 
   const cameraState=merged?.camera
     ?(merged.camera.status==='connected'?'摄像头在线':`摄像头 ${merged.camera.status}`)

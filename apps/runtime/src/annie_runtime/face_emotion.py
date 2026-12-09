@@ -33,6 +33,7 @@ from annie_brain.face_emotion import (
     dialogue_emotion_hint,
     emotion_brain_prompt,
     emotion_meta,
+    emotion_vision_fallback_prompt,
     face_emotion_decision_state,
     face_emotion_questions,
     fallback_brain_plan,
@@ -71,6 +72,7 @@ class FaceEmotionService:
         enabled=True,
         camera_routing_mode="auto_active",
         inject_into_dialogue=True,
+        vlm_fallback_enabled=True,
         min_interval_seconds=5.0,
         change_interval_seconds=2.5,
         voice_cooldown_seconds=35.0,
@@ -88,6 +90,7 @@ class FaceEmotionService:
         mode = str(camera_routing_mode or "auto_active").strip().lower()
         self.camera_routing_mode = mode if mode in CAMERA_ROUTING_MODES else "auto_active"
         self.inject_into_dialogue = bool(inject_into_dialogue)
+        self.vlm_fallback_enabled = bool(vlm_fallback_enabled)
         self.min_interval = float(min_interval_seconds)
         self.change_interval = float(change_interval_seconds)
         self.voice_cooldown = float(voice_cooldown_seconds)
@@ -321,7 +324,7 @@ class FaceEmotionService:
             return
 
         has_person_scene = scene is not None and scene["person_present"]
-        has_live_camera = self._has_fresh_camera(robot_id) and self._d3_ready()
+        has_live_camera = self._has_fresh_camera(robot_id) and (self._d3_ready() or self._vlm_fallback_ready())
         if not has_person_scene and not has_live_camera:
             if self.presence[robot_id] and elapsed >= max(PERIODIC_SCAN_SECONDS, self.min_interval):
                 self.presence[robot_id] = False
@@ -518,9 +521,20 @@ class FaceEmotionService:
         decision_model = decision_detail.get("model") if decision_hint is not None else None
         decision_ms = decision_detail.get("latency_ms")
 
-        # Hard stop #1: camera-only mode with no image-capable decision answer -> NEVER let
-        # text-only qwen3.8-flash hallucinate a person from the literal string "摄像头实时画面".
+        # Hard stop #1: camera-only mode with no d3 answer -> if multimodal qwen3.8-flash fallback is
+        # enabled & ready, read the actual JPEG directly (thinking off); otherwise hard stop without
+        # letting a text-only LLM hallucinate on the literal string "摄像头实时画面".
         if require_image_judge and decision_hint is None:
+            if self._vlm_fallback_ready() and images:
+                return await self._analyze_with_vlm_fallback(
+                    robot_id, cycle_id, client=client, scene=scene,
+                    jpeg_bytes=jpeg_bytes, images=images, frame_age_ms=frame_age_ms,
+                    persona_label=persona_label, mood_text=mood_text,
+                    busy_talking=busy_talking, sleep_quiet=sleep_quiet,
+                    allowed=allowed, catalog=catalog, action_choices=action_choices,
+                    fallback_from=decision_detail.get("error") or "d3_not_ready",
+                    manual=manual, force_output=force_output, started=started,
+                )
             err = decision_detail.get("error") or "d3_unavailable"
             return self._finish_no_person(
                 robot_id, cycle_id, source="livekit_camera",
@@ -745,6 +759,346 @@ class FaceEmotionService:
             record["output_mode"], record["action_script"], record["action_status"],
             record["speech_status"], record["model"], decision_ms,
             llm_detail.get("ttft_ms"), llm_ms, record["latency_ms"],
+        )
+        return record
+
+    async def _analyze_with_vlm_fallback(
+        self, robot_id, cycle_id, *, client, scene, jpeg_bytes, images, frame_age_ms,
+        persona_label, mood_text, busy_talking, sleep_quiet, allowed, catalog, action_choices,
+        fallback_from, manual, force_output, started,
+    ):
+        """d3-offline automatic vision fallback using multimodal qwen3.8-flash (enable_thinking=False).
+
+        Reads the real LiveKit camera JPEG in a single streaming pass:
+        - Empty frame -> outputs one line `无人：...` and stops immediately (zero person card flash).
+        - Person visible -> streams 感知/思考/输出/语气 live + populates face_info, decision_detail,
+          real actions, proactive speech, and real-time dialogue tone injection.
+        """
+        vlm_model = getattr(self.llm, "model", None) or "qwen3.8-flash"
+        vlm_label = f"{vlm_model}（看图兜底）"
+        now = self.clock()
+        can_speak = (
+            client is not None and client.ready and not sleep_quiet
+            and (force_output or (not busy_talking and now - self.last_voice_at[robot_id] >= self.voice_cooldown))
+        )
+        can_action = bool(
+            allowed and (force_output or (now - self.last_action_at[robot_id]) >= self.action_cooldown)
+        )
+        system, user = emotion_vision_fallback_prompt(
+            persona_label=persona_label,
+            mood_text=mood_text,
+            busy_talking=busy_talking,
+            actions=action_choices,
+            can_speak=can_speak,
+            can_action=can_action,
+            last_emotion=self.last_emotion[robot_id],
+        )
+
+        vlm_started = self.clock()
+        llm_detail = {
+            "model": vlm_model, "latency_ms": None, "ttft_ms": None, "streamed": False,
+            "used_fallback": True, "error": None, "vision_fallback": True,
+            "fallback_from": fallback_from,
+            "emotion": None, "emotion_label": None, "output_mode": None,
+            "action_script": None, "sound_cue": None, "speech_intent": None,
+        }
+        decision_detail = {
+            "judge": "vlm_fallback", "model": vlm_label, "latency_ms": None,
+            "used_image": True, "error": None, "fallback_from": fallback_from,
+            "has_person": None, "emotion": None, "intensity": None,
+            "output_mode": None, "action_script": None, "raw_answers": None,
+        }
+        record = None
+        record_started = False
+        perceived_emitted = False
+        frame_url = None
+        visitor_names = scene.get("visitor_names") or []
+
+        def ensure_record_started():
+            nonlocal record, record_started, frame_url
+            if record_started:
+                return
+            record_started = True
+            self.presence[robot_id] = True
+            self.stats[robot_id]["perceived"] += 1
+            frame_url = self._save_frame(robot_id, cycle_id, jpeg_bytes)
+            record_ts = self.wall_clock()
+            init_meta = emotion_meta("neutral")
+            record = {
+                "cycle_id": cycle_id,
+                "robot_id": robot_id,
+                "room_id": self.runtime.robots[robot_id].config.room_id,
+                "ts_ms": record_ts,
+                "person_present": True,
+                "people_count": 1,
+                "source": scene.get("source", "livekit_camera"),
+                "subject": "面前这位朋友",
+                "display_subject": "面前这位朋友",
+                "raw_expression": None,
+                "emotion": "neutral",
+                "emotion_label": "识别中",
+                "emoji": "👀",
+                "intensity": "moderate",
+                "intensity_label": "明显",
+                "confidence": None,
+                "has_image": bool(jpeg_bytes),
+                "frame_age_ms": frame_age_ms,
+                "frame_url": frame_url,
+                "frame_ts_ms": record_ts if frame_url else None,
+                "face_info": self._build_face_info(scene, person_present=True),
+                "decision_detail": decision_detail,
+                "llm_detail": llm_detail,
+                "perception_text": "",
+                "display_perception_text": "",
+                "thinking_text": "",
+                "display_thinking_text": "",
+                "output_mode": "observe",
+                "output_mode_label": "看图思考中",
+                "channels": [],
+                "output_text": "",
+                "display_output_text": "",
+                "reply_tone": "",
+                "display_reply_tone": "",
+                "dialogue_injected": False,
+                "action_script": None,
+                "action_name": None,
+                "action_status": "none",
+                "expression": init_meta.get("expression") or "中",
+                "sound_cue": None,
+                "speech_intent": None,
+                "speech_status": "none",
+                "speech_reason": None,
+                "speech_text": None,
+                "turn_id": None,
+                "gate_reason": None,
+                "model": vlm_label,
+                "decision_model": vlm_label,
+                "llm_model": vlm_model,
+                "decision_ms": None,
+                "llm_ms": None,
+                "latency_ms": round((self.clock() - started) * 1000, 1),
+                "stage": "streaming",
+            }
+            self._store(robot_id, record)
+            self._emit_stream_init(robot_id, record)
+
+        def on_delta(field, delta, full_text, done):
+            nonlocal perceived_emitted
+            ensure_record_started()
+            key = "reply_tone" if field == "tone" else f"{field}_text"
+            dkey = "display_reply_tone" if field == "tone" else f"display_{field}_text"
+            clean_full = sanitize_text_for_display(full_text, visitor_names)
+            clean_delta = sanitize_text_for_display(delta, visitor_names)
+            record[key] = full_text
+            record[dkey] = clean_full
+            record["ts_ms"] = self.wall_clock()
+            self._emit_delta(
+                robot_id, record,
+                field=field, delta=delta, display_delta=clean_delta,
+                text=full_text, display_text=clean_full, done=done,
+            )
+            if field == "perception" and done and not perceived_emitted and full_text.strip():
+                perceived_emitted = True
+                record["latency_ms"] = round((self.clock() - started) * 1000, 1)
+                self._emit_perceived(robot_id, record)
+
+        parser = BrainPlanStreamParser()
+        stream_fn = getattr(self.llm, "stream_complete", None)
+        raw = ""
+        err = None
+        try:
+            async with asyncio.timeout(LLM_TIMEOUT_SECONDS + 1.5):
+                if callable(stream_fn):
+                    llm_detail["streamed"] = True
+                    async for chunk in stream_fn(system, user, max_tokens=280, images=images):
+                        if llm_detail["ttft_ms"] is None:
+                            llm_detail["ttft_ms"] = round((self.clock() - vlm_started) * 1000, 1)
+                        for field, delta, full_text, done in parser.feed(chunk):
+                            on_delta(field, delta, full_text, done)
+                    for field, delta, full_text, done in parser.finish():
+                        on_delta(field, delta, full_text, done)
+                    raw = parser.raw
+                else:
+                    raw = await self.llm.complete(system, user, max_tokens=280, images=images)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            err = error_kind(exc)
+            raw = parser.raw
+            log.info("face_emotion vlm_fallback failed robot=%s model=%s error=%s",
+                     robot_id, vlm_model, err)
+
+        vlm_ms = round((self.clock() - vlm_started) * 1000, 1)
+        llm_detail["latency_ms"] = vlm_ms
+        decision_detail["latency_ms"] = vlm_ms
+
+        plan = parse_brain_plan(raw, allowed_actions=allowed) if raw else None
+        if plan is None:
+            final_err = err or "invalid_vlm_output"
+            llm_detail["error"] = final_err
+            decision_detail["error"] = final_err
+            self.stats[robot_id]["llm_failures"] += 1
+            self.stats[robot_id]["last_error"] = f"vlm:{final_err}"
+            if record_started and record is not None:
+                # Roll back partial streamed record if it never resolved cleanly.
+                self.history[robot_id].remove(record)
+                self.latest[robot_id] = self.history[robot_id][0] if self.history[robot_id] else None
+            return self._finish_no_person(
+                robot_id, cycle_id, source="livekit_camera",
+                note=f"视觉看图兜底暂未返回（{final_err}），无法确认画面里是否有人。",
+                jpeg=jpeg_bytes, frame_age_ms=frame_age_ms, manual=manual, started=started,
+                decision_detail=decision_detail,
+                face_info=self._build_face_info(scene, person_present=False),
+                model_label=vlm_label,
+                emit_on_repeat=manual,
+            )
+
+        if plan.get("person_visible") is False:
+            conf = plan.get("confidence")
+            decision_detail["has_person"] = {"choice": "no", "confidence": conf, "probabilities": {}}
+            decision_detail["emotion"] = {
+                "choice": "none", "label": "无人/看不清", "emoji": "👀",
+                "confidence": conf, "top": [],
+            }
+            return self._finish_no_person(
+                robot_id, cycle_id, source="livekit_camera",
+                note=plan.get("no_person_note") or "画面里没有人。",
+                jpeg=jpeg_bytes, frame_age_ms=frame_age_ms, manual=manual, started=started,
+                decision_detail=decision_detail,
+                face_info=self._build_face_info(scene, person_present=False),
+                model_label=vlm_label,
+                emit_on_repeat=manual,
+            )
+
+        # Person confirmed by VLM fallback!
+        ensure_record_started()
+        vlm_conf = plan.get("confidence")
+        emo_meta = emotion_meta(plan["emotion"])
+        people_count = plan.get("people_count") or 1
+        pos = plan.get("position") or "镜头画面中"
+        face_act = plan.get("face_action")
+        raw_expr = plan.get("raw_expression")
+        enriched_scene = {
+            **scene,
+            "person_present": True,
+            "people_count": people_count,
+            "position": pos,
+            "action": face_act,
+            "action_detail": face_act,
+            "raw_expression": raw_expr,
+            "scene_summary": plan["perception_text"],
+            "faces": [{
+                "label": "面前这位朋友", "known": False, "identity_confidence": None,
+                "gaze": True, "position": pos, "action": face_act,
+                "action_detail": face_act, "holding": None, "raw_expression": raw_expr,
+                "bbox": None,
+            }],
+        }
+        face_info = self._build_face_info(enriched_scene, person_present=True)
+        int_choice = plan.get("intensity") or "moderate"
+        mode_choice = plan.get("output_mode") or "observe"
+        act_choice = plan.get("action_script")
+        act_name = ((catalog or {}).get(act_choice) or {}).get("name") if act_choice else None
+
+        decision_detail.update({
+            "has_person": {"choice": "yes", "confidence": vlm_conf, "probabilities": {}},
+            "emotion": {
+                "choice": plan["emotion"],
+                "label": emo_meta["label"],
+                "emoji": emo_meta["emoji"],
+                "confidence": vlm_conf,
+                "top": ([{"id": plan["emotion"], "label": emo_meta["label"],
+                          "emoji": emo_meta["emoji"], "prob": vlm_conf}]
+                        if type(vlm_conf) in (int, float) else []),
+            },
+            "intensity": {"choice": int_choice, "label": INTENSITIES.get(int_choice, int_choice), "confidence": None},
+            "output_mode": {"choice": mode_choice, "label": output_mode_meta(mode_choice)["label"], "confidence": None},
+            "action_script": ({"choice": act_choice, "name": act_name, "confidence": None} if act_choice else None),
+        })
+        llm_detail.update({
+            "used_fallback": False,
+            "error": f"partial:{err}" if err else None,
+            "emotion": plan["emotion"],
+            "emotion_label": plan["emotion_label"],
+            "output_mode": plan["output_mode"],
+            "action_script": plan.get("action_script"),
+            "sound_cue": plan.get("sound_cue"),
+            "speech_intent": plan.get("speech_intent"),
+        })
+
+        now2 = self.clock()
+        gated = apply_output_policy(
+            plan,
+            allowed_actions=allowed,
+            catalog=catalog,
+            actions_enabled=self._actions_enabled(),
+            can_voice=bool(client is not None and client.ready),
+            busy_talking=busy_talking,
+            sleep_quiet=sleep_quiet,
+            voice_cooldown=(now2 - self.last_voice_at[robot_id]) < self.voice_cooldown,
+            action_cooldown=(now2 - self.last_action_at[robot_id]) < self.action_cooldown,
+            confidence=vlm_conf,
+            min_confidence=self.d3_min_confidence,
+            force_output=force_output,
+        )
+        final_meta = emotion_meta(gated["emotion"])
+        perceive_ms = round((self.clock() - started) * 1000, 1)
+        record.update({
+            "ts_ms": self.wall_clock(),
+            "people_count": people_count,
+            "raw_expression": raw_expr,
+            "emotion": gated["emotion"],
+            "emotion_label": gated.get("emotion_label") or final_meta["label"],
+            "emoji": final_meta["emoji"],
+            "intensity": gated.get("intensity", "moderate"),
+            "intensity_label": INTENSITIES.get(gated.get("intensity", "moderate"), "明显"),
+            "confidence": vlm_conf,
+            "face_info": face_info,
+            "decision_detail": decision_detail,
+            "llm_detail": llm_detail,
+            "perception_text": gated["perception_text"],
+            "display_perception_text": sanitize_text_for_display(gated["perception_text"], visitor_names),
+            "thinking_text": gated["thinking_text"],
+            "display_thinking_text": sanitize_text_for_display(gated["thinking_text"], visitor_names),
+            "output_mode": gated["output_mode"],
+            "output_mode_label": gated["output_mode_label"],
+            "channels": list(gated["channels"]),
+            "output_text": gated["output_text"],
+            "display_output_text": sanitize_text_for_display(gated["output_text"], visitor_names),
+            "reply_tone": gated["reply_tone"],
+            "display_reply_tone": sanitize_text_for_display(gated["reply_tone"], visitor_names),
+            "action_script": gated.get("action_script"),
+            "action_name": gated.get("action_name"),
+            "expression": gated.get("expression"),
+            "sound_cue": gated.get("sound_cue"),
+            "speech_intent": gated.get("speech_intent"),
+            "gate_reason": gated.get("gate_reason"),
+            "model": vlm_label,
+            "decision_model": vlm_label,
+            "llm_model": vlm_model,
+            "decision_ms": vlm_ms,
+            "llm_ms": vlm_ms,
+            "latency_ms": perceive_ms,
+            "stage": "perceived",
+        })
+
+        self.last_emotion[robot_id] = record["emotion"]
+        self._hint_at[robot_id] = self.clock()
+        record["dialogue_injected"] = self._notify_dialogue(robot_id)
+        if not perceived_emitted:
+            self._emit_perceived(robot_id, record)
+
+        await self._execute_output(robot_id, client, record, force_output=force_output)
+        record["latency_ms"] = round((self.clock() - started) * 1000, 1)
+        record["stage"] = "executed"
+        self._emit_output(robot_id, record, stage="executed")
+
+        log.info(
+            "face_emotion robot=%s cycle=%s source=livekit_camera(vlm_fallback:%s) image=True "
+            "emotion=%s(%s) conf=%s mode=%s action=%s(%s) speech=%s model=%s ttft_ms=%s latency_ms=%s",
+            robot_id, cycle_id, fallback_from, record["emotion"], record["intensity"], vlm_conf,
+            record["output_mode"], record["action_script"], record["action_status"],
+            record["speech_status"], vlm_label, llm_detail.get("ttft_ms"), record["latency_ms"],
         )
         return record
 
@@ -1405,6 +1759,8 @@ class FaceEmotionService:
                 "decision_judge": judge,
                 "decision_model": decision_model,
                 "llm_model": getattr(self.llm, "model", None) if self.llm is not None else None,
+                "vlm_fallback_enabled": self.vlm_fallback_enabled,
+                "vlm_fallback_model": (getattr(self.llm, "model", None) if self._vlm_fallback_ready() else None),
             },
             "camera": frames.snapshot() if frames is not None else None,
             "latest_frame_url": (
@@ -1437,6 +1793,13 @@ class FaceEmotionService:
     def _d3_ready(self):
         d3 = getattr(self.runtime, "d3", None)
         return bool(d3 is not None and d3.ready)
+
+    def _vlm_fallback_ready(self):
+        return bool(
+            self.vlm_fallback_enabled
+            and self.llm is not None
+            and getattr(self.llm, "supports_images", False)
+        )
 
     def _has_fresh_camera(self, robot_id):
         frames = getattr(self.runtime, "camera_frames", {}).get(robot_id)

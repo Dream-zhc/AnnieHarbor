@@ -399,6 +399,8 @@ def parse_decision_answers(
 
 
 _STREAM_TAG_PREFIXES = (
+    ("无人：", "no_person"),
+    ("无人:", "no_person"),
     ("感知：", "perception"),
     ("感知:", "perception"),
     ("思考：", "thinking"),
@@ -414,9 +416,11 @@ _STREAM_FIELDS = frozenset({"perception", "thinking", "output", "tone"})
 
 
 class BrainPlanStreamParser:
-    """Incrementally parse streamed 5-line tagged brain output into UI deltas.
+    """Incrementally parse streamed tagged brain output into UI deltas.
 
     Expected stream layout (no markdown fences):
+      无人：<无人说明>  (vision fallback only, single-line stop)
+    Or when a person is present:
       感知：<大白话感知>
       思考：<大脑怎么想>
       输出：<大脑输出方案>
@@ -427,7 +431,8 @@ class BrainPlanStreamParser:
 
     def __init__(self):
         self.raw = ""
-        self.fields = {"perception": "", "thinking": "", "output": "", "tone": "", "plan": ""}
+        self.fields = {"no_person": "", "perception": "", "thinking": "", "output": "", "tone": "", "plan": ""}
+        self.no_person = False
         self._active_field: str | None = None
         self._line_buf = ""
 
@@ -465,6 +470,8 @@ class BrainPlanStreamParser:
             for prefix, field in _STREAM_TAG_PREFIXES:
                 if stripped.startswith(prefix):
                     self._active_field = field
+                    if field == "no_person":
+                        self.no_person = True
                     remainder = stripped[len(prefix):]
                     self._line_buf = ""
                     if remainder:
@@ -533,6 +540,49 @@ def emotion_brain_prompt(*, scene_summary: str, subject_label: str, raw_expressi
     return system, json.dumps(payload, ensure_ascii=False)
 
 
+def emotion_vision_fallback_prompt(*, persona_label: str, mood_text: str, busy_talking: bool,
+                                   actions: dict[str, str], can_speak: bool,
+                                   can_action: bool = True,
+                                   last_emotion: str | None = None) -> tuple[str, str]:
+    """(system, user) prompts for direct image-reading fallback via qwen3.8-flash (thinking off)
+    when d3 is offline/unavailable and only a live camera JPEG is available."""
+    action_lines = ", ".join(f"{k}({v.split('：', 1)[0]})" for k, v in actions.items()) or "无"
+    system = (
+        "你是具身机器人“小安妮”的大脑视觉情绪中枢。附图是机器人正前方摄像头的实时画面。\n"
+        "第一步：先严格判断图里是否能清楚看到真人（人脸、头肩或清晰人物身影）。"
+        "如果只是空房间、桌椅、墙面、屏幕、遮挡物或根本看不清人，一律判定为无人，严禁脑补有人！\n"
+        "如果【无人】，只输出这一行并立刻结束：\n"
+        "无人：<10～30字说明，例如“画面里只有空工位和背景，没有人。”>\n"
+        "如果【确实有人】，严格按以下 5 行顺序输出（不要代码块、不要提摄像头/算法/置信度）：\n"
+        "感知：<15～45字第一人称大白话，描述你看到最主要那个人的神态表情和情绪>\n"
+        "思考：<15～50字大白话，写大脑为什么选择这样回应>\n"
+        "输出：<12～40字大白话，写最终准备怎么表现/表达>\n"
+        "语气：<12～35字大白话，写等会和对方说话时建议用什么语气、语速和态度>\n"
+        "方案：{\"has_person\":true,\"people_count\":1,\"position\":\"画面中央/偏左/偏右\","
+        "\"face_action\":\"看着前方/低头看手机等\",\"raw_expression\":\"微笑/平静/疑惑等\","
+        "\"emotion\":\"...\",\"emotion_label\":\"...\",\"confidence\":0.75,\"intensity\":\"...\","
+        "\"output_mode\":\"...\",\"action_script\":null,\"expression\":\"中\","
+        "\"sound_cue\":null,\"speech_intent\":null}\n"
+        "约束：\n"
+        "- emotion: happy/surprised/curious/focused/tired/sad/annoyed/confused/neutral（普通看电脑/发呆选 focused 或 neutral，别误判生气）；intensity: subtle/moderate/strong\n"
+        "- output_mode: observe/action/sound/speech/sound_and_action/speech_and_action；"
+        "can_speak=false 禁选带 sound/speech；can_action=false 禁选带 action；平静/专注优先 observe 或轻 action。\n"
+        "- action_script 仅从可用动作 ID 里选否则 null；expression: 喜/怒/哀/乐/中；"
+        "sound_cue 仅含 sound 写 2～6 字语气声否则 null；speech_intent 仅含 speech 写简短说话意图否则 null。"
+    )
+    payload = {
+        "性格": persona_label or "小安妮",
+        "心情": mood_text or "平稳",
+        "状态": "对话中" if busy_talking else "空闲",
+        "can_speak": bool(can_speak),
+        "can_action": bool(can_action),
+        "可用动作": action_lines,
+    }
+    if last_emotion:
+        payload["上次情绪"] = emotion_meta(last_emotion)["label"]
+    return system, json.dumps(payload, ensure_ascii=False)
+
+
 def _clean_str(value, limit=120) -> str:
     if not isinstance(value, str):
         return ""
@@ -556,6 +606,7 @@ def parse_brain_plan(
     tagged_thinking = _clean_str(parser.fields["thinking"], 120)
     tagged_output = _clean_str(parser.fields["output"], 100)
     tagged_tone = _clean_str(parser.fields["tone"], 80)
+    tagged_no_person = _clean_str(parser.fields["no_person"], 80)
 
     data = None
     json_source = parser.fields["plan"] or raw_text
@@ -567,6 +618,14 @@ def parse_brain_plan(
                 data = parsed
         except ValueError:
             data = None
+
+    if parser.no_person or (isinstance(data, dict) and (
+        data.get("has_person") is False
+        or str(data.get("emotion") or "").strip().lower() == "none"
+    )):
+        note = tagged_no_person or _clean_str((data or {}).get("note") or (data or {}).get("reason"), 80) or "画面里没有人。"
+        conf = _clean_conf((data or {}).get("confidence"))
+        return {"person_visible": False, "no_person_note": note, "confidence": conf}
 
     if data is None and not (tagged_perception and tagged_thinking):
         return None
@@ -596,7 +655,14 @@ def parse_brain_plan(
     emotion_label = _clean_str(data.get("emotion_label"), 16) or meta["label"]
     sound_cue = _clean_str(data.get("sound_cue"), 16) or None
     speech_intent = _clean_str(data.get("speech_intent"), 100) or None
+    people_count = data.get("people_count")
+    if type(people_count) is not int or people_count < 1:
+        people_count = 1
+    vision_conf = _clean_conf(data.get("confidence"))
+    if vision_conf is not None and not 0.0 <= vision_conf <= 1.0:
+        vision_conf = None
     return {
+        "person_visible": True,
         "emotion": emotion,
         "emotion_label": emotion_label,
         "intensity": intensity,
@@ -609,6 +675,11 @@ def parse_brain_plan(
         "speech_intent": speech_intent,
         "output_text": output_text,
         "reply_tone": reply_tone,
+        "people_count": min(people_count, 20),
+        "position": _clean_str(data.get("position"), 32) or None,
+        "face_action": _clean_str(data.get("face_action"), 48) or None,
+        "raw_expression": _clean_str(data.get("raw_expression"), 24) or None,
+        "confidence": vision_conf,
     }
 
 

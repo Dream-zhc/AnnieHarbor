@@ -343,6 +343,10 @@ def face_emotion_options(vision: dict, llm: dict, environ) -> dict:
         "ANNIE_FACE_EMOTION_DIALOGUE_INJECT",
         "1" if section.get("inject_into_dialogue", True) else "0",
     ) == "1"
+    vlm_fallback_enabled = environ.get(
+        "ANNIE_FACE_EMOTION_VLM_FALLBACK",
+        "1" if section.get("vlm_fallback_enabled", True) else "0",
+    ) == "1"
     brain_llm = None
     if enabled and environ.get("DASHSCOPE_API_KEY"):
         from annie_adapters.diary_summary import DiarySummarizer
@@ -360,6 +364,7 @@ def face_emotion_options(vision: dict, llm: dict, environ) -> dict:
             "enabled": enabled,
             "camera_routing_mode": camera_routing_mode,
             "inject_into_dialogue": inject_into_dialogue,
+            "vlm_fallback_enabled": vlm_fallback_enabled,
             "min_interval_seconds": float(section.get("min_interval_seconds", 5.0)),
             "change_interval_seconds": float(section.get("change_interval_seconds", 2.5)),
             "voice_cooldown_seconds": float(section.get("voice_cooldown_seconds", 35.0)),

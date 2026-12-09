@@ -15,6 +15,8 @@ DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
 
 class DiarySummarizer:
+    supports_images = True
+
     def __init__(self, key: str, *, model="qwen3.8-flash", base_url=DEFAULT_BASE_URL,
                  timeout_ms=4000, max_connections=1, client=None):
         self.key, self.model = key, model
@@ -25,11 +27,21 @@ class DiarySummarizer:
             limits=httpx.Limits(max_connections=limit, max_keepalive_connections=limit))
         self.owns_client = client is None
 
-    async def complete(self, system: str, user: str, *, max_tokens=240) -> str:
+    @staticmethod
+    def _user_content(user: str, images: list[str] | tuple[str, ...] | None):
+        if not images:
+            return user
+        return [
+            *({"type": "image_url", "image_url": {"url": url}} for url in images if url),
+            {"type": "text", "text": user},
+        ]
+
+    async def complete(self, system: str, user: str, *, max_tokens=240,
+                       images: list[str] | tuple[str, ...] | None = None) -> str:
         body = {"model": self.model, "temperature": 0.2, "max_tokens": max_tokens,
                 "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": user}]}
+                             {"role": "user", "content": self._user_content(user, images)}]}
         if self.model.startswith("qwen3"):
             body["enable_thinking"] = False
         response = await self.client.post(self.url, json=body,
@@ -38,7 +50,8 @@ class DiarySummarizer:
         return response.json()["choices"][0]["message"]["content"]
 
     async def stream_complete(self, system: str, user: str, *, max_tokens=240,
-                              temperature=0.35, json_mode=False):
+                              temperature=0.35, json_mode=False,
+                              images: list[str] | tuple[str, ...] | None = None):
         """Stream text deltas from DashScope's OpenAI-compatible chat completions API."""
         body = {
             "model": self.model,
@@ -47,7 +60,7 @@ class DiarySummarizer:
             "stream": True,
             "messages": [
                 {"role": "system", "content": system},
-                {"role": "user", "content": user},
+                {"role": "user", "content": self._user_content(user, images)},
             ],
         }
         if json_mode:

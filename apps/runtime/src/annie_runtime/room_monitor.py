@@ -375,6 +375,7 @@ class RoomMonitor:
             "subject_id": row.get("subject_id"),
             "label": row["label"],
             "known": row["label"] not in _UNKNOWN_LABELS,
+            "identity_confidence": row.get("identity_confidence"),
             "gaze": bool(row["gaze"]),
             "position": row.get("position"),
             "action": row.get("action"),
@@ -486,9 +487,18 @@ class RoomMonitor:
         for item in tracks[:8]:
             if not isinstance(item, dict):
                 continue
+            bbox = item.get("bbox")
+            clean_bbox = (
+                {k: bbox[k] for k in ("x1", "y1", "x2", "y2") if _number(bbox.get(k))}
+                if isinstance(bbox, dict) else None
+            )
+            if clean_bbox and len(clean_bbox) != 4:
+                clean_bbox = None
             rows.append({
                 "name": _phrase(item.get("name"), 24),
                 "expression": _phrase(item.get("expression"), 16),
+                "bbox": clean_bbox,
+                "confidence": item.get("confidence") if _number(item.get("confidence")) else None,
             })
         self._face_tracks = rows
         self._face_tracks_at = self.clock()
@@ -510,29 +520,67 @@ class RoomMonitor:
                         "source": "visualdata_face",
                         "subject": primary["name"] or "一位朋友",
                         "subject_known": False,
+                        "identity_confidence": primary.get("confidence"),
+                        "is_gaze_target": False,
+                        "position": None,
+                        "action": None,
+                        "action_detail": None,
+                        "holding": None,
                         "raw_expression": primary["expression"],
                         "person_action": None,
                         "scene_summary": self.visual_context or self.visual or "画面中检测到人脸",
                         "visitor_names": [],
+                        "faces": [{
+                            "label": t["name"] or "一位朋友", "known": False,
+                            "identity_confidence": t.get("confidence"), "gaze": False,
+                            "position": None, "action": None, "action_detail": None,
+                            "holding": None, "raw_expression": t.get("expression"),
+                            "bbox": t.get("bbox"),
+                        } for t in face_tracks[:6]],
                         "age_ms": round((now - self._face_tracks_at) * 1000),
                     }
                 return {"person_present": False, "people_count": 0,
                         "source": "observations_v1", "subject": None, "subject_known": False,
-                        "raw_expression": None, "person_action": None,
+                        "identity_confidence": None, "is_gaze_target": False,
+                        "position": None, "action": None, "action_detail": None,
+                        "holding": None, "raw_expression": None, "person_action": None,
                         "scene_summary": self.visual_context or "画面里没有人",
-                        "visitor_names": [], "age_ms": age_ms}
+                        "visitor_names": [], "faces": [], "age_ms": age_ms}
             primary = people[0]
             track_expr = next((t["expression"] for t in face_tracks if t.get("expression")), None)
             raw_expr = primary.get("expression") or primary.get("raw_expression") or track_expr
+            faces = []
+            for idx, row in enumerate(people[:6]):
+                track = face_tracks[idx] if idx < len(face_tracks) else None
+                faces.append({
+                    "label": row["label"],
+                    "known": bool(row["known"]),
+                    "identity_confidence": row.get("identity_confidence"),
+                    "gaze": bool(row["gaze"]),
+                    "position": row.get("position"),
+                    "action": row.get("action"),
+                    "action_detail": row.get("action_detail"),
+                    "holding": row.get("holding"),
+                    "raw_expression": row.get("expression") or row.get("raw_expression") or (
+                        track.get("expression") if track else None),
+                    "bbox": track.get("bbox") if track else None,
+                })
             return {
                 "person_present": True, "people_count": len(people),
                 "source": "observations_v1",
                 "subject": primary["label"],
                 "subject_known": bool(primary["known"]),
+                "identity_confidence": primary.get("identity_confidence"),
+                "is_gaze_target": bool(primary["gaze"]),
+                "position": primary.get("position"),
+                "action": primary.get("action"),
+                "action_detail": primary.get("action_detail"),
+                "holding": primary.get("holding"),
                 "raw_expression": raw_expr,
                 "person_action": primary.get("action_detail") or primary.get("action"),
                 "scene_summary": self.visual_context or self.visual or "",
                 "visitor_names": [row["label"] for row in people if row["known"]],
+                "faces": faces,
                 "age_ms": age_ms,
             }
         if face_tracks:
@@ -543,10 +591,23 @@ class RoomMonitor:
                 "source": "visualdata_face",
                 "subject": primary["name"] or "一位朋友",
                 "subject_known": False,
+                "identity_confidence": primary.get("confidence"),
+                "is_gaze_target": False,
+                "position": None,
+                "action": None,
+                "action_detail": None,
+                "holding": None,
                 "raw_expression": primary["expression"],
                 "person_action": None,
                 "scene_summary": (self.visual if visual_fresh and self.visual else "画面中检测到人脸"),
                 "visitor_names": [],
+                "faces": [{
+                    "label": t["name"] or "一位朋友", "known": False,
+                    "identity_confidence": t.get("confidence"), "gaze": False,
+                    "position": None, "action": None, "action_detail": None,
+                    "holding": None, "raw_expression": t.get("expression"),
+                    "bbox": t.get("bbox"),
+                } for t in face_tracks[:6]],
                 "age_ms": round((now - self._face_tracks_at) * 1000),
             }
         if self.visual_at is not None and now - self.visual_at <= max_age:
@@ -561,10 +622,20 @@ class RoomMonitor:
                 "source": "visualllm_description",
                 "subject": "一位朋友" if has_person else None,
                 "subject_known": False,
+                "identity_confidence": None,
+                "is_gaze_target": False,
+                "position": None,
+                "action": None,
+                "action_detail": None,
+                "holding": None,
                 "raw_expression": None,
                 "person_action": None,
                 "scene_summary": desc,
                 "visitor_names": [],
+                "faces": ([{"label": "一位朋友", "known": False, "identity_confidence": None,
+                            "gaze": False, "position": None, "action": None, "action_detail": None,
+                            "holding": None, "raw_expression": None, "bbox": None}]
+                          if has_person else []),
                 "age_ms": round((now - self.visual_at) * 1000),
             }
         return None

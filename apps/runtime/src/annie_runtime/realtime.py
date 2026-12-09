@@ -1463,6 +1463,10 @@ class RealtimeRobot:
         """Her mood or day changed: the coalesced instruction writer picks it up."""
         self.visual_changed()
 
+    def emotion_changed(self):
+        """Perceived visitor emotion or reply tone changed: coalesce into session.update."""
+        self.visual_changed()
+
     def _combined_instructions(self, description):
         now = time.time_ns() // 1_000_000
         fresh = self._fresh_view_hint()
@@ -1474,6 +1478,8 @@ class RealtimeRobot:
             self._visual_base_instructions + self._memory_bootstrap + self._memory_recall
             + self._recap_hint() + self._clock_text
             + (self.inner_life.hint(self.robot.config.robot_id) if self.inner_life else "")
+            + (self.face_emotion.dialogue_hint(self.robot.config.robot_id)
+               if (self.face_emotion is not None and hasattr(self.face_emotion, "dialogue_hint")) else "")
             + (WAKE_ADDRESS_INSTRUCTIONS if self.wake else "")
             + self.dialogue.instruction_hint() + social_instruction_hint(social, now_ms=now)
             + self.language.instruction_hint()

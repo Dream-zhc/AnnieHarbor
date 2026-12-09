@@ -1450,12 +1450,15 @@ class HarborRuntime:
                 self,
                 llm=face_emotion_llm,
                 enabled=True,
+                camera_routing_mode=str(fe_opts.get("camera_routing_mode", "auto_active")),
+                inject_into_dialogue=bool(fe_opts.get("inject_into_dialogue", True)),
                 min_interval_seconds=float(fe_opts.get("min_interval_seconds", 5.0)),
                 change_interval_seconds=float(fe_opts.get("change_interval_seconds", 2.5)),
                 voice_cooldown_seconds=float(fe_opts.get("voice_cooldown_seconds", 35.0)),
                 action_cooldown_seconds=float(fe_opts.get("action_cooldown_seconds", 10.0)),
                 speech_quiet_seconds=float(fe_opts.get("speech_quiet_seconds", 15.0)),
                 d3_min_confidence=float(fe_opts.get("d3_min_confidence", 0.45)),
+                person_min_confidence=float(fe_opts.get("person_min_confidence", 0.6)),
                 use_camera_frame=bool(fe_opts.get("use_camera_frame", True)),
             )
             for client in self.realtime.values():
@@ -1946,6 +1949,8 @@ class HarborRuntime:
         if client is not None:
             client.publish("robot.head." + kind,
                            **{key: value for key, value in fields.items() if value is not None})
+        if self.face_emotion is not None:
+            self.face_emotion.on_head_changed(robot_id, kind)
 
     def _send_voice_event(self, robot_id, kind, event):
         """Relay Qwen's observations asynchronously; it does not talk to Room."""
@@ -2128,6 +2133,15 @@ class HarborRuntime:
             scene_note=scene_note, force_output=force_output,
         )
         return {"record": record, "snapshot": self.face_emotion.snapshot(robot_id)}
+
+    async def face_emotion_frame(self, robot_id: str, cycle_id: str) -> bytes | None:
+        if robot_id not in self.robots:
+            raise KeyError(robot_id)
+        if self.face_emotion is None:
+            return None
+        if cycle_id == "latest":
+            return await self.face_emotion.latest_frame_bytes(robot_id)
+        return self.face_emotion.frame_bytes(robot_id, cycle_id)
 
     def room_routes(self):
         routes = []

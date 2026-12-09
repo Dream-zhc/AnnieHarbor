@@ -131,6 +131,22 @@ _SPEECH_INTENT_FALLBACK = {
     "confused": "轻松问一句是不是遇到什么卡壳的小问题了",
 }
 
+_REPLY_TONE_FALLBACK = {
+    "happy": "语气轻快带笑，节奏自然活泼，顺着对方的好心情聊。",
+    "surprised": "语气微微上扬、带着好奇和接梗感，简短自然地搭话。",
+    "curious": "语气清亮友好、带一点互动感，像乐意聊两句的样子。",
+    "focused": "声音放轻、语速平稳简短，尽量不打断对方的专注。",
+    "tired": "放慢语速、声音温柔轻缓，少说废话多一点体贴放松。",
+    "sad": "语气柔和温暖、多一点耐心和共情，不生硬说教也不太吵。",
+    "annoyed": "语气温和平稳、克制不顶嘴，先把节奏放慢让对方舒口气。",
+    "confused": "语气耐心清晰、带点引导感，用简单直白的话帮对方理顺。",
+    "neutral": "语气自然松弛、语速适中，像熟人轻松聊天一样。",
+}
+
+
+def default_reply_tone(emotion: str) -> str:
+    return _REPLY_TONE_FALLBACK.get(normalize_emotion(emotion), _REPLY_TONE_FALLBACK["neutral"])
+
 _JSON_BLOCK = re.compile(r"\{.*\}", re.S)
 
 
@@ -205,10 +221,19 @@ def face_emotion_questions(*, has_image: bool, actions: dict[str, str]) -> dict:
     """Batched TypeSafe System One questions for d3 / DashScope decision model."""
     source_hint = "附图是机器人正前方摄像头的实时画面，同时附带了视觉观测文字。" if has_image else "以下是视觉端传来的画面与人物观测文字。"
     questions = {
+        "has_person": {
+            "type": "choice",
+            "instructions": (f"{source_hint}画面里现在能清楚看到真人吗（能看到人脸、头肩或人物身影）？"
+                             "只有空房间、桌椅、墙面、遮挡物或完全看不清人时选 no。"),
+            "criteria": {
+                "yes": "画面里明确能看到至少一个真人（人脸、头肩或清晰人物身影）",
+                "no": "画面里没有人，只是空房间、桌椅背景、遮挡物，或根本看不清人",
+            },
+        },
         "emotion": {
             "type": "choice",
             "instructions": (f"{source_hint}判断画面里最主要、正对着或离机器人最近的人此刻流露的情绪表情。"
-                             "如果只是普通看电脑、发呆或没明显波动，选 focused 或 neutral，不要把低头专注误判为生气或厌恶。"),
+                             "画面无人或看不清脸选 none；如果只是普通看电脑、发呆或没明显波动，选 focused 或 neutral，不要把低头专注误判为生气或厌恶。"),
             "criteria": dict(_EMOTION_CRITERIA),
         },
         "intensity": {
@@ -253,83 +278,256 @@ def face_emotion_decision_state(*, scene_summary: str, raw_expression: str | Non
     return state
 
 
-def parse_decision_answers(answers: dict | None, allowed_actions: list[str] | tuple[str, ...] = ()) -> dict | None:
-    """Normalize answers from DecisionClient.ask()."""
+def _extract_probs(answer: dict | None) -> dict[str, float]:
+    """Extract normalized option->probability map when System One returns one."""
+    if not isinstance(answer, dict):
+        return {}
+    for key in ("probabilities", "probs", "scores", "distribution"):
+        raw = answer.get(key)
+        if isinstance(raw, dict):
+            cleaned = {}
+            for opt, val in raw.items():
+                if isinstance(opt, str) and type(val) in (int, float):
+                    cleaned[opt] = round(float(val), 4)
+            if cleaned:
+                return cleaned
+    return {}
+
+
+def _top_emotions(answer: dict | None, limit: int = 4) -> list[dict]:
+    probs = _extract_probs(answer)
+    items = []
+    for key, prob in sorted(probs.items(), key=lambda pair: pair[1], reverse=True):
+        if key == "none":
+            items.append({"id": "none", "label": "无人/看不清", "emoji": "👀", "prob": prob})
+        elif key in EMOTIONS:
+            meta = emotion_meta(key)
+            items.append({"id": key, "label": meta["label"], "emoji": meta["emoji"], "prob": prob})
+        if len(items) >= limit:
+            break
+    if not items and isinstance(answer, dict):
+        choice = answer.get("choice")
+        conf = answer.get("confidence")
+        if type(conf) in (int, float):
+            if choice == "none":
+                items.append({"id": "none", "label": "无人/看不清", "emoji": "👀", "prob": round(float(conf), 4)})
+            elif choice in EMOTIONS:
+                meta = emotion_meta(choice)
+                items.append({"id": choice, "label": meta["label"], "emoji": meta["emoji"], "prob": round(float(conf), 4)})
+    return items
+
+
+def _clean_conf(value) -> float | None:
+    return round(float(value), 3) if type(value) in (int, float) else None
+
+
+def parse_decision_answers(
+    answers: dict | None,
+    allowed_actions: list[str] | tuple[str, ...] = (),
+    *,
+    catalog: dict | None = None,
+    person_min_confidence: float = 0.6,
+) -> dict | None:
+    """Normalize answers from DecisionClient.ask(), preserving full match detail."""
     if not isinstance(answers, dict):
         return None
     emo_ans = answers.get("emotion")
     if not isinstance(emo_ans, dict):
         return None
+    person_ans = answers.get("has_person") if isinstance(answers.get("has_person"), dict) else None
+    person_choice = person_ans.get("choice") if person_ans else None
+    person_conf = _clean_conf(person_ans.get("confidence")) if person_ans else None
+    person_probs = _extract_probs(person_ans)
+
     choice = emo_ans.get("choice")
-    if choice == "none":
-        return {"person_visible": False, "emotion": "neutral", "confidence": emo_ans.get("confidence")}
+    confidence = _clean_conf(emo_ans.get("confidence"))
+    top_emotions = _top_emotions(emo_ans)
+
+    no_person_by_gate = (
+        person_choice == "no"
+        or (person_choice == "yes" and person_conf is not None and person_conf < person_min_confidence)
+    )
+    if no_person_by_gate or choice == "none":
+        return {
+            "person_visible": False,
+            "has_person_choice": person_choice or "no",
+            "has_person_confidence": person_conf,
+            "has_person_probs": person_probs,
+            "emotion": "neutral",
+            "raw_emotion_choice": choice,
+            "confidence": confidence,
+            "top_emotions": top_emotions,
+            "raw_answers": {
+                k: {f: v for f, v in ans.items() if f in {"choice", "confidence", "probabilities", "probs", "scores"}}
+                for k, ans in answers.items() if isinstance(ans, dict)
+            },
+        }
     if choice not in EMOTIONS:
         return None
-    confidence = emo_ans.get("confidence")
-    confidence = round(float(confidence), 3) if type(confidence) in (int, float) else None
     int_ans = answers.get("intensity") if isinstance(answers.get("intensity"), dict) else {}
     intensity = int_ans.get("choice") if int_ans.get("choice") in INTENSITIES else "moderate"
+    intensity_conf = _clean_conf(int_ans.get("confidence"))
     mode_ans = answers.get("output_mode") if isinstance(answers.get("output_mode"), dict) else {}
     output_mode = mode_ans.get("choice") if mode_ans.get("choice") in OUTPUT_MODES else "observe"
+    output_mode_conf = _clean_conf(mode_ans.get("confidence"))
     act_ans = answers.get("action_script") if isinstance(answers.get("action_script"), dict) else {}
     act_choice = act_ans.get("choice")
+    act_conf = _clean_conf(act_ans.get("confidence"))
     action_script = act_choice if act_choice in set(allowed_actions or ()) else None
+    action_name = ((catalog or {}).get(action_script) or {}).get("name") if action_script else None
     return {
         "person_visible": True,
+        "has_person_choice": person_choice or "yes",
+        "has_person_confidence": person_conf,
+        "has_person_probs": person_probs,
         "emotion": choice,
+        "raw_emotion_choice": choice,
         "confidence": confidence,
+        "top_emotions": top_emotions,
         "intensity": intensity,
+        "intensity_confidence": intensity_conf,
         "output_mode": output_mode,
+        "output_mode_confidence": output_mode_conf,
         "action_script": action_script,
+        "action_name": action_name,
+        "action_confidence": act_conf,
+        "raw_answers": {
+            k: {f: v for f, v in ans.items() if f in {"choice", "confidence", "probabilities", "probs", "scores"}}
+            for k, ans in answers.items() if isinstance(ans, dict)
+        },
     }
+
+
+_STREAM_TAG_PREFIXES = (
+    ("感知：", "perception"),
+    ("感知:", "perception"),
+    ("思考：", "thinking"),
+    ("思考:", "thinking"),
+    ("输出：", "output"),
+    ("输出:", "output"),
+    ("语气：", "tone"),
+    ("语气:", "tone"),
+    ("方案：", "plan"),
+    ("方案:", "plan"),
+)
+_STREAM_FIELDS = frozenset({"perception", "thinking", "output", "tone"})
+
+
+class BrainPlanStreamParser:
+    """Incrementally parse streamed 5-line tagged brain output into UI deltas.
+
+    Expected stream layout (no markdown fences):
+      感知：<大白话感知>
+      思考：<大脑怎么想>
+      输出：<大脑输出方案>
+      语气：<等会说话应该用什么语气>
+      方案：{...compact JSON...}
+    Falls back silently if the model emits plain JSON instead of tagged lines.
+    """
+
+    def __init__(self):
+        self.raw = ""
+        self.fields = {"perception": "", "thinking": "", "output": "", "tone": "", "plan": ""}
+        self._active_field: str | None = None
+        self._line_buf = ""
+
+    def feed(self, chunk: str) -> list[tuple[str, str, str, bool]]:
+        """Feed one streamed text chunk; returns [(field, delta, full_text, done), ...]."""
+        if not chunk:
+            return []
+        self.raw += chunk
+        events: list[tuple[str, str, str, bool]] = []
+        parts = chunk.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        for idx, segment in enumerate(parts):
+            if segment:
+                self._consume_segment(segment, events)
+            if idx < len(parts) - 1:
+                if self._active_field in _STREAM_FIELDS and self.fields[self._active_field]:
+                    events.append((self._active_field, "", self.fields[self._active_field], True))
+                self._active_field = None
+                self._line_buf = ""
+        return events
+
+    def finish(self) -> list[tuple[str, str, str, bool]]:
+        events: list[tuple[str, str, str, bool]] = []
+        if self._active_field in _STREAM_FIELDS and self.fields[self._active_field]:
+            events.append((self._active_field, "", self.fields[self._active_field], True))
+        self._active_field = None
+        self._line_buf = ""
+        return events
+
+    def _consume_segment(self, segment: str, events: list[tuple[str, str, str, bool]]):
+        if self._active_field is None:
+            self._line_buf += segment
+            stripped = self._line_buf.lstrip(" \t-*•·0123456789.、")
+            if not stripped:
+                return
+            for prefix, field in _STREAM_TAG_PREFIXES:
+                if stripped.startswith(prefix):
+                    self._active_field = field
+                    remainder = stripped[len(prefix):]
+                    self._line_buf = ""
+                    if remainder:
+                        self._append_field(field, remainder, events)
+                    return
+            if not any(prefix.startswith(stripped) for prefix, _ in _STREAM_TAG_PREFIXES):
+                self._active_field = "raw"
+            return
+        if self._active_field == "raw":
+            return
+        self._append_field(self._active_field, segment, events)
+
+    def _append_field(self, field: str, text: str, events: list[tuple[str, str, str, bool]]):
+        if not self.fields[field]:
+            text = text.lstrip(" \t")
+        if not text:
+            return
+        self.fields[field] += text
+        if field in _STREAM_FIELDS:
+            events.append((field, text, self.fields[field], False))
 
 
 def emotion_brain_prompt(*, scene_summary: str, subject_label: str, raw_expression: str | None,
                          person_action: str | None, decision_hint: dict | None,
                          persona_label: str, mood_text: str, busy_talking: bool,
-                         actions: dict[str, str], can_speak: bool) -> tuple[str, str]:
-    """(system, user) prompts for main LLM to produce plain-language perception & output plan."""
-    action_lines = ", ".join(f"{k}({v.split('：', 1)[0]})" for k, v in actions.items()) or "无可用动作"
+                         actions: dict[str, str], can_speak: bool,
+                         can_action: bool = True) -> tuple[str, str]:
+    """(system, user) prompts for main LLM to stream plain-language perception & output plan."""
+    action_lines = ", ".join(f"{k}({v.split('：', 1)[0]})" for k, v in actions.items()) or "无"
     system = (
-        "你是具身机器人“小安妮”的大脑情绪感知与表达中枢。\n"
-        "你要完成两件事，并全部用自然、通俗、有活人感的大白话写出来（会实时展示在展厅数据大屏和工作台上）：\n"
-        "1. 感知解读（perception_text）：模仿大脑第一人称视角，把你看到面前这个人的表情神态和情绪用一句大白话讲出来"
-        "（20～55字，例如“看到你嘴角一直带着笑、整个人很放松，心情应该挺不错的”）。绝对不要提摄像头、传感器、算法、置信度或编造画面里没有的细节。\n"
-        "2. 大脑思考与输出决策（thinking_text、output_mode、output_text）：根据对方情绪、你当前的性格和心情、"
-        "现场是不是在聊天，像真人大脑一样权衡怎么表达：可以只静静陪伴（observe）、做个表情动作（action）、"
-        "发一声简短语气声（sound，如轻笑/惊叹/好奇的嗯？/轻叹）、主动说一句简短口语（speech），"
-        "或者组合（sound_and_action / speech_and_action）。\n"
+        "你是具身机器人“小安妮”的大脑情绪中枢。用自然、有活人感的大白话实时说出看到的情绪、大脑回应想法以及等会跟对方说话该用的语气，严禁提摄像头/算法/置信度或编造画面外细节。\n"
+        "严格按以下 5 行顺序输出，不要代码块、不要额外废话：\n"
+        "感知：<15～45字第一人称大白话，描述你看到对方的表情和情绪>\n"
+        "思考：<15～50字大白话，写大脑为什么选择这样回应>\n"
+        "输出：<12～40字大白话，写最终准备怎么表现/表达>\n"
+        "语气：<12～35字大白话，写等会和对方说话时建议用什么语气、语速和态度（会直接给真实对话参考）>\n"
+        "方案：{\"emotion\":\"...\",\"emotion_label\":\"...\",\"intensity\":\"...\",\"output_mode\":\"...\","
+        "\"action_script\":null,\"expression\":\"中\",\"sound_cue\":null,\"speech_intent\":null}\n"
         "约束：\n"
-        "- emotion 只能从 happy/surprised/curious/focused/tired/sad/annoyed/confused/neutral 中选一个。\n"
-        "- intensity 只能从 subtle/moderate/strong 中选一个。\n"
-        "- output_mode 只能从 observe/action/sound/speech/sound_and_action/speech_and_action 中选一个。\n"
-        "- 如果 can_speak=false，不要选带 speech 或 sound 的模式，改用 action 或 observe。\n"
-        "- 如果对方只是平静（neutral）或专注做事（focused），优先选 observe（或轻微 action），不要打扰对方。\n"
-        "- action_script 必须从可用动作 ID 里选一个，不用则填 null。\n"
-        "- expression 只能从 喜/怒/哀/乐/中 中选一个。\n"
-        "- sound_cue 仅在包含 sound 时填写 2～6 字自然语气声（如“哈哈~”“哇哦！”“嗯？”“唉…”），否则填 null。\n"
-        "- speech_intent 仅在包含 speech 时填写一句简短的说话意图（给主脑参考，不要写成生硬台词），否则填 null。\n"
-        "- thinking_text（20～65字大白话）写大脑为什么这样选；output_text（15～55字大白话）写最终准备怎么输出。\n"
-        "只输出一个 JSON 对象，包含键：emotion, emotion_label, intensity, perception_text, "
-        "thinking_text, output_mode, action_script, expression, sound_cue, speech_intent, output_text。"
+        "- emotion: happy/surprised/curious/focused/tired/sad/annoyed/confused/neutral；intensity: subtle/moderate/strong\n"
+        "- output_mode: observe/action/sound/speech/sound_and_action/speech_and_action；"
+        "can_speak=false 禁选带 sound/speech；can_action=false 禁选带 action；对方平静(neutral)或专注(focused)优先 observe 或轻 action。\n"
+        "- action_script 仅从可用动作 ID 里选否则 null；expression: 喜/怒/哀/乐/中；"
+        "sound_cue 仅含 sound 写 2～6 字语气声否则 null；speech_intent 仅含 speech 写一句简短说话意图否则 null。"
     )
     payload = {
-        "眼前对象": subject_label or "面前这位朋友",
-        "画面观测": (scene_summary or "画面中有人")[:300],
-        "视觉表情线索": raw_expression or "未直接标注",
-        "人物动作": person_action or "未标注",
-        "当前性格": persona_label or "小安妮",
-        "小安妮此刻心情": mood_text or "平稳",
-        "当前状态": "正在对话或刚说完" if busy_talking else "空闲安静",
+        "对象": subject_label or "面前这位朋友",
+        "画面": (scene_summary or "画面中有人")[:220],
+        "表情线索": raw_expression or "无",
+        "动作": person_action or "无",
+        "性格": persona_label or "小安妮",
+        "心情": mood_text or "平稳",
+        "状态": "对话中" if busy_talking else "空闲",
         "can_speak": bool(can_speak),
+        "can_action": bool(can_action),
         "可用动作": action_lines,
     }
     if decision_hint:
-        payload["视觉决策模型初判"] = {
+        payload["决策初判"] = {
             "情绪": decision_hint.get("emotion"),
             "强度": decision_hint.get("intensity"),
             "置信度": decision_hint.get("confidence"),
-            "建议输出方式": decision_hint.get("output_mode"),
+            "建议方式": decision_hint.get("output_mode"),
             "建议动作": decision_hint.get("action_script"),
         }
     return system, json.dumps(payload, ensure_ascii=False)
@@ -341,34 +539,58 @@ def _clean_str(value, limit=120) -> str:
     return " ".join(value.strip().split())[:limit]
 
 
-def parse_brain_plan(raw_text: str, *, allowed_actions: list[str] | tuple[str, ...] = ()) -> dict | None:
-    """Parse main LLM JSON output into a bounded, validated plan."""
+def parse_brain_plan(
+    raw_text: str,
+    *,
+    allowed_actions: list[str] | tuple[str, ...] = (),
+    decision_hint: dict | None = None,
+) -> dict | None:
+    """Parse streamed 4-line tagged output or legacy JSON output into a bounded, validated plan."""
     if not isinstance(raw_text, str) or not raw_text.strip():
         return None
-    text = raw_text.strip()
-    match = _JSON_BLOCK.search(text)
-    if not match:
+    parser = BrainPlanStreamParser()
+    parser.feed(raw_text)
+    parser.finish()
+
+    tagged_perception = _clean_str(parser.fields["perception"], 100)
+    tagged_thinking = _clean_str(parser.fields["thinking"], 120)
+    tagged_output = _clean_str(parser.fields["output"], 100)
+    tagged_tone = _clean_str(parser.fields["tone"], 80)
+
+    data = None
+    json_source = parser.fields["plan"] or raw_text
+    match = _JSON_BLOCK.search(json_source)
+    if match:
+        try:
+            parsed = json.loads(match.group(0))
+            if isinstance(parsed, dict):
+                data = parsed
+        except ValueError:
+            data = None
+
+    if data is None and not (tagged_perception and tagged_thinking):
         return None
-    try:
-        data = json.loads(match.group(0))
-    except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    emotion = normalize_emotion(data.get("emotion"))
+    data = data or {}
+    hint = decision_hint if isinstance(decision_hint, dict) else {}
+
+    emotion = normalize_emotion(data.get("emotion") or hint.get("emotion"))
     meta = emotion_meta(emotion)
-    intensity = data.get("intensity") if data.get("intensity") in INTENSITIES else "moderate"
-    output_mode = data.get("output_mode") if data.get("output_mode") in OUTPUT_MODES else "observe"
+    raw_intensity = data.get("intensity") or hint.get("intensity")
+    intensity = raw_intensity if raw_intensity in INTENSITIES else "moderate"
+    raw_mode = data.get("output_mode") or hint.get("output_mode")
+    output_mode = raw_mode if raw_mode in OUTPUT_MODES else "observe"
     allowed_set = set(allowed_actions or ())
-    action_script = data.get("action_script")
+    action_script = data.get("action_script") if "action_script" in data else hint.get("action_script")
     if action_script not in allowed_set:
         action_script = None
     expression = data.get("expression")
     if expression not in {"喜", "怒", "哀", "乐", "中"}:
         expression = EXPRESSIONS_BY_EMOTION.get(emotion, "中")
-    perception_text = _clean_str(data.get("perception_text"), 100)
-    thinking_text = _clean_str(data.get("thinking_text"), 120)
-    output_text = _clean_str(data.get("output_text"), 100)
+
+    perception_text = tagged_perception or _clean_str(data.get("perception_text"), 100)
+    thinking_text = tagged_thinking or _clean_str(data.get("thinking_text"), 120)
+    output_text = tagged_output or _clean_str(data.get("output_text"), 100)
+    reply_tone = tagged_tone or _clean_str(data.get("reply_tone"), 80) or default_reply_tone(emotion)
     if not perception_text or not thinking_text:
         return None
     emotion_label = _clean_str(data.get("emotion_label"), 16) or meta["label"]
@@ -386,6 +608,7 @@ def parse_brain_plan(raw_text: str, *, allowed_actions: list[str] | tuple[str, .
         "sound_cue": sound_cue,
         "speech_intent": speech_intent,
         "output_text": output_text,
+        "reply_tone": reply_tone,
     }
 
 
@@ -455,6 +678,7 @@ def fallback_brain_plan(*, emotion: str, intensity: str = "moderate", subject_la
         "sound_cue": sound_cue,
         "speech_intent": speech_intent,
         "output_text": output_text,
+        "reply_tone": default_reply_tone(emotion),
     }
 
 
@@ -586,26 +810,45 @@ def apply_output_policy(plan: dict, *, allowed_actions: list[str] | tuple[str, .
         "action_script": action_script,
         "action_name": action_name,
         "gate_reason": gate_reason,
+        "reply_tone": _clean_str(result.get("reply_tone"), 80) or default_reply_tone(emotion),
     })
     return result
 
 
+def dialogue_emotion_hint(*, emotion_label: str, perception_text: str, reply_tone: str) -> str:
+    """Compact live instruction snippet injected into Realtime for upcoming user replies."""
+    label = _clean_str(emotion_label, 24)
+    seen = _clean_str(perception_text, 70)
+    tone = _clean_str(reply_tone, 80)
+    if not label and not tone:
+        return ""
+    seen_part = f"（{seen}）" if seen else ""
+    tone_part = f"等会跟对方说话时建议采用这样的语气：{tone}" if tone else ""
+    return (
+        f"\n【眼前访客实时情绪与说话语气】你刚刚感知到眼前对方此刻显得「{label or '平稳'}」{seen_part}。"
+        f"{tone_part}把这份观察自然融进你接下来的语气、语速和共情里，"
+        "不要生硬点破“我看到你表情是XX”或提摄像头/识别模型。"
+    )
+
+
 def build_emotion_speech_prompt(*, emotion_label: str, perception_text: str,
                                 mode: str, sound_cue: str | None = None,
-                                speech_intent: str | None = None) -> str:
+                                speech_intent: str | None = None,
+                                reply_tone: str | None = None) -> str:
     """Prompt submitted as a vision.emotion external event for Realtime to voice."""
+    tone_hint = f"说话语气：{reply_tone[:60]}。" if reply_tone else ""
     if "sound" in output_mode_meta(mode)["channels"] and "speech" not in output_mode_meta(mode)["channels"]:
         cue = sound_cue or "嗯~"
         return (
             f"现场情况：你察觉面前的人此刻显得{emotion_label}（{perception_text[:60]}）。"
             "这不是用户说的话，也不是要你照念的台词。"
-            f"这次你决定只发出一声很轻、自然的语气声或拟声回应（类似“{cue}”的感觉），"
+            f"{tone_hint}这次你决定只发出一声很轻、自然的语气声或拟声回应（类似“{cue}”的感觉），"
             "2到6个字以内即可，不要展开长句子，不要提摄像头、识别或表情标签，不要执行物理动作。"
         )
     intent = speech_intent or "按你当前的性格自然回应一下对方的情绪"
     return (
         f"现场情况：你察觉面前的人此刻显得{emotion_label}（{perception_text[:60]}）。"
         "这不是用户说的话，也不是要你照念的台词。"
-        f"按你当前的性格和此刻心情，用一句很短、自然的口语冲着面前的人开口（方向：{intent[:60]}）。"
+        f"{tone_hint}按你当前的性格和此刻心情，用一句很短、自然的口语冲着面前的人开口（方向：{intent[:60]}）。"
         "话要自然像面对面相处，不要说“我看到你表情是XX”“摄像头识别到”，不要复述这段说明，不要执行物理动作。"
     )

@@ -324,13 +324,24 @@ def face_emotion_options(vision: dict, llm: dict, environ) -> dict:
     """HarborRuntime kwargs for facial emotion perception & brain expression.
 
     ANNIE_FACE_EMOTION_ENABLED=0/1 overrides [vision.emotion].enabled.
-    Uses d3 (with LiveKit camera frame when online) + main text LLM (qwen3.8-flash)
-    for plain-language perception and multimodal output planning.
+    ANNIE_FACE_EMOTION_CAMERA_MODE overrides [vision.emotion].camera_routing_mode
+    ("auto_active" | "one_to_one").
+    Uses d3 (with LiveKit camera frame when online) + main text LLM (qwen3.8-flash,
+    streaming) for plain-language perception and multimodal output planning.
     """
     section = vision.get("emotion", {})
     enabled = environ.get(
         "ANNIE_FACE_EMOTION_ENABLED",
         "1" if section.get("enabled", True) else "0",
+    ) == "1"
+    camera_routing_mode = str(
+        environ.get("ANNIE_FACE_EMOTION_CAMERA_MODE", section.get("camera_routing_mode", "auto_active"))
+    ).strip().lower()
+    if camera_routing_mode not in {"auto_active", "one_to_one"}:
+        raise ValueError('[vision.emotion].camera_routing_mode must be "auto_active" or "one_to_one"')
+    inject_into_dialogue = environ.get(
+        "ANNIE_FACE_EMOTION_DIALOGUE_INJECT",
+        "1" if section.get("inject_into_dialogue", True) else "0",
     ) == "1"
     brain_llm = None
     if enabled and environ.get("DASHSCOPE_API_KEY"):
@@ -342,16 +353,20 @@ def face_emotion_options(vision: dict, llm: dict, environ) -> dict:
             model=main_llm.get("model", "qwen3.8-flash"),
             base_url=llm["base_url"],
             timeout_ms=int(section.get("llm_timeout_ms", 6000)),
+            max_connections=4,
         )
     return {
         "face_emotion_options": {
             "enabled": enabled,
+            "camera_routing_mode": camera_routing_mode,
+            "inject_into_dialogue": inject_into_dialogue,
             "min_interval_seconds": float(section.get("min_interval_seconds", 5.0)),
             "change_interval_seconds": float(section.get("change_interval_seconds", 2.5)),
             "voice_cooldown_seconds": float(section.get("voice_cooldown_seconds", 35.0)),
             "action_cooldown_seconds": float(section.get("action_cooldown_seconds", 10.0)),
             "speech_quiet_seconds": float(section.get("speech_quiet_seconds", 15.0)),
             "d3_min_confidence": float(section.get("d3_min_confidence", 0.45)),
+            "person_min_confidence": float(section.get("person_min_confidence", 0.6)),
             "use_camera_frame": bool(section.get("use_camera_frame", True)),
         },
         "face_emotion_llm": brain_llm,

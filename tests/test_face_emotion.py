@@ -9,6 +9,7 @@ from pathlib import Path
 from annie_adapters import RoomServerConfig
 from tests.test_phase5 import FakeSocket
 from annie_brain.face_emotion import (
+    BrainPlanStreamParser,
     apply_output_policy,
     build_emotion_speech_prompt,
     candidate_actions,
@@ -121,6 +122,22 @@ class FakeBrainLlm:
         return None
 
 
+class FakeStreamingBrainLlm:
+    def __init__(self, chunks, *, model="qwen3.8-flash"):
+        self.chunks = list(chunks)
+        self.model = model
+        self.calls = []
+
+    async def stream_complete(self, system, user, *, max_tokens=240):
+        self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+        for chunk in self.chunks:
+            await asyncio.sleep(0)
+            yield chunk
+
+    async def close(self):
+        return None
+
+
 class RecordingPublisher:
     def __init__(self, *_args, **kwargs):
         self.channel = kwargs.get("channel")
@@ -168,18 +185,37 @@ class BrainPolicyTests(unittest.TestCase):
             "agree_micro_nod": {"name": "附和小点头", "description": "点头"},
         })
         questions = face_emotion_questions(has_image=True, actions=actions)
+        self.assertIn("has_person", questions)
         self.assertIn("附图", questions["emotion"]["instructions"])
         self.assertIn("action_script", questions)
         parsed = parse_decision_answers({
-            "emotion": {"choice": "happy", "confidence": 0.91},
-            "intensity": {"choice": "moderate"},
-            "output_mode": {"choice": "speech_and_action"},
-            "action_script": {"choice": "wink_left"},
-        }, allowed_actions=("wink_left",))
+            "has_person": {"choice": "yes", "confidence": 0.96},
+            "emotion": {"choice": "happy", "confidence": 0.91,
+                        "probabilities": {"happy": 0.91, "neutral": 0.06, "curious": 0.03}},
+            "intensity": {"choice": "moderate", "confidence": 0.8},
+            "output_mode": {"choice": "speech_and_action", "confidence": 0.85},
+            "action_script": {"choice": "wink_left", "confidence": 0.77},
+        }, allowed_actions=("wink_left",), catalog={"wink_left": {"name": "左眼 Wink"}})
+        self.assertTrue(parsed["person_visible"])
+        self.assertEqual(parsed["has_person_confidence"], 0.96)
         self.assertEqual(parsed["emotion"], "happy")
         self.assertEqual(parsed["confidence"], 0.91)
+        self.assertEqual(parsed["top_emotions"][0]["id"], "happy")
         self.assertEqual(parsed["output_mode"], "speech_and_action")
         self.assertEqual(parsed["action_script"], "wink_left")
+        self.assertEqual(parsed["action_name"], "左眼 Wink")
+
+        # Empty frame or low person confidence must resolve to person_visible=False
+        empty = parse_decision_answers({
+            "has_person": {"choice": "no", "confidence": 0.93},
+            "emotion": {"choice": "focused", "confidence": 0.35},
+        })
+        self.assertFalse(empty["person_visible"])
+        low_person = parse_decision_answers({
+            "has_person": {"choice": "yes", "confidence": 0.42},
+            "emotion": {"choice": "neutral", "confidence": 0.4},
+        }, person_min_confidence=0.6)
+        self.assertFalse(low_person["person_visible"])
 
     def test_brain_llm_json_parse_and_policy_gates(self):
         raw = json.dumps({
@@ -229,6 +265,49 @@ class BrainPolicyTests(unittest.TestCase):
             speech_intent="顺着好心情聊一句",
         )
         self.assertIn("不要说“我看到你表情是XX”", speech_prompt)
+
+    def test_stream_parser_and_tagged_plan_parsing(self):
+        parser = BrainPlanStreamParser()
+        chunks = [
+            "感", "知：看到张三嘴角", "微扬，挺放松的。\n",
+            "思考：对方心情不错，", "轻轻点个头就好。\n",
+            "输出：微微点头回应。\n",
+            "语气：语气轻快带笑，", "顺着好心情聊。\n",
+            '方案：{"emotion":"happy","emotion_label":"开心微笑","intensity":"moderate",'
+            '"output_mode":"action","action_script":"wink_left","expression":"喜",'
+            '"sound_cue":null,"speech_intent":null}',
+        ]
+        events = []
+        for chunk in chunks:
+            events.extend(parser.feed(chunk))
+        events.extend(parser.finish())
+        fields_seen = [evt[0] for evt in events]
+        self.assertIn("perception", fields_seen)
+        self.assertIn("thinking", fields_seen)
+        self.assertIn("output", fields_seen)
+        self.assertIn("tone", fields_seen)
+        self.assertNotIn("plan", fields_seen)
+        self.assertEqual(parser.fields["perception"], "看到张三嘴角微扬，挺放松的。")
+        self.assertEqual(parser.fields["thinking"], "对方心情不错，轻轻点个头就好。")
+        self.assertEqual(parser.fields["output"], "微微点头回应。")
+        self.assertEqual(parser.fields["tone"], "语气轻快带笑，顺着好心情聊。")
+
+        plan = parse_brain_plan(parser.raw, allowed_actions=("wink_left",))
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["emotion"], "happy")
+        self.assertEqual(plan["action_script"], "wink_left")
+        self.assertEqual(plan["perception_text"], "看到张三嘴角微扬，挺放松的。")
+        self.assertEqual(plan["output_text"], "微微点头回应。")
+        self.assertEqual(plan["reply_tone"], "语气轻快带笑，顺着好心情聊。")
+
+        # Partial stream without 方案 line still salvages streamed text using decision_hint
+        salvaged = parse_brain_plan(
+            "感知：你眼神挺好奇的。\n思考：先保持安静观察一下。\n输出：静静陪伴。",
+            decision_hint={"emotion": "curious", "intensity": "subtle", "output_mode": "observe"},
+        )
+        self.assertIsNotNone(salvaged)
+        self.assertEqual(salvaged["emotion"], "curious")
+        self.assertEqual(salvaged["perception_text"], "你眼神挺好奇的。")
 
     def test_fallback_plan_and_display_wire_format(self):
         plan = fallback_brain_plan(
@@ -332,10 +411,12 @@ class FaceEmotionRuntimeTests(unittest.IsolatedAsyncioTestCase):
             return pub
 
         d3_client = FakeDecisionClient({
-            "emotion": {"choice": "happy", "confidence": 0.92},
-            "intensity": {"choice": "moderate"},
-            "output_mode": {"choice": "speech_and_action"},
-            "action_script": {"choice": "wink_left"},
+            "has_person": {"choice": "yes", "confidence": 0.95},
+            "emotion": {"choice": "happy", "confidence": 0.92,
+                        "probabilities": {"happy": 0.92, "curious": 0.05, "neutral": 0.03}},
+            "intensity": {"choice": "moderate", "confidence": 0.83},
+            "output_mode": {"choice": "speech_and_action", "confidence": 0.88},
+            "action_script": {"choice": "wink_left", "confidence": 0.8},
         })
         d3_route = FakeD3Route(d3_client, ready=True)
         brain_llm = FakeBrainLlm(json.dumps({
@@ -413,6 +494,15 @@ class FaceEmotionRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(brain_llm.calls), 1)
             self.assertEqual(record["action_script"], "wink_left")
             self.assertEqual(record["action_status"], "published_unknown")
+            self.assertTrue(record["frame_url"].endswith(f"/frame/{record['cycle_id']}"))
+            self.assertEqual(runtime.face_emotion.frame_bytes("annie-a", record["cycle_id"]), frames.jpeg)
+            self.assertEqual(record["face_info"]["subject"], "张三")
+            self.assertTrue(record["face_info"]["subject_known"])
+            self.assertEqual(record["face_info"]["position"], "在我面前")
+            self.assertEqual(record["decision_detail"]["emotion"]["choice"], "happy")
+            self.assertEqual(record["decision_detail"]["emotion"]["confidence"], 0.92)
+            self.assertEqual(record["decision_detail"]["has_person"]["choice"], "yes")
+            self.assertFalse(record["llm_detail"]["used_fallback"])
 
             # Wait briefly for EventService._drain to submit external speech turn
             for _ in range(40):
@@ -479,6 +569,290 @@ class FaceEmotionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await runtime.close()
 
+    async def test_no_person_and_camera_timeout_never_hallucinate_person(self):
+        # Case 1: d3 says has_person=no on camera frame -> honest no_person, LLM never called, frame kept
+        d3_empty = FakeDecisionClient({
+            "has_person": {"choice": "no", "confidence": 0.94},
+            "emotion": {"choice": "none", "confidence": 0.91},
+        })
+        d3_route = FakeD3Route(d3_empty, ready=True)
+        brain_llm = FakeBrainLlm('{"emotion":"neutral","perception_text":"编造","thinking_text":"编造"}')
+        frames = FakeFrames(jpeg=b"\xff\xd8\xff\xe0EMPTYROOM\xff\xd9")
+        runtime = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "fe-empty.db",
+            d3_route=d3_route,
+            camera_frames={"annie-a": frames},
+            face_emotion_options={"enabled": True},
+            face_emotion_llm=brain_llm,
+        )
+        await runtime.start()
+        try:
+            rec = await runtime.face_emotion.analyze_now("annie-a", manual=True)
+            self.assertFalse(rec["person_present"])
+            self.assertEqual(rec["emotion_label"], "无人画面")
+            self.assertTrue(rec["has_image"])
+            self.assertEqual(runtime.face_emotion.frame_bytes("annie-a", rec["cycle_id"]), frames.jpeg)
+            self.assertEqual(rec["decision_detail"]["has_person"]["choice"], "no")
+            self.assertEqual(len(brain_llm.calls), 0)
+        finally:
+            await runtime.close()
+
+        # Case 2: d3 times out on camera-only frame -> never calls text-only LLM, never marks d3 down
+        class TimeoutDecision(FakeDecisionClient):
+            async def ask(self, state, questions, *, timeout=None, images=None):
+                raise TimeoutError("slow frame")
+
+        d3_slow_route = FakeD3Route(TimeoutDecision(), ready=True)
+        brain_llm2 = FakeBrainLlm('{"emotion":"neutral","perception_text":"编造","thinking_text":"编造"}')
+        runtime2 = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "fe-timeout.db",
+            d3_route=d3_slow_route,
+            camera_frames={"annie-a": frames},
+            face_emotion_options={"enabled": True},
+            face_emotion_llm=brain_llm2,
+        )
+        await runtime2.start()
+        try:
+            rec2 = await runtime2.face_emotion.analyze_now("annie-a", manual=True)
+            self.assertFalse(rec2["person_present"])
+            self.assertEqual(rec2["decision_detail"]["error"], "TimeoutError")
+            self.assertEqual(len(brain_llm2.calls), 0)
+            self.assertTrue(d3_slow_route.ready)  # transient timeout must not mark d3 down
+        finally:
+            await runtime2.close()
+
+    async def test_streaming_llm_emits_init_deltas_and_anonymized_display_events(self):
+        d3_client = FakeDecisionClient({
+            "has_person": {"choice": "yes", "confidence": 0.95},
+            "emotion": {"choice": "happy", "confidence": 0.9, "probabilities": {"happy": 0.9, "neutral": 0.1}},
+            "intensity": {"choice": "moderate", "confidence": 0.85},
+            "output_mode": {"choice": "action", "confidence": 0.8},
+            "action_script": {"choice": "wink_left", "confidence": 0.78},
+        })
+        d3_route = FakeD3Route(d3_client, ready=True)
+        stream_llm = FakeStreamingBrainLlm([
+            "感知：看到张三", "笑得很开心。\n",
+            "思考：张三状态很好，", "我眨下眼回应。\n",
+            "输出：俏皮眨左眼。\n",
+            "语气：语气轻快带笑，", "自然接话。\n",
+            '方案：{"emotion":"happy","emotion_label":"开心微笑","intensity":"moderate",'
+            '"output_mode":"action","action_script":"wink_left","expression":"喜",'
+            '"sound_cue":null,"speech_intent":null}',
+        ])
+        shared_frames = FakeFrames(jpeg=b"\xff\xd8\xff\xe0STREAM\xff\xd9")
+        display_pubs = {}
+
+        def pub_factory(*args, **kwargs):
+            pub = RecordingPublisher(*args, **kwargs)
+            if kwargs.get("channel") == "display":
+                display_pubs[args[1]] = pub
+            return pub
+
+        runtime = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2", actions=("wink_left",))],
+            self.tmp / "stream.db",
+            _room_config(),
+            realtime_key="test-key",
+            realtime_socket_factory=FakeSocket,
+            tts_voice="fake-voice",
+            room_tts_factory=pub_factory,
+            d3_route=d3_route,
+            camera_frames={"annie-a": shared_frames},
+            action_catalog=Path(__file__).resolve().parents[1] / "config/action_scripts.json",
+            actions_enabled=False,
+            face_emotion_options={"enabled": True, "camera_routing_mode": "auto_active"},
+            face_emotion_llm=stream_llm,
+        )
+        await runtime.start()
+        try:
+            for _ in range(2):
+                runtime.room_monitors["annie-a"].on_visual({
+                    "type": "visualllm",
+                    "description": "张三正笑着看过来",
+                    "observations": {
+                        "version": 1, "people_count": 1, "looking_at": "p1",
+                        "people": [{
+                            "subject_id": "p1", "label": "张三", "name": "张三", "known": True,
+                            "identity_confidence": 0.9, "is_gaze_target": True,
+                            "position": {"text": "在我面前"}, "action": "看着我", "expression": "微笑",
+                        }],
+                    },
+                })
+            rec = await runtime.face_emotion.analyze_now("annie-a", manual=True, force_output=True)
+            await asyncio.sleep(0.05)
+
+            self.assertTrue(rec["llm_detail"]["streamed"])
+            self.assertIsNotNone(rec["llm_detail"]["ttft_ms"])
+            self.assertEqual(rec["reply_tone"], "语气轻快带笑，自然接话。")
+            # Real-time injection into Realtime conversation instructions
+            client_a = runtime.realtime["annie-a"]
+            for _ in range(30):
+                if client_a.ready:
+                    break
+                await asyncio.sleep(0.01)
+            hint = runtime.face_emotion.dialogue_hint("annie-a")
+            self.assertIn("眼前访客实时情绪与说话语气", hint)
+            self.assertIn("语气轻快带笑，自然接话。", hint)
+            if client_a._visual_base_instructions is not None:
+                combined = client_a._combined_instructions(None)
+                self.assertIn("语气轻快带笑，自然接话。", combined)
+
+            events = runtime.realtime["annie-a"].since(0)["events"]
+            deltas = [e for e in events if e["kind"] == "emotion.delta"]
+            self.assertTrue(any(e["field"] == "init" and e.get("frame_url") for e in deltas))
+            self.assertTrue(any(e["field"] == "perception" for e in deltas))
+            self.assertTrue(any(e["field"] == "thinking" for e in deltas))
+            self.assertTrue(any(e["field"] == "output" for e in deltas))
+            self.assertTrue(any(e["field"] == "tone" for e in deltas))
+
+            display_msgs = display_pubs["roomv2"].messages
+            display_deltas = [m for m in display_msgs if m["data"]["event"] == "emotion.delta"]
+            self.assertTrue(display_deltas)
+            output_msgs = [m for m in display_msgs if m["data"]["event"] == "emotion.output"]
+            self.assertTrue(output_msgs)
+            self.assertEqual(output_msgs[-1]["data"]["reply_tone"], "语气轻快带笑，自然接话。")
+            for msg in display_msgs:
+                self.assertNotIn("张三", json.dumps(msg, ensure_ascii=False))
+
+            # When person leaves, dialogue hint must clear immediately
+            runtime.face_emotion._note_no_person("annie-a", "observations_v1")
+            self.assertEqual(runtime.face_emotion.dialogue_hint("annie-a"), "")
+        finally:
+            await runtime.close()
+
+    async def test_shared_livekit_camera_routing_auto_active_follows_green_dot_and_one_to_one(self):
+        shared_frames = FakeFrames(jpeg=b"\xff\xd8\xff\xe0SHARED\xff\xd9", room_name="robot-test")
+        d3_client = FakeDecisionClient({
+            "has_person": {"choice": "yes", "confidence": 0.92},
+            "emotion": {"choice": "curious", "confidence": 0.8},
+            "intensity": {"choice": "moderate", "confidence": 0.75},
+            "output_mode": {"choice": "observe", "confidence": 0.8},
+        })
+        d3_route = FakeD3Route(d3_client, ready=True)
+        robots = [
+            RobotConfig("annie-a", room_id="roomv2"),
+            RobotConfig("annie-b", room_id="roomv3", livekit_room_of="annie-a"),
+            RobotConfig("annie-small", room_id="roomv4", livekit_room_of="annie-a"),
+        ]
+        runtime = HarborRuntime(
+            robots,
+            self.tmp / "routing.db",
+            d3_route=d3_route,
+            camera_frames={"annie-a": shared_frames, "annie-b": shared_frames, "annie-small": shared_frames},
+            face_emotion_options={"enabled": True, "camera_routing_mode": "auto_active", "min_interval_seconds": 0.01},
+        )
+        await runtime.start()
+        try:
+            fe = runtime.face_emotion
+            # No green dot yet -> falls back to stream owner annie-a
+            self.assertEqual(fe.routing_state("annie-a")["active_robot_id"], "annie-a")
+            self.assertTrue(fe.routing_state("annie-a")["is_active"])
+            self.assertFalse(fe.routing_state("annie-b")["is_active"])
+            self.assertFalse(fe.routing_state("annie-small")["is_active"])
+            self.assertEqual(fe.summary("annie-b")["state"], "standby")
+
+            # Green dot comes online on annie-b -> switches active ownership exclusively to annie-b!
+            runtime.audio_devices["annie-b"].report({
+                "type": "robot.head.active",
+                "data": {"sender": "room_audio", "instance_id": "head-b", "head_name": "B头"},
+            })
+            self.assertEqual(fe.routing_state("annie-a")["active_robot_id"], "annie-b")
+            self.assertTrue(fe.routing_state("annie-b")["is_active"])
+            self.assertFalse(fe.routing_state("annie-a")["is_active"])
+            self.assertFalse(fe.routing_state("annie-small")["is_active"])
+
+            # Clear calls and trigger periodic schedule across all 3 robots: ONLY annie-b may call d3!
+            await asyncio.sleep(0.05)
+            d3_client.calls.clear()
+            for rid in ("annie-a", "annie-b", "annie-small"):
+                fe.last_scan_at[rid] = -1e9
+                fe._maybe_schedule(rid, periodic=True)
+            await asyncio.sleep(0.08)
+            self.assertEqual(len(d3_client.calls), 1)
+            self.assertIsNotNone(fe.latest["annie-b"])
+            self.assertIsNone(fe.latest["annie-a"])
+            self.assertIsNone(fe.latest["annie-small"])
+
+            # Manual analyze on standby annie-a still works on explicit click
+            manual_rec = await fe.analyze_now("annie-a", manual=True)
+            self.assertIsNotNone(manual_rec)
+            self.assertTrue(manual_rec["person_present"])
+        finally:
+            await runtime.close()
+
+        # In one_to_one mode, all 3 robots are active independently (3 separate requests)
+        d3_client2 = FakeDecisionClient({
+            "has_person": {"choice": "yes", "confidence": 0.92},
+            "emotion": {"choice": "happy", "confidence": 0.85},
+            "intensity": {"choice": "moderate", "confidence": 0.75},
+            "output_mode": {"choice": "observe", "confidence": 0.8},
+        })
+        runtime_1to1 = HarborRuntime(
+            robots,
+            self.tmp / "routing_1to1.db",
+            d3_route=FakeD3Route(d3_client2, ready=True),
+            camera_frames={"annie-a": shared_frames, "annie-b": shared_frames, "annie-small": shared_frames},
+            face_emotion_options={"enabled": True, "camera_routing_mode": "one_to_one", "min_interval_seconds": 0.01},
+        )
+        await runtime_1to1.start()
+        try:
+            fe2 = runtime_1to1.face_emotion
+            for rid in ("annie-a", "annie-b", "annie-small"):
+                self.assertTrue(fe2.routing_state(rid)["is_active"])
+                fe2.last_scan_at[rid] = -1e9
+                fe2._maybe_schedule(rid, periodic=True)
+            await asyncio.sleep(0.1)
+            self.assertEqual(len(d3_client2.calls), 3)
+        finally:
+            await runtime_1to1.close()
+
+    async def test_repeated_no_person_scans_never_evict_historical_emotion_frames(self):
+        curious_jpeg = b"\xff\xd8\xff\xe0CURIOUS_FRAME\xff\xd9"
+        frames = FakeFrames(jpeg=curious_jpeg, room_name="robot-test")
+        d3_client = FakeDecisionClient({
+            "has_person": {"choice": "yes", "confidence": 0.91},
+            "emotion": {"choice": "curious", "confidence": 0.8},
+            "intensity": {"choice": "moderate", "confidence": 0.75},
+            "output_mode": {"choice": "observe", "confidence": 0.8},
+        })
+        runtime = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "frame_retention.db",
+            d3_route=FakeD3Route(d3_client, ready=True),
+            camera_frames={"annie-a": frames},
+            face_emotion_options={"enabled": True},
+        )
+        await runtime.start()
+        try:
+            fe = runtime.face_emotion
+            curious_rec = await fe.analyze_now("annie-a", manual=False)
+            self.assertIsNotNone(curious_rec)
+            curious_id = curious_rec["cycle_id"]
+            self.assertEqual(fe.frame_bytes("annie-a", curious_id), curious_jpeg)
+
+            # Simulate 50 consecutive empty-room background scans (> HISTORY_LIMIT=30)
+            d3_client.answers = {
+                "has_person": {"choice": "no", "confidence": 0.94},
+                "emotion": {"choice": "none", "confidence": 0.94},
+            }
+            last_empty_jpeg = None
+            for idx in range(50):
+                last_empty_jpeg = f"\xff\xd8\xff\xe0EMPTY_{idx}\xff\xd9".encode("latin1")
+                frames.jpeg = last_empty_jpeg
+                await fe.analyze_now("annie-a", manual=False)
+
+            # Historical curious frame must STILL be cached (zero 404 eviction!)
+            self.assertEqual(fe.frame_bytes("annie-a", curious_id), curious_jpeg)
+            latest_empty = fe.latest["annie-a"]
+            self.assertFalse(latest_empty["person_present"])
+            self.assertEqual(fe.frame_bytes("annie-a", latest_empty["cycle_id"]), last_empty_jpeg)
+            # Frame store stays strictly bounded to live history rows (no orphan keys)
+            self.assertEqual(len(fe._frames["annie-a"]), len(fe.history["annie-a"]))
+        finally:
+            await runtime.close()
+
 
 class FaceEmotionHttpApiTests(unittest.TestCase):
     def setUp(self):
@@ -492,9 +866,18 @@ class FaceEmotionHttpApiTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_face_emotion_get_post_and_room_observations_summary(self):
+        frames = FakeFrames(jpeg=b"\xff\xd8\xff\xe0FRAME\xff\xd9")
+        d3_route = FakeD3Route(FakeDecisionClient({
+            "has_person": {"choice": "yes", "confidence": 0.91},
+            "emotion": {"choice": "happy", "confidence": 0.87},
+            "intensity": {"choice": "moderate", "confidence": 0.8},
+            "output_mode": {"choice": "observe", "confidence": 0.7},
+        }), ready=True)
         runtime = HarborRuntime(
             [RobotConfig("annie-a", room_id="roomv2")],
             self.tmp / "api.db",
+            d3_route=d3_route,
+            camera_frames={"annie-a": frames},
             face_emotion_options={"enabled": True},
         )
         app = create_app(runtime, self.tmp)
@@ -502,6 +885,23 @@ class FaceEmotionHttpApiTests(unittest.TestCase):
             obs = client.get("/api/robots/annie-a/room-observations")
             self.assertEqual(obs.status_code, 200)
             self.assertEqual(obs.json()["face_emotion"]["state"], "waiting")
+
+            # Live frame endpoint returns actual JPEG even before first cycle
+            live_img = client.get("/api/robots/annie-a/face-emotion/frame/latest")
+            self.assertEqual(live_img.status_code, 200)
+            self.assertEqual(live_img.headers["content-type"], "image/jpeg")
+            self.assertEqual(live_img.content, frames.jpeg)
+
+            # Live analyze captures cycle frame + decision detail
+            live_res = client.post("/api/robots/annie-a/face-emotion/analyze", json={})
+            self.assertEqual(live_res.status_code, 200)
+            live_rec = live_res.json()["record"]
+            self.assertTrue(live_rec["person_present"])
+            self.assertTrue(live_rec["frame_url"])
+            cycle_img = client.get(live_rec["frame_url"])
+            self.assertEqual(cycle_img.status_code, 200)
+            self.assertEqual(cycle_img.content, frames.jpeg)
+            self.assertEqual(client.get("/api/robots/annie-a/face-emotion/frame/missing").status_code, 404)
 
             res = client.post(
                 "/api/robots/annie-a/face-emotion/analyze",

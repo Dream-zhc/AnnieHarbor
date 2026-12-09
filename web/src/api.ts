@@ -50,6 +50,18 @@ export type RealtimeEvent={
   expression?:string|null;sound_cue?:string|null;speech_intent?:string|null;
   speech_status?:string|null;speech_reason?:string|null;speech_text?:string|null;
   gate_reason?:string|null;
+  frame_url?:string|null;
+  face_info?:unknown;
+  decision_detail?:unknown;
+  llm_detail?:unknown;
+  face_position?:string|null;face_action?:string|null;raw_expression?:string|null;
+  decision_model?:string|null;decision_emotion?:string|null;
+  decision_emotion_label?:string|null;decision_confidence?:number|null;
+  has_person_confidence?:number|null;decision_top_emotions?:unknown[];
+  decision_output_mode?:string|null;
+  field?:string;display_delta?:string;display_text?:string;done?:boolean;
+  reply_tone?:string|null;display_reply_tone?:string|null;dialogue_injected?:boolean;
+  frame_ts_ms?:number|null;
 };
 export type RealtimeEvents={events:RealtimeEvent[];gap:boolean;latest:number};
 export const robotPath = (id:string) => `/api/robots/${encodeURIComponent(id)}`;

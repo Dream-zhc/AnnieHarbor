@@ -8,6 +8,8 @@ import {MicrophoneControls,RoomSpeakerPanel} from './audio-panels';
 import {LatencyTag} from './latency-hud';
 import {RoleLanguagePreference,SpeechExpressionPanel} from './speech-expression';
 import {InnerLifePanel} from './inner-life';
+import {PreflightTrigger} from './preflight-panel';
+import {realtimeModelChip} from './preflight-state';
 import {ActionPanel} from './action-panel';
 import {ExternalEventsDialog} from './external-events';
 import {MemoryPanel} from './memory-panel';
@@ -1051,6 +1053,8 @@ export function Workbench(){
                   ]}/>
               </label>
               <RoleLanguagePreference robotId={robotId} session={session}/>
+              {(()=>{const chip=realtimeModelChip(realtime);return chip?<span className={`model-live-chip tone-${chip.tone}`} title={chip.title} role="status">{chip.label}</span>:null;})()}
+              <PreflightTrigger/>
               {!styleApplied&&session&&<span role="status" className="quality-note">性格待生效</span>}
               <button className="quiet-button" type="button" onClick={()=>setHistoryOpen(o=>!o)}>{historyOpen?'收起会话':'会话列表'}</button>
             </div>

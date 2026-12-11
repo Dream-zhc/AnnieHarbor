@@ -124,7 +124,7 @@ class QwenTtsSocket:
             # Direct to Aliyun; see annie_adapters.net.
             self.url,
             additional_headers={"Authorization": f"Bearer {self.key}"},
-            proxy=cloud_proxy(), open_timeout=8, close_timeout=2, max_size=2 * 1024 * 1024,
+            proxy=cloud_proxy(), open_timeout=8, close_timeout=0.3, max_size=2 * 1024 * 1024,
         )
         return self
 

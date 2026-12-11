@@ -965,6 +965,7 @@ class HarborRuntime:
         ambient_enabled: bool = False,
         inner_life_enabled: bool = False,
         inner_life_summarizer=None,
+        inner_life_alice_chat=None,
         inner_life_close_seconds: float = 120,
         inner_life_keep_days: int = 7,
         motion_options: dict | None = None,
@@ -1385,6 +1386,7 @@ class HarborRuntime:
 
             self.inner_life = InnerLifeService(
                 self, summarizer=inner_life_summarizer, topics_chat=inner_life_summarizer,
+                alice_chat=inner_life_alice_chat,
                 close_seconds=inner_life_close_seconds, keep_days=inner_life_keep_days)
             for client in self.realtime.values():
                 client.inner_life = self.inner_life
@@ -2944,3 +2946,8 @@ class HarborRuntime:
                 "memory": "not_started",
             },
         }
+
+    def demo_preflight(self):
+        from annie_runtime.preflight import build_preflight_report
+
+        return build_preflight_report(self)

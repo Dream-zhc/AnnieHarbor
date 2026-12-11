@@ -1,16 +1,18 @@
-"""Her mood, her own day, what is still open and what is on her mind, per robot.
+"""Her mood, her own day, what is still open and Alice aliveness state, per robot.
 
 Beside the reply path, never on it: accepted events change a small state at
 once, the decision model reads a finished exchange in the background, a
-finished conversation becomes one diary line plus any open threads, and each
-night the day becomes a few impressions (annie_brain.inner_life). The Realtime
-client is nudged only when the hint text it would send has changed.
+gated lightweight model captures candid inner thoughts & daily curiosities
+(annie_brain.alice_aliveness), a finished conversation becomes one diary line
+plus any open threads, and each night the day becomes a few impressions.
+The Realtime client is nudged only when the hint text it would send has changed.
 
-Her own wish to speak goes out as an ``inner.thought`` event through the same
-Event Router / Speak Policy / TurnCoordinator queue as a greeting: only with a
-face in view, never into a conversation, at most PROACTIVE_PER_HOUR times an
-hour together with the 8C idle remark.
+Her own wish to speak competes via Alice's equilibrium-silence NSV > 0 calculus
+and goes out as an ``inner.thought`` event through the same Event Router / Speak
+Policy / TurnCoordinator queue as a greeting.
 """
+
+from __future__ import annotations
 
 import asyncio
 import logging
@@ -20,6 +22,58 @@ from dataclasses import replace
 from datetime import timedelta
 
 from annie_adapters import inner_life_store as rows
+from annie_brain.alice_aliveness import (
+    DIARY_SALIENCE_RETAIN_MS,
+    REFLECT_INVOLVED_TURNS,
+    AliceAffect,
+    AliceDiaryNote,
+    DailyMind,
+    InnerThought,
+    PaletteMood,
+    PersonAttachment,
+    ProactiveCandidate,
+    ReceptionFeedback,
+    RejectionState,
+    SelfFact,
+    affect_card_line,
+    affect_valence_at,
+    alice_reflect_request,
+    apply_attachment_signal,
+    appraise_affect,
+    attachment_fact_line,
+    authentic_register_hint,
+    bid_affect,
+    daily_mind_request,
+    decayed_attachment,
+    detect_turn_tone_signals,
+    echo_fact_block,
+    evaluate_user_uptake,
+    feedback_intrinsic_gain,
+    is_palette_hurt_here,
+    learn_self_fact,
+    lonely_line,
+    mark_affect_let_go,
+    mark_daily_mind_spent,
+    mark_spent_thoughts,
+    parse_alice_reflection,
+    parse_daily_mind,
+    parse_thought_reply,
+    ranked_diary_notes,
+    record_her_reply,
+    reflection_happy_damp,
+    rejection_cost,
+    rejection_level,
+    render_alice_card,
+    score_proactive_nsv,
+    select_active_thoughts,
+    select_self_facts,
+    should_generate_thought,
+    since_last_line,
+    thought_request,
+    unrecorded_person_tag,
+    update_palette_mood,
+    update_rejection,
+)
 from annie_brain.inner_life import (
     APPRAISAL_QUESTION,
     LONELY_REASON,
@@ -31,6 +85,7 @@ from annie_brain.inner_life import (
     TURN_ENERGY_COST,
     Mood,
     appraisal_feeling,
+    appraisal_question,
     beijing_day,
     day_start_ms,
     energy_label,
@@ -72,20 +127,43 @@ MAX_STRETCH_TURNS = 16
 SUMMARY_TIMEOUT_SECONDS = 12
 REFLECTION_TIMEOUT_SECONDS = 20
 APPRAISAL_TIMEOUT_SECONDS = 3
+ALICE_THOUGHT_TIMEOUT_SECONDS = 5
+DAILY_MIND_TIMEOUT_SECONDS = 10
 REFLECT_FROM_HOUR = 3  # look back on yesterday once it is past 03:00 Beijing
 REFLECTION_PEOPLE_KEPT = 30
 QUIET_AFTER_SLEEP_SECONDS = 30 * 60  # after “退下/闭嘴” her own remarks wait
 THOUGHT_TTL_MS = 20_000
 MAX_TASKS = 32
+MAX_THOUGHT_BUFFER = 24
+MAX_ALICE_NOTES = 40
+MAX_RECENT_REPLIES = 12
+
+_TONE_TARGET_VALENCE = {
+    "happy": 0.55,
+    "moved": 0.65,
+    "hurt": -0.45,
+    "worried": -0.25,
+    "bored": -0.20,
+    "startled": -0.15,
+}
+_TONE_WORD = {
+    "happy": "心情不错",
+    "moved": "心里暖暖的",
+    "hurt": "有点委屈",
+    "worried": "有点担心",
+    "bored": "有点闷",
+    "startled": "有点被吓到",
+}
 
 
 class InnerLifeService:
-    def __init__(self, runtime, *, summarizer=None, topics_chat=None, close_seconds=120, keep_days=7,
-                 clock=None):
+    def __init__(self, runtime, *, summarizer=None, topics_chat=None, alice_chat=None,
+                 close_seconds=120, keep_days=7, clock=None):
         self.runtime = runtime
         self.store = runtime.store
         self.summarizer = summarizer
         self.topics_chat = topics_chat
+        self.alice_chat = alice_chat
         self.close_ms = int(close_seconds * 1000)
         self.keep_ms = int(keep_days * 86_400_000)
         self.clock = clock or (lambda: time.time_ns() // 1_000_000)
@@ -104,6 +182,34 @@ class InnerLifeService:
         self.topics = {robot_id: [] for robot_id in robots}
         self.topics_tried = dict.fromkeys(robots)
         self.topics_epoch = dict.fromkeys(robots, 0)
+        # Alice aliveness state (per robot, strictly off voice hot path)
+        self.affect = {robot_id: AliceAffect() for robot_id in robots}
+        self.attachments = {robot_id: {} for robot_id in robots}
+        self.stranger_attachment = {robot_id: PersonAttachment() for robot_id in robots}
+        self.palette_mood = {robot_id: PaletteMood() for robot_id in robots}
+        self.rejection = {robot_id: RejectionState() for robot_id in robots}
+        self.feedback = {robot_id: ReceptionFeedback() for robot_id in robots}
+        self.self_facts = {robot_id: [] for robot_id in robots}
+        self.involvement = {robot_id: {} for robot_id in robots}
+        self.last_turn_ms = dict.fromkeys(robots)
+        self.last_stop_text = dict.fromkeys(robots, "")
+        self.alice_thoughts = {robot_id: [] for robot_id in robots}
+        self.alice_notes = {robot_id: [] for robot_id in robots}
+        self.recent_replies = {robot_id: {} for robot_id in robots}
+        self.spoke_at = {robot_id: {} for robot_id in robots}
+        self.daily_mind = dict.fromkeys(robots)
+        self.daily_mind_tried = dict.fromkeys(robots)
+        self.unanswered_proactive = dict.fromkeys(robots, 0)
+        self.turn_seq = dict.fromkeys(robots, 0)
+        self.alice_stats = {
+            robot_id: {
+                "thoughts_generated": 0, "thought_failures": 0,
+                "stale_thoughts_dropped": 0, "daily_mind_runs": 0,
+                "daily_mind_failures": 0, "reflect_runs": 0,
+                "reflect_failures": 0, "last_nsv": None,
+            }
+            for robot_id in robots
+        }
         self.locks = {robot_id: asyncio.Lock() for robot_id in robots}
         self.stats = {robot_id: {"appraisals": 0, "appraisal_failures": 0,
                                  "summaries": 0, "summary_failures": 0,
@@ -127,6 +233,37 @@ class InnerLifeService:
                 rows.open_threads, self.store, robot_id, since_ms=now - THREAD_TTL_MS)
             self.reflection[robot_id] = await asyncio.to_thread(
                 rows.latest_reflection, self.store, robot_id)
+            raw_att = await asyncio.to_thread(rows.load_attachments, self.store, robot_id)
+            self.attachments[robot_id] = {
+                person: PersonAttachment.from_dict(data) for person, data in raw_att.items()
+            }
+            raw_daily = await asyncio.to_thread(rows.latest_daily_mind, self.store, robot_id)
+            parsed_daily = DailyMind.from_dict(raw_daily)
+            if parsed_daily is not None and parsed_daily.day_key == beijing_day(now).isoformat():
+                self.daily_mind[robot_id] = parsed_daily
+            raw_notes = await asyncio.to_thread(
+                rows.recent_alice_notes, self.store, robot_id,
+                since_ms=now - DIARY_SALIENCE_RETAIN_MS, limit=MAX_ALICE_NOTES,
+            )
+            self.alice_notes[robot_id] = [
+                AliceDiaryNote(
+                    note_id=item["id"], text=item["text"], about=item["about"],
+                    scope=item["scope"], at_ms=item["created_ms"],
+                    importance=item["importance"], shock=item["shock"],
+                    private=bool(item["private"]),
+                )
+                for item in raw_notes
+            ]
+            raw_self = await asyncio.to_thread(rows.load_alice_self_facts, self.store, robot_id)
+            self.self_facts[robot_id] = [
+                SelfFact(
+                    fact_id=item["id"], text=item["text"], said=item["said"],
+                    scope=item["scope"], at_ms=item["updated_ms"],
+                    stability_days=item["stability_days"], count=item["count"],
+                    private=bool(item["private"]),
+                )
+                for item in raw_self
+            ]
         self.started = True
         self.worker = asyncio.create_task(self._run(), name="inner-life")
 
@@ -140,20 +277,103 @@ class InnerLifeService:
         self.worker = None
         if self.summarizer is not None and hasattr(self.summarizer, "close"):
             await self.summarizer.close()
+        if (self.alice_chat is not None and self.alice_chat is not self.summarizer
+                and hasattr(self.alice_chat, "close")):
+            await self.alice_chat.close()
 
     # ---- what the Realtime session and the idle planner read ----------------------
+    def _current_chat_id(self, robot_id):
+        return getattr(self.runtime.robots.get(robot_id), "chat_id", None) or ""
+
+    def _alice_card(self, robot_id, now, who):
+        chat_id = self._current_chat_id(robot_id)
+        client = self.runtime.realtime.get(robot_id)
+        style_id, _label, _self = self._client_style(client)
+        partner_att = self.attachments[robot_id].get(who) if who else None
+        partner_dec = decayed_attachment(partner_att, now) if partner_att else None
+        stranger_dec = decayed_attachment(self.stranger_attachment[robot_id], now, ephemeral=True)
+        active_scar = partner_dec.scar if partner_dec is not None else stranger_dec.scar
+        relation_line = (
+            attachment_fact_line(partner_att, who, now) if who else None
+        )
+        thoughts = select_active_thoughts(self.alice_thoughts[robot_id], now, scope=chat_id)
+        diary_notes = ranked_diary_notes(
+            self.alice_notes[robot_id], now, scope=chat_id, target=who,
+            spoke_at_ms=self.spoke_at[robot_id].get(chat_id, 0),
+            attachment_map=self.attachments[robot_id], limit=2,
+        )
+        stretch = self.stretch[robot_id]
+        segment_start = (
+            stretch["started_ms"] if stretch is not None and stretch["chat_id"] == chat_id else None
+        )
+        self_facts = select_self_facts(
+            self.self_facts[robot_id], now, scope=chat_id, segment_start_ms=segment_start,
+        )
+        recent = list(self.recent_replies[robot_id].get(chat_id, ()))
+        echo_block, repeated = echo_fact_block(recent, now, max_lines=3)
+        if not repeated and len(recent) < 3:
+            echo_block = None
+        daily = self.daily_mind[robot_id]
+        if daily is not None and daily.day_key != beijing_day(now).isoformat():
+            daily = None
+        # Alice affect_card_line with stop-conflict reconciliation.
+        mood_line = affect_card_line(
+            self.affect[robot_id], chat_id, now, stop_context=self.last_stop_text[robot_id],
+        )
+        # Mood-gated authentic register (Alice POOL_AUTHENTIC cadence: always active from turn 0
+        # so Realtime inherits Alice's short, relaxed, un-preachy rhythm immediately).
+        register_line, deep_hurt = authentic_register_hint(
+            self.palette_mood[robot_id], scope=chat_id, now_ms=now,
+            turn_seq=self.turn_seq[robot_id], style_id=style_id, scar=active_scar,
+        )
+        time_gap = (
+            since_last_line(self.last_turn_ms[robot_id], now)
+            or lonely_line(self.affect[robot_id].sought_at_ms, now)
+        )
+        refl = self.reflection[robot_id]
+        has_known_facts = bool(
+            (who and any(row["person"] == who for row in self.threads[robot_id]))
+            or (who and any(n.about == who for n in self.alice_notes[robot_id]))
+            or (who and refl and who in (refl.get("people") or {}))
+        )
+        unrecorded = (
+            unrecorded_person_tag(who, has_facts=has_known_facts)
+            if (who and self.turn_seq[robot_id] > 0) else None
+        )
+        return render_alice_card(
+            mood_line=mood_line,
+            time_gap_line=time_gap,
+            register_line=register_line,
+            deep_hurt=deep_hurt,
+            relation_line=relation_line,
+            unrecorded_line=unrecorded,
+            thoughts=thoughts,
+            diary_notes=diary_notes,
+            self_facts=self_facts,
+            daily_mind=daily,
+            echo_block=echo_block,
+            who=who,
+            now_ms=now,
+        ), deep_hurt
+
     def hint(self, robot_id):
         if not self.started or robot_id not in self.moods:
             return ""
         now = self.clock()
         who = self._partner(robot_id)
+        card, deep_hurt = self._alice_card(robot_id, now, who)
+        # Suppress stale legacy warm mood block while Alice's deep-hurt lock is active.
+        legacy_mood = mood_hint(self.moods[robot_id], now)
+        if deep_hurt and ("心情不错" in legacy_mood or "很开心" in legacy_mood or "心里暖暖的" in legacy_mood):
+            legacy_mood = ""
         # Her day is not always in view: an always-on diary made her treat the
         # person she was talking to as someone new (replay 2026-10-27). She
         # looks it up with recall_my_day when asked.
-        return (mood_hint(self.moods[robot_id], now)
+        return (legacy_mood
                 + threads_hint(self._threads_for(robot_id, who, now), who)
                 + reflection_hint(self.reflection[robot_id], who)
-                + topics_hint(self.topics[robot_id]))
+                + ("" if deep_hurt else topics_hint(self.topics[robot_id]))
+                + card)
 
     def my_day(self, robot_id):
         """The recall_my_day tool result."""
@@ -210,6 +430,21 @@ class InnerLifeService:
         sent = getattr(client, "_visual_sent_instructions", None) or ""
         reflection = self.reflection[robot_id]
         who = self._partner(robot_id)
+        chat_id = self._current_chat_id(robot_id)
+        active_thoughts = select_active_thoughts(self.alice_thoughts[robot_id], now, scope=chat_id)
+        recent = list(self.recent_replies[robot_id].get(chat_id, ()))
+        _echo_text, repeated = echo_fact_block(recent, now, max_lines=3)
+        partner_att = None
+        if who and who in self.attachments[robot_id]:
+            dec = decayed_attachment(self.attachments[robot_id][who], now)
+            partner_att = {
+                "person": who,
+                "bond": round(dec.bond, 3),
+                "scar": round(dec.scar, 3),
+                "proactive_missed": round(dec.proactive_missed, 2),
+                "fact": attachment_fact_line(dec, who, now),
+            }
+        daily = self.daily_mind[robot_id]
         return {
             "robot_id": robot_id, "enabled": True, "started": self.started,
             "mood": {"label": mood_label(mood, now), "text": mood_text(mood, now),
@@ -239,6 +474,23 @@ class InnerLifeService:
             "hint_in_session": bool(hint) and hint in sent,
             "has_hint": bool(hint),
             "stats": dict(self.stats[robot_id]),
+            "alice": {
+                "active": True,
+                "model": getattr(self.alice_chat, "model", None),
+                "affect_valence": round(affect_valence_at(self.affect[robot_id], now), 3),
+                "palette_hurt": is_palette_hurt_here(self.palette_mood[robot_id], chat_id, now),
+                "rejection_level": round(rejection_level(self.rejection[robot_id], now), 3),
+                "feedback_gain": round(feedback_intrinsic_gain(affect_valence_at(self.affect[robot_id], now)), 3),
+                "thoughts": [t.to_dict() for t in active_thoughts],
+                "self_facts": [f.to_dict() for f in self.self_facts[robot_id][:6]],
+                "daily_mind": daily.to_dict() if daily else None,
+                "echo": {"repeated_starters": [[s, n] for s, n in repeated],
+                         "recent_count": len(recent)},
+                "attachment": partner_att,
+                "tracked_people": len(self.attachments[robot_id]),
+                "unanswered_proactive": self.unanswered_proactive[robot_id],
+                "stats": dict(self.alice_stats[robot_id]),
+            },
         }
 
     # ---- inputs ---------------------------------------------------------------------
@@ -253,9 +505,25 @@ class InnerLifeService:
         self.moods[robot_id] = feel(
             self.moods[robot_id], now, valence=feeling["valence"], energy=feeling["energy"],
             tone=feeling.get("tone"), reason=feeling.get("reason"), interaction=True)
+        chat_id = self._current_chat_id(robot_id)
+        tone = feeling.get("tone")
+        person = feeling.get("person")
+        if event.kind == "vision.known_arrival" and person:
+            prev_att = self.attachments[robot_id].get(person)
+            self.affect[robot_id] = bid_affect(
+                self.affect[robot_id], who_name=person, met=prev_att is not None,
+                last_to_her_ms=prev_att.at_ms if prev_att else None,
+                scope=chat_id, now_ms=now,
+            )
+        elif tone in _TONE_TARGET_VALENCE:
+            self.affect[robot_id] = appraise_affect(
+                self.affect[robot_id], word=_TONE_WORD[tone],
+                target_valence=_TONE_TARGET_VALENCE[tone],
+                why=feeling.get("reason"), scope=chat_id, now_ms=now,
+            )
         self._save_mood(robot_id)
         self._remember(robot_id, feeling["diary_kind"], feeling["diary"],
-                       person=feeling.get("person"))
+                       person=person)
         self._notify(robot_id)
 
     def on_turn(self, robot_id, *, chat_id, user_text, reply_text, input_mode, client):
@@ -263,10 +531,82 @@ class InnerLifeService:
         if robot_id not in self.moods or not self.started or not user_text.strip():
             return
         now = self.clock()
+        self.unanswered_proactive[robot_id] = 0
+        self.turn_seq[robot_id] += 1
+        turn_seq = self.turn_seq[robot_id]
         who = self._partner(robot_id) if input_mode == "audio" else None
+        style_id, style_label, _style_self = self._client_style(client)
         self.moods[robot_id] = feel(self.moods[robot_id], now, energy=-TURN_ENERGY_COST,
                                     interaction=True)
         self._save_mood(robot_id)
+
+        # Immediate 0ms Alice tone/stop/hush/aloof/let_go detection + sociometer + feedback.
+        sync_signals = detect_turn_tone_signals(user_text, style_id=style_id)
+        view = self._view(robot_id)
+        is_public = bool(view and view.get("count", 1) > 1)
+        person_key = who or f"chat:{chat_id}"
+        self.rejection[robot_id] = update_rejection(
+            self.rejection[robot_id], person_key, now, sync_signals,
+        )
+        self.palette_mood[robot_id] = update_palette_mood(
+            self.palette_mood[robot_id], chat_id, now, signals=sync_signals,
+        )
+        if sync_signals.stop or sync_signals.hush or sync_signals.tone == "hostile":
+            self.last_stop_text[robot_id] = user_text.strip()[:60]
+            why = "被对方嫌烦或叫闭嘴" if (sync_signals.stop or sync_signals.hush) else "对方语气很冲"
+            self.affect[robot_id] = appraise_affect(
+                self.affect[robot_id], word="有点委屈", target_valence=-0.6,
+                why=why, scope=chat_id, now_ms=now,
+            )
+            self.moods[robot_id] = feel(
+                self.moods[robot_id], now, valence=-0.45, tone="hurt", reason=why,
+            )
+            self._apply_attachment(
+                robot_id, who, now, tone="hostile", stop=sync_signals.stop or sync_signals.hush,
+                is_public=is_public, style_id=style_id,
+            )
+        elif sync_signals.let_go:
+            self.last_stop_text[robot_id] = ""
+            self.affect[robot_id] = mark_affect_let_go(self.affect[robot_id], chat_id)
+            self._apply_attachment(
+                robot_id, who, now, tone="friendly", let_go=True,
+                is_public=is_public, style_id=style_id,
+            )
+        else:
+            if not is_palette_hurt_here(self.palette_mood[robot_id], chat_id, now):
+                self.last_stop_text[robot_id] = ""
+            prev_att = self.attachments[robot_id].get(who) if who else None
+            self.affect[robot_id] = bid_affect(
+                self.affect[robot_id], who_name=who, met=prev_att is not None,
+                last_to_her_ms=self.last_turn_ms[robot_id], scope=chat_id, now_ms=now,
+            )
+            next_fb, lift, fb_why = evaluate_user_uptake(
+                self.feedback[robot_id], now, sync_signals, who_name=who,
+            )
+            self.feedback[robot_id] = next_fb
+            if lift > 0 and fb_why:
+                cur_v = affect_valence_at(self.affect[robot_id], now)
+                self.affect[robot_id] = appraise_affect(
+                    self.affect[robot_id], word="开心", target_valence=min(1.0, cur_v + lift),
+                    why=fb_why, scope=chat_id, now_ms=now,
+                )
+        self.last_turn_ms[robot_id] = now
+
+        # Alice spent + echo tracking for her spoken reply (0ms pure memory work).
+        if reply_text and reply_text.strip():
+            self.spoke_at[robot_id][chat_id] = now
+            self.feedback[robot_id] = record_her_reply(self.feedback[robot_id], now, proactive=False)
+            buf = self.recent_replies[robot_id].setdefault(chat_id, deque(maxlen=MAX_RECENT_REPLIES))
+            buf.append((now, reply_text.strip()[:180]))
+            self.alice_thoughts[robot_id] = mark_spent_thoughts(
+                self.alice_thoughts[robot_id], reply_text, scope=chat_id,
+            )
+            updated_daily = mark_daily_mind_spent(self.daily_mind[robot_id], reply_text)
+            if updated_daily is not self.daily_mind[robot_id] and updated_daily is not None:
+                self.daily_mind[robot_id] = updated_daily
+                snap = updated_daily.to_dict()
+                self._write(robot_id, lambda: rows.save_daily_mind(self.store, robot_id, snap))
+
         stretch = self.stretch[robot_id]
         if stretch is not None and (stretch["chat_id"] != chat_id
                                     or now - stretch["last_ms"] > self.close_ms):
@@ -278,10 +618,43 @@ class InnerLifeService:
         stretch["turns"].append((user_text[:200], (reply_text or "")[:200]))
         stretch["last_ms"] = now
         stretch["who"] = stretch["who"] or who
-        if len(stretch["turns"]) >= MAX_STRETCH_TURNS:
+        turn_index = len(stretch["turns"])
+        # Alice reflect.ts involvement counter: trigger subjective reflection every 4 turns.
+        inv = self.involvement[robot_id].get(chat_id, 0) + 1
+        if inv >= REFLECT_INVOLVED_TURNS and self.alice_chat is not None:
+            self.involvement[robot_id][chat_id] = 0
+            self._spawn(self._alice_reflect(
+                robot_id, chat_id, list(stretch["turns"]), stretch["who"], style_label or "机灵",
+            ))
+        else:
+            self.involvement[robot_id][chat_id] = inv
+        if turn_index >= MAX_STRETCH_TURNS:
             self._close_stretch(robot_id)
-        self._spawn(self._appraise(robot_id, client, user_text, reply_text or "", who))
+        self._spawn(self._appraise(
+            robot_id, client, chat_id, turn_seq, turn_index, user_text, reply_text or "", who,
+            sync_signals,
+        ))
         self._notify(robot_id)
+
+    def _apply_attachment(self, robot_id, who, now, *, tone, stop=False, let_go=False,
+                          is_public=False, style_id=None):
+        if who:
+            updated_map = apply_attachment_signal(
+                self.attachments[robot_id], who, now, tone=tone,
+                valence=affect_valence_at(self.affect[robot_id], now),
+                stop=stop, let_go=let_go, is_public=is_public, style_id=style_id,
+            )
+            self.attachments[robot_id] = updated_map
+            rec_dict = updated_map[who].to_dict()
+            self._write(robot_id, lambda: rows.save_attachment(
+                self.store, robot_id, who, rec_dict))
+        else:
+            ephem = apply_attachment_signal(
+                {"_": decayed_attachment(self.stranger_attachment[robot_id], now, ephemeral=True)},
+                "_", now, tone=tone, stop=stop, let_go=let_go,
+                is_public=is_public, style_id=style_id,
+            )
+            self.stranger_attachment[robot_id] = ephem["_"]
 
     def on_chat_deleted(self, robot_id, chat_id):
         if robot_id not in self.moods:
@@ -294,6 +667,12 @@ class InnerLifeService:
         self.threads[robot_id] = [row for row in self.threads[robot_id]
                                   if row["chat_id"] != chat_id]
         self._drop_topics(robot_id)
+        self.alice_thoughts[robot_id] = [t for t in self.alice_thoughts[robot_id] if t.scope != chat_id]
+        self.alice_notes[robot_id] = [n for n in self.alice_notes[robot_id] if n.scope != chat_id]
+        self.self_facts[robot_id] = [f for f in self.self_facts[robot_id] if f.scope != chat_id]
+        self.involvement[robot_id].pop(chat_id, None)
+        self.recent_replies[robot_id].pop(chat_id, None)
+        self.spoke_at[robot_id].pop(chat_id, None)
         reflection = self.reflection[robot_id]
         if reflection is not None and chat_id in reflection["chat_ids"]:
             reflection["people"] = {}
@@ -303,6 +682,8 @@ class InnerLifeService:
             rows.forget_chat(self.store, robot_id, chat_id)
             rows.forget_threads(self.store, robot_id, chat_id=chat_id)
             rows.forget_reflection(self.store, robot_id, chat_id=chat_id)
+            rows.forget_alice_notes(self.store, robot_id, chat_id=chat_id)
+            rows.forget_alice_self_facts(self.store, robot_id, chat_id=chat_id)
 
         self._write(robot_id, forget)
         self._notify(robot_id)
@@ -318,6 +699,19 @@ class InnerLifeService:
         self.threads[robot_id] = [row for row in self.threads[robot_id]
                                   if row["person"] != name and name not in row["text"]]
         self._drop_topics(robot_id)
+        self.attachments[robot_id].pop(name, None)
+        self.alice_thoughts[robot_id] = [
+            t for t in self.alice_thoughts[robot_id]
+            if t.about != name and name not in t.text
+        ]
+        self.alice_notes[robot_id] = [
+            n for n in self.alice_notes[robot_id]
+            if n.about != name and name not in n.text
+        ]
+        self.self_facts[robot_id] = [
+            f for f in self.self_facts[robot_id]
+            if name not in f.text and name not in f.said
+        ]
         reflection = self.reflection[robot_id]
         if reflection is not None:
             reflection["people"] = {person: text for person, text in reflection["people"].items()
@@ -331,6 +725,9 @@ class InnerLifeService:
             rows.forget_person(self.store, robot_id, name)
             rows.forget_threads(self.store, robot_id, person=name)
             rows.forget_reflection(self.store, robot_id, person=name)
+            rows.forget_attachment(self.store, robot_id, name)
+            rows.forget_alice_notes(self.store, robot_id, person=name)
+            rows.forget_alice_self_facts(self.store, robot_id, person=name)
 
         self._write(robot_id, forget)
         self._notify(robot_id)
@@ -363,45 +760,224 @@ class InnerLifeService:
         return [row for row in self.threads[robot_id] if thread_visible(row, now) and (
             row["person"] == who if who else row["person"] is None and row["chat_id"] == chat_id)]
 
-    async def _appraise(self, robot_id, client, user_text, reply_text, who):
+    @staticmethod
+    def _client_style(client):
+        getter = getattr(client, "active_persona_profile", None)
+        profile = getter() if callable(getter) else None
+        if not isinstance(profile, dict):
+            return None, None, ""
+        snap = getattr(client, "persona_snapshot", None) or {}
+        return snap.get("style_id"), profile.get("label"), profile.get("self") or ""
+
+    async def _appraise(self, robot_id, client, chat_id, turn_seq, turn_index,
+                        user_text, reply_text, who, sync_signals=None):
         ask = getattr(client, "ask_decision", None)
-        if ask is None:
-            return
-        stats = self.stats[robot_id]
+        style_id, style_label, style_self = self._client_style(client)
+        choice = None
+        if ask is not None:
+            stats = self.stats[robot_id]
+            question = (
+                appraisal_question(style_label) if style_label == "毒舌" else APPRAISAL_QUESTION
+            )
+            try:
+                answers, model = await asyncio.wait_for(
+                    ask({"用户": user_text[:300], "小安妮回复": reply_text[:200]},
+                        {"mood": question}), APPRAISAL_TIMEOUT_SECONDS)
+            except asyncio.CancelledError:
+                raise
+            except LookupError:
+                answers, model = None, None
+            except Exception as exc:
+                stats["appraisal_failures"] += 1
+                log.info("inner_life appraisal failed robot=%s error=%s",
+                         robot_id, type(exc).__name__)
+                answers, model = None, None
+            if answers is not None:
+                stats["appraisals"] += 1
+                answer = answers.get("mood") if isinstance(answers, dict) else None
+                choice = answer.get("choice") if isinstance(answer, dict) else None
+                effect = appraisal_feeling(answer, who)
+                now = self.clock()
+                stats["last_appraisal"] = {
+                    "choice": choice,
+                    "confidence": answer.get("confidence") if isinstance(answer, dict) else None,
+                    "applied": effect is not None, "model": model, "ts_ms": now}
+                already_stung = bool(
+                    sync_signals and (sync_signals.stop or sync_signals.hush or sync_signals.tone == "hostile")
+                )
+                already_apology = bool(sync_signals and sync_signals.let_go)
+                if effect is not None and self.started and not (already_stung and effect[1] == "hurt"):
+                    valence, tone, reason = effect
+                    # Do not let a casual joke/apology instantly overwrite an active hurt lock
+                    # unless the user actually apologized.
+                    if not (is_palette_hurt_here(self.palette_mood[robot_id], chat_id, now)
+                            and tone in {"happy", "moved"} and not already_apology):
+                        self.moods[robot_id] = feel(self.moods[robot_id], now, valence=valence,
+                                                    tone=tone, reason=reason)
+                        self.affect[robot_id] = appraise_affect(
+                            self.affect[robot_id], word=_TONE_WORD.get(tone, tone),
+                            target_valence=_TONE_TARGET_VALENCE.get(tone, valence),
+                            why=reason, scope=chat_id, now_ms=now,
+                        )
+                    refined = detect_turn_tone_signals(
+                        user_text, appraisal_choice=choice, style_id=style_id,
+                    )
+                    self.palette_mood[robot_id] = update_palette_mood(
+                        self.palette_mood[robot_id], chat_id, now, signals=refined,
+                    )
+                    if not already_stung and not already_apology:
+                        view = self._view(robot_id)
+                        is_public = bool(view and view.get("count", 1) > 1)
+                        self._apply_attachment(
+                            robot_id, who, now, tone=tone,
+                            stop=refined.stop or refined.hush,
+                            let_go=refined.let_go,
+                            is_public=is_public, style_id=style_id,
+                        )
+                    self._save_mood(robot_id)
+                    self._notify(robot_id)
+                    motions = getattr(self.runtime, "motions", None)
+                    if motions is not None:
+                        motions.on_feeling(robot_id, tone, reason)
+
+        # Alice gated background inner monologue (0ms impact on real-time voice hot path).
+        if (self.started and self.alice_chat is not None
+                and should_generate_thought(
+                    appraisal_choice=choice, turn_index=turn_index,
+                    user_text=user_text, reply_text=reply_text,
+                )):
+            await self._generate_thought(
+                robot_id, chat_id, turn_seq, user_text, reply_text, who,
+                style_label or "机灵", style_self,
+            )
+
+    async def _generate_thought(self, robot_id, chat_id, turn_seq, user_text, reply_text,
+                                who, style_label, style_self):
+        now = self.clock()
+        recent_texts = [
+            t.text for t in select_active_thoughts(self.alice_thoughts[robot_id], now, scope=chat_id)
+        ]
+        system, user = thought_request(
+            user_text, reply_text,
+            style_label=style_label, style_self=style_self,
+            mood_desc=mood_text(self.moods[robot_id], now, with_reason=True),
+            recent_thoughts=recent_texts, who=who,
+        )
+        astats = self.alice_stats[robot_id]
         try:
-            answers, model = await asyncio.wait_for(
-                ask({"用户": user_text[:300], "小安妮回复": reply_text[:200]},
-                    {"mood": APPRAISAL_QUESTION}), APPRAISAL_TIMEOUT_SECONDS)
+            raw = await asyncio.wait_for(
+                self.alice_chat.complete(system, user, max_tokens=110),
+                ALICE_THOUGHT_TIMEOUT_SECONDS,
+            )
+            thought_text = parse_thought_reply(raw)
         except asyncio.CancelledError:
             raise
-        except LookupError:
-            return  # no decision model is up: the mood stays where it is
         except Exception as exc:
-            stats["appraisal_failures"] += 1
-            log.info("inner_life appraisal failed robot=%s error=%s", robot_id, type(exc).__name__)
+            astats["thought_failures"] += 1
+            log.info("alice thought failed robot=%s error=%s", robot_id, type(exc).__name__)
             return
-        stats["appraisals"] += 1
-        answer = answers.get("mood") if isinstance(answers, dict) else None
-        effect = appraisal_feeling(answer, who)
-        stats["last_appraisal"] = {
-            "choice": answer.get("choice") if isinstance(answer, dict) else None,
-            "confidence": answer.get("confidence") if isinstance(answer, dict) else None,
-            "applied": effect is not None, "model": model, "ts_ms": self.clock()}
-        if effect is None or not self.started:
+        if not self.started or chat_id in self.deleted[robot_id]:
             return
-        valence, tone, reason = effect
-        self.moods[robot_id] = feel(self.moods[robot_id], self.clock(), valence=valence,
-                                    tone=tone, reason=reason)
-        self._save_mood(robot_id)
+        # Staleness guard: if >=2 newer turns already happened, drop this late monologue.
+        if self.turn_seq[robot_id] - turn_seq > 1:
+            astats["stale_thoughts_dropped"] += 1
+            return
+        if not thought_text:
+            return
+        item = InnerThought(
+            text=thought_text, scope=chat_id, at_ms=self.clock(),
+            turn_id=str(turn_seq), about=who, spent=False,
+        )
+        self.alice_thoughts[robot_id].append(item)
+        del self.alice_thoughts[robot_id][:-MAX_THOUGHT_BUFFER]
+        astats["thoughts_generated"] += 1
         self._notify(robot_id)
-        motions = getattr(self.runtime, "motions", None)
-        if motions is not None:
-            motions.on_feeling(robot_id, tone, reason)
+
+    async def _alice_reflect(self, robot_id, chat_id, turns, who, style_label):
+        """Alice reflect.ts + reflect-people.ts: subjective diary + mood + `said`-verified self facts."""
+        if self.alice_chat is None or not turns:
+            return
+        now = self.clock()
+        existing_diary = [n.text for n in self.alice_notes[robot_id][:5]]
+        existing_self = [f.text for f in self.self_facts[robot_id][:6]]
+        system, user = alice_reflect_request(
+            turns, who=who,
+            mood_desc=affect_card_line(self.affect[robot_id], chat_id, now) or "",
+            existing_diary=existing_diary, existing_self=existing_self,
+            style_label=style_label,
+        )
+        astats = self.alice_stats[robot_id]
+        try:
+            raw = await asyncio.wait_for(
+                self.alice_chat.complete(system, user, max_tokens=360),
+                SUMMARY_TIMEOUT_SECONDS,
+            )
+            parsed = parse_alice_reflection(raw, turns, who=who)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            astats["reflect_failures"] += 1
+            log.info("alice reflect failed robot=%s error=%s", robot_id, type(exc).__name__)
+            return
+        if not self.started or chat_id in self.deleted[robot_id]:
+            return
+        now = self.clock()
+        astats["reflect_runs"] += 1
+        rejected = rejection_level(self.rejection[robot_id], now)
+        mood = parsed.get("mood")
+        if mood is not None:
+            v = mood["valence"]
+            weight = reflection_happy_damp(rejected) if v > self.affect[robot_id].home else 1.0
+            self.affect[robot_id] = appraise_affect(
+                self.affect[robot_id], word=mood["word"], target_valence=v,
+                why=mood["why"], scope=chat_id, now_ms=now,
+                weight=weight, private=mood["private"],
+            )
+            self.palette_mood[robot_id] = update_palette_mood(
+                self.palette_mood[robot_id], chat_id, now, reflection_valence=v,
+            )
+        cur_v = affect_valence_at(self.affect[robot_id], now)
+        shock = min(1.0, abs(cur_v - self.affect[robot_id].home) / 0.8)
+        for entry in parsed.get("entries") or ():
+            note = AliceDiaryNote(
+                text=entry["text"], about=entry["about"], scope=chat_id,
+                at_ms=now, importance=entry["importance"], shock=shock,
+                private=entry["private"],
+            )
+            self.alice_notes[robot_id].insert(0, note)
+            del self.alice_notes[robot_id][MAX_ALICE_NOTES:]
+            self._write(robot_id, lambda n=note: rows.add_alice_note(
+                self.store, robot_id, scope=n.scope, about=n.about,
+                text=n.text, importance=n.importance, shock=n.shock,
+                private=n.private, now_ms=now,
+                keep_after_ms=now - DIARY_SALIENCE_RETAIN_MS,
+            ))
+        self_changed = False
+        for sf in parsed.get("self") or ():
+            self.self_facts[robot_id] = learn_self_fact(
+                self.self_facts[robot_id], text=sf["text"], said=sf["said"],
+                scope=chat_id, at_ms=now, replaces=sf["replaces"], private=sf["private"],
+            )
+            self_changed = True
+        if self_changed:
+            snap_facts = [f.to_dict() for f in self.self_facts[robot_id]]
+            self._write(robot_id, lambda: rows.replace_alice_self_facts(
+                self.store, robot_id, snap_facts))
+        self._notify(robot_id)
 
     def _close_stretch(self, robot_id):
         stretch, self.stretch[robot_id] = self.stretch[robot_id], None
         if stretch is not None and stretch["turns"]:
             self._spawn(self._summarize(robot_id, stretch))
+            chat_id = stretch["chat_id"]
+            if self.alice_chat is not None and self.involvement[robot_id].get(chat_id, 0) >= 2:
+                self.involvement[robot_id][chat_id] = 0
+                client = self.runtime.realtime.get(robot_id)
+                _sid, style_label, _s = self._client_style(client)
+                self._spawn(self._alice_reflect(
+                    robot_id, chat_id, list(stretch["turns"]), stretch["who"],
+                    style_label or "机灵",
+                ))
 
     async def _summarize(self, robot_id, stretch):
         stats = self.stats[robot_id]
@@ -430,8 +1006,26 @@ class InnerLifeService:
         if not self.started or stretch["chat_id"] in self.deleted[robot_id]:
             return
         if result["summary"]:
-            self._remember(robot_id, "chat", summary_line(result["summary"], who), person=who,
+            line_text = summary_line(result["summary"], who)
+            self._remember(robot_id, "chat", line_text, person=who,
                            chat_id=stretch["chat_id"], at_ms=stretch["started_ms"])
+            # Mirror high-shock/salient conversations into Alice emotive diary notes.
+            cur_v = affect_valence_at(self.affect[robot_id], now)
+            shock = min(1.0, abs(cur_v - self.affect[robot_id].home) / 0.8)
+            if shock >= 0.35 or len(result["threads"]) > 0:
+                importance = 8 if shock >= 0.5 else 7
+                note = AliceDiaryNote(
+                    text=line_text, about=who, scope=stretch["chat_id"],
+                    at_ms=now, importance=importance, shock=shock, private=bool(who),
+                )
+                self.alice_notes[robot_id].insert(0, note)
+                del self.alice_notes[robot_id][MAX_ALICE_NOTES:]
+                self._write(robot_id, lambda: rows.add_alice_note(
+                    self.store, robot_id, scope=note.scope, about=note.about,
+                    text=note.text, importance=note.importance, shock=note.shock,
+                    private=note.private, now_ms=now,
+                    keep_after_ms=now - DIARY_SALIENCE_RETAIN_MS,
+                ))
         by_id = {row["id"]: row for row in known}
         self._mark_asked(robot_id, [by_id[i] for i in result["asked"]], now)
         resolved = [by_id[i] for i in result["resolved"]]
@@ -580,7 +1174,56 @@ class InnerLifeService:
         self.topics_tried[robot_id] = None
         self.topics[robot_id] = []
 
-    # ---- something on her mind -------------------------------------------------------
+    def _maybe_daily_mind(self, robot_id, now):
+        """Once per Beijing day, grow 1-2 real-world ongoing thoughts & curiosities (Alice life-day)."""
+        if self.alice_chat is None:
+            return
+        day_key = beijing_day(now).isoformat()
+        current = self.daily_mind[robot_id]
+        if (current is not None and current.day_key == day_key) or self.daily_mind_tried[robot_id] == day_key:
+            return
+        self.daily_mind_tried[robot_id] = day_key
+        self._spawn(self._refresh_daily_mind(robot_id, day_key, now))
+
+    async def _refresh_daily_mind(self, robot_id, day_key, now):
+        astats = self.alice_stats[robot_id]
+        try:
+            summary_text = ""
+            memory = getattr(self.runtime, "memory", None)
+            if memory is not None and robot_id in getattr(memory, "robot_ids", ()):
+                persona_id = getattr(self.runtime.robots.get(robot_id), "persona_id", "annie")
+                if hasattr(memory, "summary"):
+                    current = await memory.summary(robot_id, persona_id)
+                    if current.get("state") in ("current", "behind"):
+                        summary_text = current.get("text") or ""
+            prev = self.daily_mind[robot_id]
+            client = self.runtime.realtime.get(robot_id)
+            self_notes = getattr(client, "self_notes", "") if client else ""
+            recent_exp = [row["text"] for row in self.day[robot_id] if not row.get("person")][:6]
+            system, user = daily_mind_request(
+                now, recent_experiences=recent_exp, memory_summary=summary_text,
+                yesterday_ongoing=prev.ongoing if prev else (), self_notes=self_notes,
+            )
+            raw = await asyncio.wait_for(
+                self.alice_chat.complete(system, user, max_tokens=320),
+                DAILY_MIND_TIMEOUT_SECONDS,
+            )
+            parsed = parse_daily_mind(raw, day_key, self.clock())
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            astats["daily_mind_failures"] += 1
+            log.info("alice daily_mind failed robot=%s error=%s", robot_id, type(exc).__name__)
+            return
+        if not self.started or parsed is None:
+            return
+        self.daily_mind[robot_id] = parsed
+        astats["daily_mind_runs"] += 1
+        snap = parsed.to_dict()
+        self._write(robot_id, lambda: rows.save_daily_mind(self.store, robot_id, snap))
+        self._notify(robot_id)
+
+    # ---- something on her mind (Alice equilibrium silence NSV > 0) -------------------
     def _thought_block(self, robot_id, now, view):
         client = self.runtime.realtime.get(robot_id)
         if client is None or not client.ready or client.speech is None:
@@ -605,7 +1248,7 @@ class InnerLifeService:
         return self.proactive_block(robot_id, now)
 
     def _thoughts(self, robot_id, view, now):
-        """What is on her mind right now, each with how much she wants to say it."""
+        """What is on her mind right now, each with its drive pressure for NSV ranking."""
         used = set(self.thought_keys[robot_id])
         names = list(view.get("names") or [])
         alone = view.get("count") == 1
@@ -614,27 +1257,42 @@ class InnerLifeService:
             for row in self.threads[robot_id]:
                 if row["person"] == names[0] and thread_visible(row, now):
                     found.append({"key": f"thread:{row['id']}:{row['asks']}", "weight": 0.75,
+                                  "drive": "thread", "raw_pressure": 1.4, "kappa": 1.0,
                                   "person": names[0], "thread": row,
                                   "intent": f"想起{names[0]}之前说过{row['text']}，惦记着想问问后来怎样"})
                     break
         mood = settle(self.moods[robot_id], now)
         if mood.tone == "bored" and mood.reason == LONELY_REASON:
             found.append({"key": f"lonely:{mood.reason_ms}", "weight": 0.6,
+                          "drive": "lonely", "raw_pressure": 0.9, "kappa": 1.0,
                           "intent": "好久没人跟你说话了，看到有人来有点高兴，想跟对方打个招呼聊两句"})
         for row in self.day[robot_id]:
             if (row["kind"] == "touch" and row["count"] >= 3
                     and now - row["updated_ms"] <= 15 * 60_000):
                 found.append({"key": f"touch:{row['created_ms']}:{row['count'] // 3}",
-                              "weight": 0.6,
+                              "weight": 0.6, "drive": "touch", "raw_pressure": 0.9, "kappa": 1.0,
                               "intent": f"刚才{row['text'].removeprefix('有人')}好几次，想对这件事说点什么"})
                 break
+        daily = self.daily_mind[robot_id]
+        if daily is not None and daily.day_key == beijing_day(now).isoformat():
+            for idx, item in enumerate(daily.curiosities):
+                if not item.spent:
+                    found.append({
+                        "key": f"curiosity:{daily.day_key}:{idx}",
+                        "weight": 0.58, "drive": "curiosity", "raw_pressure": 0.85, "kappa": 1.0,
+                        "curiosity_index": idx,
+                        "intent": f"自己正琢磨着关于「{item.topic}」的一件小事：{item.hook}",
+                    })
+                    break
         moment = moment_now(now)
         if moment is not None:
             found.append({"key": f"moment:{beijing_day(now)}:{moment[0]}", "weight": 0.55,
+                          "drive": "moment", "raw_pressure": 0.75, "kappa": 1.0,
                           "intent": moment[1]})
         reflection = self.reflection[robot_id]
         if reflection and reflection.get("self"):
             found.append({"key": f"self:{beijing_day(now)}", "weight": 0.5,
+                          "drive": "self", "raw_pressure": 0.65, "kappa": 1.0,
                           "intent": f"想随口说说自己最近的状态：{reflection['self']}"})
         return [item for item in found if item["key"] not in used]
 
@@ -653,10 +1311,34 @@ class InnerLifeService:
         if not candidates:
             self._set_thought(robot_id, "nothing_on_mind")
             return
-        best = max(candidates, key=lambda item: item["weight"])
-        if best["weight"] < THOUGHT_THRESHOLD:
+        recent_pro = [at for at in self.proactive[robot_id] if now - at < 3_600_000]
+        ms_since = (now - max(recent_pro)) if recent_pro else None
+        valence_delta = affect_valence_at(self.affect[robot_id], now) - self.affect[robot_id].home
+        rej_aversion = rejection_cost(self.rejection[robot_id], now)
+        scored = []
+        for item in candidates:
+            person = item.get("person")
+            att = self.attachments[robot_id].get(person) if person else None
+            nsv = score_proactive_nsv(
+                ProactiveCandidate(
+                    key=item["key"], drive=item.get("drive", "moment"),
+                    raw_pressure=item.get("raw_pressure", item["weight"]),
+                    kappa=item.get("kappa", 1.0), intent=item["intent"], person=person,
+                ),
+                proactive_count_1h=len(recent_pro),
+                ms_since_last_proactive=ms_since,
+                reciprocity_unanswered=self.unanswered_proactive[robot_id],
+                aversion=rej_aversion,
+                attachment=att, now_ms=now, valence_delta=valence_delta,
+            )
+            scored.append((nsv, item))
+        best_nsv, best = max(scored, key=lambda pair: (pair[0], pair[1]["weight"]))
+        self.alice_stats[robot_id]["last_nsv"] = {
+            "key": best["key"], "nsv": best_nsv, "ts_ms": now,
+        }
+        if best["weight"] < THOUGHT_THRESHOLD or best_nsv <= 0:
             self._set_thought(robot_id, "below_threshold", intent=best["intent"],
-                              weight=best["weight"])
+                              weight=best["weight"], nsv=best_nsv)
             return
         person = best.get("person")
         prompt = thought_prompt(best["intent"], person=person, mood=mood_text(
@@ -666,14 +1348,26 @@ class InnerLifeService:
             ts_ms=now, ttl_ms=THOUGHT_TTL_MS), f"inner:{robot_id}")
         if row.get("status") != "waiting":
             self._set_thought(robot_id, "not_queued:" + str(row.get("reason")),
-                              intent=best["intent"], weight=best["weight"])
+                              intent=best["intent"], weight=best["weight"], nsv=best_nsv)
             return
         self.thought_keys[robot_id].append(best["key"])
         self.note_proactive(robot_id)
+        self.feedback[robot_id] = record_her_reply(self.feedback[robot_id], now, proactive=True)
+        self.unanswered_proactive[robot_id] += 1
         self.stats[robot_id]["thoughts_spoken"] += 1
         if best.get("thread") is not None:
             self._mark_asked(robot_id, [best["thread"]], now)
-        self._set_thought(robot_id, "queued", intent=best["intent"], weight=best["weight"])
+        if best.get("curiosity_index") is not None and self.daily_mind[robot_id] is not None:
+            idx = best["curiosity_index"]
+            cur = self.daily_mind[robot_id]
+            next_items = tuple(
+                replace(c, spent=True) if i == idx else c for i, c in enumerate(cur.curiosities)
+            )
+            self.daily_mind[robot_id] = replace(cur, curiosities=next_items)
+            snap = self.daily_mind[robot_id].to_dict()
+            self._write(robot_id, lambda: rows.save_daily_mind(self.store, robot_id, snap))
+        self._set_thought(robot_id, "queued", intent=best["intent"],
+                          weight=best["weight"], nsv=best_nsv)
 
     # ---- persistence and plumbing ----------------------------------------------------
     def _remember(self, robot_id, kind, text, *, person=None, chat_id=None, at_ms=None):
@@ -746,6 +1440,7 @@ class InnerLifeService:
                 self._close_stretch(robot_id)
             self._maybe_reflect(robot_id, now)
             self._maybe_gather_topics(robot_id, now)
+            self._maybe_daily_mind(robot_id, now)
             if getattr(self.runtime, "events", None) is not None:
                 self._consider_thoughts(robot_id, now)
             self._notify(robot_id)

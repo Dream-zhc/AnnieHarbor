@@ -197,6 +197,10 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
         data = runtime.health()
         return JSONResponse(data, status_code=200 if data["ready"] else 503)
 
+    @app.get("/api/preflight")
+    async def preflight():
+        return runtime.demo_preflight()
+
     @app.get("/api/robots")
     async def robots():
         return runtime.health()["robots"]

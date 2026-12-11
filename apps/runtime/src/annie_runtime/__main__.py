@@ -227,16 +227,22 @@ def inner_life_options(inner_life: dict, llm: dict, environ) -> dict:
     enabled = environ.get("ANNIE_INNER_LIFE_ENABLED",
                           "1" if inner_life.get("enabled", False) else "0") == "1"
     summarizer = None
+    alice_chat = None
     if enabled and environ.get("DASHSCOPE_API_KEY"):
         from annie_adapters.diary_summary import DiarySummarizer
 
         diary = llm.get("diary", {})
+        main_llm = llm.get("main", {})
         summarizer = DiarySummarizer(
             environ["DASHSCOPE_API_KEY"], model=diary.get("model", "qwen3.8-flash"),
             base_url=llm["base_url"], timeout_ms=int(diary.get("timeout_ms", 8000)))
+        alice_chat = DiarySummarizer(
+            environ["DASHSCOPE_API_KEY"], model=main_llm.get("model", "qwen3.8-flash"),
+            base_url=llm["base_url"], timeout_ms=5000)
     return {
         "inner_life_enabled": enabled,
         "inner_life_summarizer": summarizer,
+        "inner_life_alice_chat": alice_chat,
         "inner_life_close_seconds": float(inner_life.get("conversation_close_seconds", 120)),
         "inner_life_keep_days": int(inner_life.get("keep_days", 7)),
     }

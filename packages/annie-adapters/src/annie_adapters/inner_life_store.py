@@ -39,6 +39,40 @@ def migrate_inner_life(db):
         people_json TEXT NOT NULL, self_text TEXT NOT NULL,
         chat_ids_json TEXT NOT NULL, created_ms INTEGER NOT NULL,
         PRIMARY KEY(robot_id, day))""")
+    # Alice ADR-299 dual-track slow attachment per recognized person (7d bond / 10d scar).
+    db.execute("""CREATE TABLE IF NOT EXISTS robot_person_attachments (
+        robot_id TEXT NOT NULL, person TEXT NOT NULL,
+        bond REAL NOT NULL, scar REAL NOT NULL,
+        proactive_pending_at INTEGER NOT NULL DEFAULT 0,
+        proactive_missed REAL NOT NULL DEFAULT 0.0,
+        updated_ms INTEGER NOT NULL,
+        PRIMARY KEY(robot_id, person))""")
+    # Alice life-day ongoing thoughts & curiosities anchored to Annie's real world.
+    db.execute("""CREATE TABLE IF NOT EXISTS robot_alice_daily (
+        robot_id TEXT NOT NULL, day TEXT NOT NULL,
+        ongoing_json TEXT NOT NULL, curiosities_json TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        PRIMARY KEY(robot_id, day))""")
+    # Alice emotive diary notes (importance/shock/private) for spent-filtered recall.
+    db.execute("""CREATE TABLE IF NOT EXISTS robot_alice_notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        robot_id TEXT NOT NULL, scope TEXT NOT NULL, about TEXT,
+        text TEXT NOT NULL, importance INTEGER NOT NULL DEFAULT 5,
+        shock REAL NOT NULL DEFAULT 0.0, private INTEGER NOT NULL DEFAULT 0,
+        created_ms INTEGER NOT NULL)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS robot_alice_notes_time_idx
+        ON robot_alice_notes(robot_id, created_ms)""")
+    # Alice SELF_SUBJECT: stable self-stated preferences/habits verified by verbatim `said`.
+    db.execute("""CREATE TABLE IF NOT EXISTS robot_alice_self_facts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        robot_id TEXT NOT NULL, scope TEXT NOT NULL,
+        text TEXT NOT NULL, said TEXT NOT NULL,
+        stability_days REAL NOT NULL DEFAULT 14.0,
+        count INTEGER NOT NULL DEFAULT 1,
+        private INTEGER NOT NULL DEFAULT 0,
+        updated_ms INTEGER NOT NULL)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS robot_alice_self_facts_idx
+        ON robot_alice_self_facts(robot_id, updated_ms)""")
 
 
 def _rows(cursor):
@@ -200,3 +234,146 @@ def forget_reflection(store, robot_id, *, person=None, chat_id=None):
                           WHERE robot_id=? AND day=?""",
                        (json.dumps(people, ensure_ascii=False),
                         json.dumps(chats, ensure_ascii=False), robot_id, row["day"]))
+
+
+def load_attachments(store, robot_id):
+    with store.connect() as db:
+        rows = _rows(db.execute(
+            """SELECT person,bond,scar,proactive_pending_at,proactive_missed,updated_ms
+               FROM robot_person_attachments WHERE robot_id=?""", (robot_id,)))
+    return {
+        row["person"]: {
+            "bond": row["bond"], "scar": row["scar"],
+            "proactive_pending_at": row["proactive_pending_at"],
+            "proactive_missed": row["proactive_missed"], "at_ms": row["updated_ms"],
+        }
+        for row in rows
+    }
+
+
+def save_attachment(store, robot_id, person, rec):
+    with store.connect() as db:
+        db.execute(
+            """INSERT INTO robot_person_attachments
+               (robot_id,person,bond,scar,proactive_pending_at,proactive_missed,updated_ms)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(robot_id,person) DO UPDATE SET bond=excluded.bond,
+               scar=excluded.scar, proactive_pending_at=excluded.proactive_pending_at,
+               proactive_missed=excluded.proactive_missed, updated_ms=excluded.updated_ms""",
+            (robot_id, person, rec["bond"], rec["scar"], rec["proactive_pending_at"],
+             rec["proactive_missed"], rec["at_ms"]),
+        )
+
+
+def forget_attachment(store, robot_id, person):
+    with store.connect() as db:
+        return db.execute(
+            "DELETE FROM robot_person_attachments WHERE robot_id=? AND person=?",
+            (robot_id, person),
+        ).rowcount
+
+
+def latest_daily_mind(store, robot_id):
+    with store.connect() as db:
+        rows = _rows(db.execute(
+            """SELECT day,ongoing_json,curiosities_json,created_ms
+               FROM robot_alice_daily WHERE robot_id=? ORDER BY day DESC LIMIT 1""",
+            (robot_id,)))
+    if not rows:
+        return None
+    row = rows[0]
+    return {
+        "day_key": row["day"],
+        "ongoing": json.loads(row["ongoing_json"]),
+        "curiosities": json.loads(row["curiosities_json"]),
+        "created_ms": row["created_ms"],
+    }
+
+
+def save_daily_mind(store, robot_id, daily):
+    with store.connect() as db:
+        db.execute(
+            """INSERT INTO robot_alice_daily (robot_id,day,ongoing_json,curiosities_json,created_ms)
+               VALUES (?,?,?,?,?)
+               ON CONFLICT(robot_id,day) DO UPDATE SET ongoing_json=excluded.ongoing_json,
+               curiosities_json=excluded.curiosities_json, created_ms=excluded.created_ms""",
+            (robot_id, daily["day_key"],
+             json.dumps(daily["ongoing"], ensure_ascii=False),
+             json.dumps(daily["curiosities"], ensure_ascii=False),
+             daily["created_ms"]),
+        )
+
+
+def recent_alice_notes(store, robot_id, *, since_ms, limit=40):
+    with store.connect() as db:
+        return _rows(db.execute(
+            """SELECT id,scope,about,text,importance,shock,private,created_ms
+               FROM robot_alice_notes WHERE robot_id=? AND created_ms>=?
+               ORDER BY created_ms DESC, id DESC LIMIT ?""",
+            (robot_id, since_ms, limit)))
+
+
+def add_alice_note(store, robot_id, *, scope, about, text, importance, shock, private, now_ms,
+                   keep_after_ms):
+    with store.connect() as db:
+        db.execute("DELETE FROM robot_alice_notes WHERE robot_id=? AND created_ms<?",
+                   (robot_id, keep_after_ms))
+        cursor = db.execute(
+            """INSERT INTO robot_alice_notes
+               (robot_id,scope,about,text,importance,shock,private,created_ms)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (robot_id, scope, about, text, int(importance), float(shock),
+             1 if private else 0, now_ms))
+        return cursor.lastrowid
+
+
+def forget_alice_notes(store, robot_id, *, chat_id=None, person=None):
+    with store.connect() as db:
+        if chat_id is not None:
+            return db.execute(
+                "DELETE FROM robot_alice_notes WHERE robot_id=? AND scope=?",
+                (robot_id, chat_id),
+            ).rowcount
+        return db.execute(
+            """DELETE FROM robot_alice_notes WHERE robot_id=?
+               AND (about=? OR instr(text, ?) > 0)""",
+            (robot_id, person, person),
+        ).rowcount
+
+
+def load_alice_self_facts(store, robot_id, *, limit=30):
+    with store.connect() as db:
+        return _rows(db.execute(
+            """SELECT id,scope,text,said,stability_days,count,private,updated_ms
+               FROM robot_alice_self_facts WHERE robot_id=?
+               ORDER BY updated_ms DESC, id DESC LIMIT ?""",
+            (robot_id, limit),
+        ))
+
+
+def replace_alice_self_facts(store, robot_id, facts):
+    with store.connect() as db:
+        db.execute("DELETE FROM robot_alice_self_facts WHERE robot_id=?", (robot_id,))
+        for item in facts:
+            db.execute(
+                """INSERT INTO robot_alice_self_facts
+                   (robot_id,scope,text,said,stability_days,count,private,updated_ms)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (robot_id, item["scope"], item["text"], item["said"],
+                 float(item.get("stability_days", 14.0)), int(item.get("count", 1)),
+                 1 if item.get("private") else 0, int(item["at_ms"])),
+            )
+
+
+def forget_alice_self_facts(store, robot_id, *, chat_id=None, person=None):
+    with store.connect() as db:
+        if chat_id is not None:
+            return db.execute(
+                "DELETE FROM robot_alice_self_facts WHERE robot_id=? AND scope=?",
+                (robot_id, chat_id),
+            ).rowcount
+        return db.execute(
+            """DELETE FROM robot_alice_self_facts WHERE robot_id=?
+               AND (instr(text, ?) > 0 OR instr(said, ?) > 0)""",
+            (robot_id, person, person),
+        ).rowcount

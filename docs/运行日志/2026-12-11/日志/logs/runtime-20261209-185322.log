@@ -1,0 +1,170 @@
+2026-12-09 18:53:28,421 WARNING annie_runtime ANNIE_CLOUD_AEC_ROBOTS=annie-a is ignored; robots.toml aec_enabled selects annie-a,annie-b,annie-small
+2026-12-09 18:53:28,444 INFO annie_runtime audio_archive_config dir=/Users/dream/Documents/zhc/python/brainv2/var/recordings keep_days=30 min_free_gb=10 pruned=-
+2026-12-09 18:53:28,919 INFO annie_runtime vision_intent_config robots=annie-a,annie-b,annie-small route=cloud deadline_ms=3500 tts=True ack=True
+2026-12-09 18:53:28,919 INFO annie_runtime vision_look_decision_config scope=cue timeout_ms=700 image=True d3_min_confidence=0.6 frames=annie-a:robot-test,annie-b:robot-test,annie-small:robot-test
+INFO:     Started server process [97767]
+INFO:     Waiting for application startup.
+2026-12-09 18:53:28,990 INFO annie_runtime runtime_event robot=annie-a kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-09 18:53:28,993 INFO annie_runtime runtime_event robot=annie-b kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-09 18:53:28,994 INFO annie_runtime runtime_event robot=annie-small kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-09 18:53:28,999 INFO annie_runtime 嘴型房间 on=roomv2 off=roomv3,roomv4 发到 ws://192.168.1.47:8090/robot/annie/reb_viseme
+2026-12-09 18:53:29,051 INFO annie_adapters.livekit_frames livekit_frames status=connecting robot=annie-a room=robot-test source=camera-a error=None
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8780 (Press CTRL+C to quit)
+2026-12-09 18:53:29,148 INFO annie_adapters room_pcm connected room=roomv4 url=ws://192.168.1.47:8090/robot/roomv4/reb_mic
+2026-12-09 18:53:29,149 INFO annie_adapters room_pcm connected room=roomv2 url=ws://192.168.1.47:8090/robot/roomv2/reb_mic
+2026-12-09 18:53:29,149 INFO annie_runtime.cloud_aec cloud_aec status=idle_no_tts processed=0 bypassed=1 missing_reference=0 receipts=0 drops=0 errors=0 receipt_age_ms=None
+2026-12-09 18:53:29,149 INFO annie_runtime runtime_event robot=annie-a kind=pcm_stream_started request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-09 18:53:29,151 INFO annie_adapters room_pcm connected room=roomv3 url=ws://192.168.1.47:8090/robot/roomv3/reb_mic
+2026-12-09 18:53:29,245 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-09 18:53:29,263 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-09 18:53:29,356 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-09 18:53:29,369 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=246 history_turns=8 instructions_chars=5244 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=0
+2026-12-09 18:53:29,377 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=253 history_turns=8 instructions_chars=5038 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=157
+2026-12-09 18:53:29,386 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-09 18:53:29,386 INFO annie_runtime.decision_route d3_decision status=ready model=d3-NVFP4 error=None
+2026-12-09 18:53:29,394 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=271 history_turns=8 instructions_chars=5729 tools=18 tool_schema_chars=11725 restored_turns=2 memory_bootstrap_chars=277
+2026-12-09 18:53:29,425 INFO livekit livekit_signaling::signal_stream:63:livekit_signaling::signal_stream - connecting to ws://192.168.1.13:7880/rtc/v1
+2026-12-09 18:53:29,470 INFO livekit livekit::rtc_engine::rtc_session:2409:livekit::rtc_engine::rtc_session - connection setup took 171 ms
+2026-12-09 18:53:29,471 INFO annie_adapters.livekit_frames livekit_frames status=waiting_track robot=annie-a room=robot-test source=camera-a error=None
+2026-12-09 18:53:29,768 INFO httpx HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:54970 - "GET / HTTP/1.1" 200 OK
+2026-12-09 18:53:29,849 INFO annie_adapters.livekit_frames livekit_frames status=connected robot=annie-a room=robot-test source=camera-a error=None
+INFO:     127.0.0.1:54970 - "GET /assets/index-UwZ5qFr2.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:54971 - "GET /assets/index-Bbsra_8U.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:54972 - "GET /favicon.ico HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54973 - "GET /apple-touch-icon.png HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54971 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/personas HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots//voices HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+2026-12-09 18:53:30,056 INFO annie_runtime 嘴型服务在线 robot=annie-a room=roomv2 heartbeat_age_ms=355
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/session HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/conversations/%E8%A1%A8%E6%83%85%E6%B5%8B%E8%AF%95?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/conversations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/social-state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/persona-instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54977 - "GET /api/robots/annie-a/actions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54977 - "GET /api/robots/annie-a/realtime/stream?after=0 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+2026-12-09 18:53:30,364 INFO annie_runtime runtime_event robot=annie-a kind=robot_head_online request_id=None source=room_audio elapsed_ms=None queue_wait_ms=None error=None
+2026-12-09 18:53:30,364 INFO annie_runtime.face_emotion face_emotion camera_route_switch trigger=annie-a(online) active=annie-a group=annie-a,annie-b,annie-small
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54978 - "GET /favicon.ico HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54979 - "GET /apple-touch-icon.png HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+2026-12-09 18:53:31,103 WARNING livekit libwebrtc::imp::video_stream:295:libwebrtc::imp::video_stream - native video stream queue overflow; dropped 1 queued frames
+2026-12-09 18:53:31,964 INFO annie_runtime.face_emotion face_emotion robot=annie-a cycle=05aaebf7e217 source=visualdata_face image=False dec_emo=neutral(0.75) emotion=neutral(moderate) mode=action action=wink_left(published_unknown) speech=none model=decision-model-preview + qwen3.8-flash d3_ms=176.7 ttft_ms=411.9 llm_ms=2592.5 latency_ms=2783.6
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/face-emotion HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+2026-12-09 18:53:32,529 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/face-emotion/frame/2c8e2d16a18e?t=1796813612530 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+2026-12-09 18:53:33,262 INFO httpx HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+2026-12-09 18:53:34,367 INFO annie_runtime.face_emotion face_emotion robot=annie-a cycle=2c8e2d16a18e source=observations_v1 image=True dec_emo=curious(0.278) emotion=curious(moderate) mode=observe action=None(none) speech=none model=d3-NVFP4 + qwen3.8-flash d3_ms=485.3 ttft_ms=731.9 llm_ms=1836.5 latency_ms=2373.2
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/face-emotion HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /health HTTP/1.1" 200 OK
+2026-12-09 18:53:36,002 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/face-emotion/frame/fc9c377b73d4?t=1796813616003 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+2026-12-09 18:53:36,407 INFO httpx HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/face-emotion HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+2026-12-09 18:53:37,731 INFO annie_runtime.face_emotion face_emotion robot=annie-a cycle=fc9c377b73d4 source=observations_v1 image=True dec_emo=curious(0.303) emotion=curious(moderate) mode=observe action=None(none) speech=none model=d3-NVFP4 + qwen3.8-flash d3_ms=493.6 ttft_ms=404.5 llm_ms=1727.5 latency_ms=2232.7
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+2026-12-09 18:53:38,557 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/face-emotion/frame/7f8554b8499d?t=1796813618558 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+2026-12-09 18:53:38,908 INFO httpx HTTP Request: POST https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/face-emotion HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+2026-12-09 18:53:40,686 INFO annie_runtime.face_emotion face_emotion robot=annie-a cycle=7f8554b8499d source=observations_v1 image=True dec_emo=curious(0.392) emotion=curious(subtle) mode=observe action=None(none) speech=none model=d3-NVFP4 + qwen3.8-flash d3_ms=489.3 ttft_ms=351.4 llm_ms=2127.8 latency_ms=2626.2
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/face-emotion HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+2026-12-09 18:53:44,273 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-09 18:53:44,274 INFO annie_runtime.face_emotion face_emotion_no_person robot=annie-a cycle=a43a0bde9710 source=observations_v1 image=True model=d3-NVFP4 latency_ms=504.2
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/face-emotion/frame/a43a0bde9710?t=1796813624274 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/face-emotion HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+2026-12-09 18:53:46,795 WARNING annie_runtime.wakeword wakeword backlog dropped (1 times)
+2026-12-09 18:53:47,426 WARNING annie_runtime runtime_event robot=annie-a kind=room_pcm_rejected request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=stale_audio
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/face-emotion HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+2026-12-09 18:53:48,217 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:54976 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54971 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54975 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54976 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54970 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54974 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK

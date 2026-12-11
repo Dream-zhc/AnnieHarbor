@@ -1,0 +1,3 @@
+{"robot_id": "annie-a", "room_id": "roomv2", "chat_id": "表情测试", "persona_id": "annie", "persona_revision": 1, "session_epoch": 368, "generation": 368, "updated_ms": 1796896594843}
+{"robot_id": "annie-b", "room_id": "roomv3", "chat_id": "phase3-chat", "persona_id": "annie", "persona_revision": 1, "session_epoch": 314, "generation": 314, "updated_ms": 1796896594845}
+{"robot_id": "annie-small", "room_id": "roomv4", "chat_id": "default", "persona_id": "annie", "persona_revision": 1, "session_epoch": 40, "generation": 40, "updated_ms": 1796896594847}

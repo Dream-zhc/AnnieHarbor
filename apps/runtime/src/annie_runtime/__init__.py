@@ -22,7 +22,7 @@ from annie_adapters import (
 from annie_adapters.playback import PLAYBACK_EVENTS as PLAYBACK_RECEIPTS
 from annie_adapters.playback import playback_receipt
 from annie_brain import FakeBrain
-from annie_brain.persona import CHAT_PREFERENCES, active_style_id
+from annie_brain.persona import CHAT_PREFERENCES, SELF_NOTES_LIMIT, active_style_id
 from annie_core import (
     AudioFormat,
     InputRejectedError,
@@ -46,6 +46,23 @@ from annie_runtime.speaker_volume import SpeakerVolume
 from annie_runtime.speech import SpeechOutput
 
 logger = logging.getLogger(__name__)
+
+
+def validate_self_notes(notes, robots) -> dict[str, str]:
+    """[self_notes] of runtime_defaults.toml: what each robot looks like and owns, per robot."""
+    if notes is None:
+        return {}
+    if not isinstance(notes, dict):
+        raise ValueError("self_notes must map a robot id to a short description")
+    result = {}
+    for robot_id, note in notes.items():
+        if robot_id not in robots:
+            raise ValueError(f"self_notes names an unknown robot: {robot_id}")
+        if not isinstance(note, str) or len(note.strip()) > SELF_NOTES_LIMIT:
+            raise ValueError(f"self_notes for {robot_id} must be text of at most {SELF_NOTES_LIMIT} characters")
+        if note.strip():
+            result[robot_id] = note.strip()
+    return result
 PERCEPTION_REPEAT_SECONDS = 5.0
 
 # Tracking frames arrive many times a second. The snapshot and event policy
@@ -365,6 +382,7 @@ class RobotRuntime:
     ):
         self.config = config
         self.recorder = recorder
+        self.audio_archive = None  # var/recordings when [recording] is on
         self.store = store
         self.ledger = ledger
         self.context_limit = context_limit
@@ -873,9 +891,16 @@ class HarborRuntime:
         realtime_key: str | None = None,
         realtime_url: str | None = None,
         realtime_model: str | None = None,
+        realtime_hotwords: dict | None = None,
+        self_notes: dict | None = None,
         realtime_socket_factory=None,
         acoustic_enabled: bool = False,
         tts_expression_enabled: bool = False,
+        tts_sounds_enabled: bool = False,
+        recording_dir: Path | None = None,
+        voice_mimic_enabled: bool = False,
+        dialect_follow_enabled: bool = False,
+        recording_keep_days: int = 7,
         tts_mixed_mode_enabled: bool = False,
         acoustic_url: str | None = None,
         acoustic_socket_factory=None,
@@ -884,6 +909,7 @@ class HarborRuntime:
         wake_followup_ms: int = 20000,
         side_talk_listen_ms: int = 120000,
         greet_known_cooldown_minutes: float = 30,
+        event_habituation: dict | None = None,
         face_api_urls: dict[str, str] | None = None,
         face_registries: dict | None = None,
         face_samples: int = 18,
@@ -946,6 +972,7 @@ class HarborRuntime:
         vision_intent_route: str = "cloud",
         vision_intent_deadline_ms: int = 3500,
         vision_intent_action_extra_ms: int = 1200,
+        vision_intent_ack: bool = False,
         vision_look_decision: dict | None = None,
         camera_frames: dict | None = None,
         livekit: dict | None = None,
@@ -955,14 +982,18 @@ class HarborRuntime:
         if (type(vision_intent_action_extra_ms) is not int
                 or not 0 <= vision_intent_action_extra_ms <= 10000):
             raise ValueError("vision_intent_action_extra_ms must be an integer between 0 and 10000")
+        if type(vision_intent_ack) is not bool:
+            raise ValueError("vision_intent_ack must be boolean")
         look_decision = {"enabled": False, "scope": "cue", "timeout_ms": 700, "image": True,
-                         **(vision_look_decision or {})}
+                         "d3_min_confidence": 0.6, **(vision_look_decision or {})}
+        d3_min = look_decision["d3_min_confidence"]
         if (type(look_decision["enabled"]) is not bool or type(look_decision["image"]) is not bool
                 or look_decision["scope"] not in {"cue", "all"}
                 or type(look_decision["timeout_ms"]) is not int
-                or not 100 <= look_decision["timeout_ms"] <= 3000):
-            raise ValueError("vision look decision needs boolean enabled/image, scope cue or all "
-                             "and timeout_ms between 100 and 3000")
+                or not 100 <= look_decision["timeout_ms"] <= 3000
+                or type(d3_min) not in (int, float) or not 0 <= d3_min <= 1):
+            raise ValueError("vision look decision needs boolean enabled/image, scope cue or all, "
+                             "timeout_ms 100..3000 and d3_min_confidence 0..1")
         if type(conversation_history_turns) is not int or not 1 <= conversation_history_turns <= 100:
             raise ValueError("conversation_history_turns must be an integer between 1 and 100")
         if type(realtime_history_turns) is not int or not 1 <= realtime_history_turns <= 50:
@@ -972,6 +1003,8 @@ class HarborRuntime:
             raise ValueError("realtime_restore_char_budget must be an integer between 1 and 12000")
         if type(tts_expression_enabled) is not bool:
             raise ValueError("tts_expression_enabled must be boolean")
+        if type(tts_sounds_enabled) is not bool:
+            raise ValueError("tts_sounds_enabled must be boolean")
         if type(tts_mixed_mode_enabled) is not bool or (tts_mixed_mode_enabled
                                                           and not tts_expression_enabled):
             raise ValueError("mixed TTS requires enabled expression parser")
@@ -1025,6 +1058,15 @@ class HarborRuntime:
             )
             for c in configs
         }
+        self.dialect_follow_enabled = bool(dialect_follow_enabled)
+        if recording_dir is not None:
+            from annie_runtime.audio_archive import AudioArchive
+
+            if type(recording_keep_days) is not int or recording_keep_days < 1:
+                raise ValueError("recording_keep_days must be a positive integer")
+            AudioArchive.prune(recording_dir, recording_keep_days)
+            for robot_id, robot in self.robots.items():
+                robot.audio_archive = AudioArchive(recording_dir, robot_id)
         # One microphone and one speaker per Room: observed, never enforced.
         self.audio_devices = {
             robot_id: RoomAudioDevices(
@@ -1062,11 +1104,18 @@ class HarborRuntime:
         self._viseme_probe = None
         self.realtime = {}
         if realtime_key:
-            from annie_adapters.realtime import DEFAULT_URL, MODEL, QwenRealtimeSocket, validate_model
+            from annie_adapters.realtime import (
+                DEFAULT_URL,
+                MODEL,
+                QwenRealtimeSocket,
+                validate_hotwords,
+                validate_model,
+            )
             from annie_adapters.realtime import realtime_url as validate_url
 
             model = validate_model(realtime_model or MODEL)
             url = validate_url(realtime_url or DEFAULT_URL, model)
+            hotwords = validate_hotwords(realtime_hotwords) if realtime_hotwords else None
             self.realtime = {
                 robot_id: RealtimeRobot(
                     robot, url=url, key=realtime_key, model=model,
@@ -1079,9 +1128,16 @@ class HarborRuntime:
                     wake_followup_ms=wake_followup_ms,
                     side_talk_listen_ms=side_talk_listen_ms,
                     expression_enabled=tts_expression_enabled and bool(tts_voice),
+                    sounds_enabled=tts_sounds_enabled and bool(tts_voice),
                 )
                 for robot_id, robot in self.robots.items() if robot.config.enabled
             }
+            for client in self.realtime.values():
+                client.hotwords = hotwords
+                client.language.dialect_follow_more = bool(dialect_follow_enabled)
+            for robot_id, note in validate_self_notes(self_notes, self.robots).items():
+                if robot_id in self.realtime:
+                    self.realtime[robot_id].self_notes = note
         if type(acoustic_enabled) is not bool:
             raise ValueError('acoustic_enabled must be boolean')
         if self.realtime:
@@ -1227,6 +1283,7 @@ class HarborRuntime:
                     from annie_runtime.cloud_aec import AecTtsPublisher
 
                     publisher = AecTtsPublisher(publisher, self.cloud_aec[robot_id])
+                client.aec = self.cloud_aec.get(robot_id)
                 client.speech = SpeechOutput(
                     client.robot, publisher, url=url, key=realtime_key,
                     voice=tts_voice, socket_factory=tts_socket_factory or QwenTtsSocket,
@@ -1239,6 +1296,7 @@ class HarborRuntime:
                     voice_publisher=self.voice_publishers.get(robot_id),
                 )
                 client.voices = self.voices
+                client.voice_mimic_enabled = bool(voice_mimic_enabled)
                 self.playback_listeners[robot_id] = (
                     RoomEventListener(
                         room_server, client.robot.config.room_id, "main",
@@ -1292,7 +1350,14 @@ class HarborRuntime:
             self.memory.on_change = self._memory_changed
         self.started = False
         self.start_time = time.time()
-        self.events = EventService(self, greet_cooldown_ms=int(greet_known_cooldown_minutes * 60_000))
+        habituation = {"enabled": False, "quiet_seconds": 120, **(event_habituation or {})}
+        if (type(habituation["enabled"]) is not bool
+                or type(habituation["quiet_seconds"]) not in (int, float)
+                or not 10 <= habituation["quiet_seconds"] <= 3600):
+            raise ValueError("event_habituation needs enabled: bool and quiet_seconds 10-3600")
+        self.events = EventService(self, greet_cooldown_ms=int(greet_known_cooldown_minutes * 60_000),
+                                   habituation=habituation["enabled"],
+                                   habit_quiet_ms=int(habituation["quiet_seconds"] * 1000))
         # "记住我/忘掉我" in conversation, on each robot's own camera service.
         self.faces = None
         registries = dict(face_registries or {})
@@ -1319,7 +1384,7 @@ class HarborRuntime:
             from annie_runtime.inner_life import InnerLifeService
 
             self.inner_life = InnerLifeService(
-                self, summarizer=inner_life_summarizer,
+                self, summarizer=inner_life_summarizer, topics_chat=inner_life_summarizer,
                 close_seconds=inner_life_close_seconds, keep_days=inner_life_keep_days)
             for client in self.realtime.values():
                 client.inner_life = self.inner_life
@@ -1411,6 +1476,7 @@ class HarborRuntime:
                 for robot_id in cameras:
                     self.realtime[robot_id].vision_intents = self.vision_intents
                     self.realtime[robot_id].vision_action_extra_ms = vision_intent_action_extra_ms
+                    self.realtime[robot_id].vision_ack = vision_intent_ack
                 # “有戴眼镜的人吗”: what the phrase rules miss goes to the decision model, with
                 # the newest LiveKit camera frame when d3 answers (user decision 11-03).
                 if look_decision["enabled"] and (self.d3 is not None or self.decision is not None):
@@ -1432,14 +1498,16 @@ class HarborRuntime:
                         self.realtime[robot_id].camera_frames = self.camera_frames.get(robot_id)
             if vision_intent_enabled:
                 # Exported logs carry no /health: say at startup who looks before answering.
-                logger.info("vision_intent_config robots=%s route=%s deadline_ms=%s tts=%s",
+                logger.info("vision_intent_config robots=%s route=%s deadline_ms=%s tts=%s ack=%s",
                             ",".join(sorted(self.vision_intents.publishers))
                             if self.vision_intents else "none",
-                            vision_intent_route, vision_intent_deadline_ms, bool(tts_voice))
+                            vision_intent_route, vision_intent_deadline_ms, bool(tts_voice),
+                            vision_intent_ack)
             if self.vision_look_decision is not None:
-                logger.info("vision_look_decision_config scope=%s timeout_ms=%s image=%s frames=%s",
+                logger.info("vision_look_decision_config scope=%s timeout_ms=%s image=%s "
+                            "d3_min_confidence=%s frames=%s",
                             look_decision["scope"], look_decision["timeout_ms"],
-                            look_decision["image"],
+                            look_decision["image"], look_decision["d3_min_confidence"],
                             ",".join(f"{robot_id}:{getattr(item, 'room_name', '?')}"
                                      for robot_id, item in sorted(self.camera_frames.items()))
                             or "none")
@@ -1898,6 +1966,9 @@ class HarborRuntime:
         self.room_monitors[robot_id].on_sam(message, timing=timing)
         if mouth:
             speech.on_mouth_script(message)
+        if (message.get("type") == "language_id" and client is not None
+                and client.language.dialect_follow_more):
+            client.accept_language_id(message)
 
     def _room_visual_event(self, robot_id, message):
         monitor = self.room_monitors[robot_id]
@@ -1978,6 +2049,8 @@ class HarborRuntime:
         client = self.realtime.get(robot_id)
         if client is not None:
             client.memory_changed()
+        if self.inner_life is not None:
+            self.inner_life.memory_changed(robot_id)
 
     async def _warm_decision(self):
         try:
@@ -2075,6 +2148,9 @@ class HarborRuntime:
 
     async def close(self):
         await self.process_probe.close()
+        for robot in self.robots.values():
+            if robot.audio_archive is not None:
+                robot.audio_archive.close()
         for aec in self.cloud_aec.values():
             aec.close()
         if self._viseme_probe is not None:
@@ -2556,6 +2632,20 @@ class HarborRuntime:
         if robot_id not in self.memory.robot_ids:
             raise RobotUnavailableError("robot memory not enabled")
         return await self.memory.restore(robot_id, persona_id, ident, version)
+
+    async def memory_summary(self, robot_id, persona_id):
+        if self.memory is None:
+            return {"status": "not_configured"}
+        if robot_id not in self.memory.robot_ids:
+            raise RobotUnavailableError("robot memory not enabled")
+        return {"status": "ready", **await self.memory.summary(robot_id, persona_id)}
+
+    async def memory_summary_refresh(self, robot_id, persona_id):
+        if self.memory is None:
+            raise RobotUnavailableError("memory not configured")
+        if robot_id not in self.memory.robot_ids:
+            raise RobotUnavailableError("robot memory not enabled")
+        return {"status": "ready", **await self.memory.refresh_summary(robot_id, persona_id)}
 
     def memory_insight(self, robot_id):
         """Recent recalls, consolidation runs and the recap, for the workbench."""

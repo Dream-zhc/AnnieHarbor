@@ -53,6 +53,9 @@ def motion_options(motions: dict, environ) -> dict | None:
     if not 0 <= per_reply <= 6:
         raise ValueError("[motions].per_reply must be between 0 and 6")
     return {"listening": bool(motions.get("listening", True)),
+            "pauses": bool(motions.get("pauses", True)),
+            "waiting": bool(motions.get("waiting", True)),
+            "keep_listening": bool(motions.get("keep_listening", True)),
             "speaking": bool(motions.get("speaking", True)),
             "reactions": bool(motions.get("reactions", True)),
             "per_reply": per_reply}
@@ -284,12 +287,15 @@ def vision_intent_options(vision: dict, environ, robot_ids=()) -> dict:
         "vision_intent_route": str(intent.get("route", "cloud")),
         "vision_intent_deadline_ms": int(intent.get("deadline_ms", 3500)),
         "vision_intent_action_extra_ms": int(intent.get("action_receipt_extra_ms", 1200)),
+        "vision_intent_ack": environ.get(
+            "ANNIE_VISION_ACK_ENABLED", "1" if intent.get("ack", False) else "0") == "1",
         "vision_look_decision": {
             "enabled": environ.get("ANNIE_VISION_LOOK_DECISION_ENABLED",
                                    "1" if decision.get("enabled", False) else "0") == "1",
             "scope": decision.get("scope", "cue"),
             "timeout_ms": int(decision.get("timeout_ms", 700)),
             "image": decision.get("image", True),
+            "d3_min_confidence": float(decision.get("d3_min_confidence", 0.6)),
         },
         "livekit": ({"url": url, "api_key": key, "api_secret": secret, "rooms": rooms,
                      "source": environ.get("ANNIE_EXHIBIT_LIVEKIT_SOURCE", "").strip() or "camera-a"}
@@ -384,6 +390,7 @@ def main():
     )
     motions = motion_options(runtime_defaults.get("motions", {}), os.environ)
     robots = load_robots(root / "config/robots.toml")
+    recording = runtime_defaults.get("recording", {})
     runtime = HarborRuntime(
         robots,
         database,
@@ -405,6 +412,7 @@ def main():
         side_talk_listen_ms=int(runtime_defaults["duplex"].get("side_talk_listen_ms", 120000)),
         greet_known_cooldown_minutes=float(
             runtime_defaults["vision"].get("greet_known_cooldown_minutes", 30)),
+        event_habituation=dict(runtime_defaults.get("events", {}).get("habituation", {})),
         face_api_urls=dict(runtime_defaults["vision"].get("face", {}).get("api_urls", {})),
         face_samples=int(runtime_defaults["vision"].get("face", {}).get("samples", 18)),
         cloud_aec_robots=(tuple(item.strip() for item in os.environ.get(
@@ -415,9 +423,22 @@ def main():
         realtime_url=os.environ.get("ANNIE_REALTIME_URL") or None,
         realtime_model=(os.environ.get("ANNIE_REALTIME_MODEL")
                         or provider_defaults.get("realtime", {}).get("model") or None),
+        realtime_hotwords=dict(provider_defaults.get("realtime", {}).get("hotwords", {})),
+        self_notes=runtime_defaults.get("self_notes"),
         acoustic_enabled=os.environ.get("ANNIE_ACOUSTIC_SIDECAR_ENABLED", "0") == "1",
         acoustic_url=os.environ.get("ANNIE_ACOUSTIC_SIDECAR_URL") or None,
         tts_expression_enabled=os.environ.get("ANNIE_TTS_EXPRESSION_ENABLED", "0") == "1",
+        tts_sounds_enabled=os.environ.get("ANNIE_TTS_SOUNDS_ENABLED", "1") == "1",
+        recording_dir=(root / "var/recordings" if os.environ.get(
+            "ANNIE_RECORDING_ENABLED", "1" if recording.get("enabled", False) else "0") == "1"
+            else None),
+        recording_keep_days=int(recording.get("keep_days", 7)),
+        dialect_follow_enabled=os.environ.get(
+            "ANNIE_DIALECT_FOLLOW_ENABLED",
+            "1" if runtime_defaults.get("dialect_follow", {}).get("enabled", False) else "0") == "1",
+        voice_mimic_enabled=os.environ.get(
+            "ANNIE_VOICE_MIMIC_ENABLED",
+            "1" if runtime_defaults.get("voice_mimic", {}).get("enabled", False) else "0") == "1",
         tts_mixed_mode_enabled=os.environ.get("ANNIE_TTS_MIXED_MODE_ENABLED", "0") == "1",
         tts_voice=(
             provider_defaults["tts"]["qwen_audio"]["voice"]

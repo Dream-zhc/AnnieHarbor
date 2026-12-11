@@ -8,11 +8,43 @@ base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 chat_completions_url = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 
 # Realtime 主脑（ASR/smart_turn/对话/Function Calling）。ANNIE_REALTIME_MODEL 可临时覆盖。
-# 只允许同一 wire 协议族：qwen-audio-3.0-realtime-flash / 3.0-realtime-plus / 3.1-realtime-plus。
-# 2026-10-13 实测：语音首响与 3.0-flash 持平，上下文与工具使用更好；文字输入首字慢约150ms。
-# 回退只需改回 qwen-audio-3.0-realtime-flash。证据见 docs/开发记录/2026-10-13/。
+# 只允许同一 wire 协议族：qwen-audio-3.0-realtime-flash / 3.0-realtime-plus / 3.1-realtime-flash / 3.1-realtime-plus。
+# 2026-10-13 实测 3.1-plus：语音首响与 3.0-flash 持平，上下文与工具使用更好；证据见 docs/开发记录/2026-10-13/。
+# 2026-11-20 3.1-plus 额度用完时临时换过 3.1-flash（完整会话与工具调用实测正常），额度恢复后按用户决定改回 plus；
+# 再遇到 Allocated quota exceeded，把下面改成 qwen-audio-3.1-realtime-flash 即可。
 [realtime]
 model = "qwen-audio-3.1-realtime-plus"
+
+# 即时热词（2026-11-19）：只让输入转写更容易认对这些词（唤醒判断、退下/方言/性格等规则吃的是转写），
+# 不改变实时模型自己听到的内容。普通热词权重 1–5，50 为超级热词（最多 50 个）；人名可按需加。
+[realtime.hotwords]
+"小安妮" = 5
+"毒舌" = 3
+"机灵" = 3
+"高冷" = 3
+"温柔" = 3
+"普通话" = 3
+"粤语" = 3
+"广东话" = 3
+"重庆话" = 3
+"东北话" = 3
+"甘肃话" = 3
+"贵州话" = 3
+"浙江话" = 3
+"河北话" = 3
+"河南话" = 3
+"湖北话" = 3
+"湖南话" = 3
+"江西话" = 3
+"宁波话" = 3
+"宁夏话" = 3
+"青岛话" = 3
+"陕西话" = 3
+"山西话" = 3
+"山东话" = 3
+"上海话" = 3
+"四川话" = 3
+"云南话" = 3
 
 # 决策模型（TypeSafe System One）：判断“是不是对机器人说的”、自发表情。
 # prefer = "d3"：自建 d3-NVFP4 能答就用它（对话对象 + 表情）；未配置、云机未开、预热中或出错时
@@ -67,15 +99,16 @@ timeout_sec = 4.0
 
 # 一段对话结束后，把它写成小安妮“今天的经历”里的一句摘要，同时记下/了结待续话题；每晚反思也用它。
 # 不在回复链路上。2026-10-26 实测：qwen-flash 常把“还在准备”误判为已了结（6 次错 5 次），
-# qwen3.8-flash 同样输入 4/4 全对。
+# qwen3.8-plus 同样输入 4/4 全对。
+# 2026-11-18：当前密钥调 qwen3.8-plus 返回 404 model_not_found，日记和记忆整理一直在失败，改用 qwen3.8-max-0902。
 [llm.diary]
-model = "qwen3.8-flash"
+model = "qwen3.8-max-0902"
 timeout_ms = 8000
 
-# 长期记忆：一段对话安静下来后整理记忆（新增/合并/标记过时），以及把滑出窗口的几轮压成前情。
-# 都不在回复链路上；每句话的召回在本地做，不调模型，也不再用向量（2026-11-03 改版）。
+# 长期记忆：一段对话安静下来后整理记忆（新增/合并/标记过时），把滑出窗口的几轮压成前情，
+# 以及把记得的事写成一段记忆摘要。都不在回复链路上；每句话的召回在本地做，不调模型，也不再用向量（2026-11-03 改版）。
 [memory]
-model = "qwen3.8-flash"
+model = "qwen3.8-max-0902"
 
 [tts]
 provider = "qwen_audio"

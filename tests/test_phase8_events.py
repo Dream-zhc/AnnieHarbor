@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from annie_brain.event_policy import EventPolicy
 from annie_core import NormalizedEvent, RobotConfig
 from annie_runtime import HarborRuntime
@@ -127,6 +128,98 @@ def test_event_realtime_isolation_and_waiting(tmp_path):
     asyncio.run(exercise())
 
 
+def contact_runtime(tmp_path, body):
+    async def exercise():
+        FakeSocket.instances.clear()
+        rt = HarborRuntime([RobotConfig("a", room_id="roomv2")], tmp_path / "contact.db",
+                           realtime_key="fake", realtime_socket_factory=FakeSocket)
+        rt.bind_input_source("room:roomv2:main-event", ["a"])
+        await rt.start()
+        try:
+            for _ in range(100):
+                if rt.realtime["a"].ready:
+                    break
+                await asyncio.sleep(.01)
+            assert rt.realtime["a"].ready
+            await body(rt, rt.realtime["a"])
+        finally:
+            await rt.close()
+
+    asyncio.run(exercise())
+
+
+async def settled(rows, status, steps=100):
+    for _ in range(steps):
+        if rows[-1]["status"] == status:
+            return True
+        await asyncio.sleep(.01)
+    return False
+
+
+def creates(client):
+    return [item for item in client.socket.outbound if item["type"] == "response.create"]
+
+
+def test_a_touch_cuts_her_own_reply_short_at_once(tmp_path):
+    async def body(rt, client):
+        client._create_turn("给我讲个很长的故事")
+        story = client.turn_id
+        rt.dispatch_room_event("room:roomv2:main-event", touch())
+        rows = rt.external_events("a")["events"]
+        assert await settled(rows, "submitted_unknown")
+        assert rows[-1]["interrupted"] is True
+        assert any(event["kind"] == "turn.done" and event["turn_id"] == story
+                   and event["status"] == "cancelled" and event["cancel_source"] == "external_event"
+                   for event in client.events)
+        assert client.robot.cached_turn(client.turn_id)["turn_source"] == "external"
+        assert len(creates(client)) == 1
+
+    contact_runtime(tmp_path, body)
+
+
+def test_her_reply_to_an_earlier_event_and_the_users_words_are_not_cut(tmp_path):
+    async def body(rt, client):
+        client._create_turn("【外部事件，非用户发言】有人摸了你的头", source="external")
+        rt.dispatch_room_event("room:roomv2:main-event", touch(sensor="arm"))
+        rows = rt.external_events("a")["events"]
+        await asyncio.sleep(.03)
+        assert (rows[-1]["status"], rows[-1]["reason"]) == ("waiting", "model_busy")
+        client._finish("completed")
+        assert await settled(rows, "submitted_unknown")
+        assert "interrupted" not in rows[-1]
+        client._finish("completed")
+        client.speech_active = True
+        rt.dispatch_room_event("room:roomv2:main-event", touch("touch-3", sensor="back"))
+        await asyncio.sleep(.03)
+        latest = rt.external_events("a")["events"][-1]
+        assert (latest["event_id"], latest["status"], latest["reason"]) == (
+            "touch-3", "waiting", "model_busy")
+        assert len(creates(client)) == 1
+
+    contact_runtime(tmp_path, body)
+
+
+def test_provider_refusal_while_someone_speaks_keeps_the_session_and_retries(tmp_path):
+    async def body(rt, client):
+        rt.dispatch_room_event("room:roomv2:main-event", touch())
+        rows = rt.external_events("a")["events"]
+        assert await settled(rows, "submitted_unknown")
+        socket, refused_turn = client.socket, client.turn_id
+        await client.handle({"type": "error", "error": {
+            "code": "invalid_value", "message": "Cannot create response while user is speaking.",
+            "event_id": creates(client)[0]["event_id"]}}, client.robot.generation)
+        assert client.ready and client.socket is socket
+        assert client.turn_id != refused_turn
+        assert (rows[-1]["status"], rows[-1]["reason"]) == ("waiting", "user_speaking")
+        assert await settled(rows, "submitted_unknown")
+        assert len(creates(client)) == 2 and rows[-1]["retries"] == 1
+        with pytest.raises(RuntimeError):
+            await client.handle({"type": "error", "error": {
+                "code": "invalid_value", "message": "something else"}}, client.robot.generation)
+
+    contact_runtime(tmp_path, body)
+
+
 def test_radar_too_close_replies_once_then_cools_down(tmp_path):
     packet = {
         "type": "pressure", "sensor_type": "pressure", "id": 5,
@@ -162,10 +255,10 @@ def test_radar_too_close_replies_once_then_cools_down(tmp_path):
             client = rt.realtime["a"]
             assert sum(item["type"] == "response.create" for item in client.socket.outbound) == 1
             prompt = client.robot.cached_turn(client.turn_id)["external_prompt"]
-            assert "靠得很近" in prompt
+            assert "离得很近" in prompt
             assert "当前的性格" in prompt
-            assert "正在进行的对话" not in prompt and "不要借机把话题拉回" in prompt
-            assert "固定套话" in prompt
+            assert "正在进行的对话" not in prompt and "不借机拉回之前的话题" in prompt
+            assert "说你的反应" in prompt
             assert "请对方稍微退开" not in prompt
             assert "非用户发言" in prompt
             rt.dispatch_room_event("room:roomv2:main-event", packet)
@@ -189,9 +282,9 @@ def test_body_and_gas_sensors_reply_once_per_stimulus():
     press = route("sensor.pressure", {"id": 1, "name": "额头", "level": 1}, now)
     assert press["decision"] == "need_response"
     assert "轻轻碰了你的额头" in press["prompt"]
-    assert "传感器" in press["prompt"] and "不要执行物理动作" in press["prompt"]
+    assert "传感器" in press["prompt"] and "不执行物理动作" in press["prompt"]
     # Persona carries the reply; the prompt gives no reaction menu to copy.
-    assert "当前性格" in press["prompt"] and "说给碰你的人" in press["prompt"]
+    assert "当前的性格" in press["prompt"] and "对碰你的人说你的反应" in press["prompt"]
     assert "好奇" not in press["prompt"] and "喊轻点" not in press["prompt"]
     # Held at 1 Hz: one reply only, until release or a 3 s quiet gap.
     assert route("sensor.pressure", {"id": 1, "level": 3}, now + 1000)["reason"] == "sensor_held"
@@ -206,8 +299,8 @@ def test_body_and_gas_sensors_reply_once_per_stimulus():
 
     gas = route("sensor.gas", {"level": 1}, now)
     assert gas["decision"] == "need_response"
-    assert "一股气味" in gas["prompt"] and "不要编造" in gas["prompt"]
-    assert "当前性格" in gas["prompt"] and "不要再说一遍" in gas["prompt"]
+    assert "一股气味" in gas["prompt"] and "不猜它是什么味" in gas["prompt"]
+    assert "当前的性格" in gas["prompt"] and "说你闻到之后的反应" in gas["prompt"]
     # A lingering smell is re-reported every 1-5 s: one reply until 10 s quiet.
     for at in (2000, 6000, 10_500, 15_000):
         assert route("sensor.gas", {"level": 1}, now + at)["reason"] == "sensor_held"

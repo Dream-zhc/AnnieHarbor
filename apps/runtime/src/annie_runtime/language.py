@@ -131,15 +131,28 @@ DIALECT_MARKERS = (
     ('zh', 'henan', re.compile(r'中不中|弄啥嘞|弄啥咧|可中|恁(?!地)|夜儿个|美得很嘞')),
     ('zh', 'shaanxi', re.compile(r'嫽|咥|谝闲传|么麻达|美滴很|哈怂|额们|额滴')),
 )
+# More dialects the TTS can speak (11-20), only with [dialect_follow] on, so the default
+# behaviour does not change before real dialect speakers have been tested.
+EXTRA_DIALECT_MARKERS = (
+    ('zh', 'dongbei', re.compile(r'咋整|嘎哈|唠嗑|埋汰|嘚瑟|嘎达|旮旯|瞅啥|整挺好|波棱盖|老鼻子')),
+    ('zh', 'shandong', re.compile(r'杠赛|拉呱|俺寻思|夜来个|齁咸|齁甜')),
+    ('zh', 'shanghai', re.compile(r'侬|阿拉|好伐|对伐|是伐|晓得伐|结棍|白相|辰光|老灵|搿个|伊拉')),
+    ('zh', 'hunan', re.compile(r'么子|伢子|妹陀|霸得蛮|咯个')),
+)
 # A dialect heard by its words keeps being followed this long after the last one.
 DIALECT_FOLLOW_SECONDS = 120
+# FireRedLID groups (Windows sidecar) the TTS can speak; north/min/mandarin are not a
+# follow: “北方官话” could be 东北、陕西、河南… and the TTS has no 闽南话.
+LID_DIALECTS = {'zh yue': ('yue', 'cantonese'), 'zh wu': ('zh', 'shanghai'),
+                'zh xinan': ('zh', 'sichuan'), 'zh xiang': ('zh', 'hunan')}
+LID_MIN_CONFIDENCE = .9  # wrong ones were .97+ too (11-20), so two in a row is the real gate
 
 
-def dialect_marker(text):
+def dialect_marker(text, *, extra=False):
     """(language, dialect, word) for the first dialect-only word, else None."""
     if not isinstance(text, str) or re.search(r'[“”‘’「」"\']|翻译|引用', text):
         return None
-    for language, dialect, pattern in DIALECT_MARKERS:
+    for language, dialect, pattern in DIALECT_MARKERS + (EXTRA_DIALECT_MARKERS if extra else ()):
         match = pattern.search(text)
         if match:
             return language, dialect, match.group(0)
@@ -155,6 +168,9 @@ def validate_language(language, dialect):
 
 
 CHAT_SCOPE = re.compile(r'(?i)chat|(?:本|这个|当前|这次|这段)(?:会话|对话|聊天)')
+_SWITCH_VERBS = frozenset({'说回', '讲回', '改成', '改用', '改回', '换成', '换到', '换回',
+                           '切换', '切换到', '切换成', '切到', '切成', '切回'})
+_CHAT_LASTING = re.compile(r'继续|接下来|从现在|之后|后面都|[跟和陪]我(?:聊|说话|讲话)|都用|都说|都讲')
 ROBOT_SCOPE = re.compile(r'以后|今后|往后|一直|永远|所有会话|全局|这台机器人')
 # What may surround a request that only says how to talk (“小安妮，用河南话跟我说话吧”).
 # Anything left over is content for this one reply: “用陕西话说一句话”.
@@ -168,8 +184,23 @@ _MANNER_WORDS = re.compile(
 # Negations, ability questions, translation/quoting. 能不能/要不要/可不可以
 # are requests, not negations: “能不能用粤语说”.
 _NOT_A_REQUEST = re.compile(
-    r'(?<!要)不要|别(?:用|说|讲)|不用|(?<!能)不能|不想|会说.*[吗么?？]|翻译|引用'
-    r'|怎么(?:说|讲|念|读|写)|咋(?:说|讲|念)|什么意思|啥意思|叫什么|叫啥|[“”‘’「」"\']')
+    r'(?<!要)不要|别(?:用|说|讲)|不用|(?<!能)不能|不想|会说.*[吗么?？]'
+    r'|(?:会|能|可以)(?:说|讲)[^，。！？!?个段句首点些]{0,6}[吗么?？]|翻译|引用'
+    r'|怎么(?:说|讲|念|读|写)|咋(?:说|讲|念)|什么意思|啥意思|叫什么|叫啥')
+_QUOTE_SPAN = re.compile(r'“[^”]*”|‘[^’]*’|「[^」]*」|"[^"]*"|\'[^\']*\'')
+_ENGLISH_NAME_PATTERN = '|'.join(_ENGLISH_NAMES)
+# Long rambling talks (“…比如说我在说汉语…”) are too ambiguous for a phrase regex;
+# keep the fast path for crisp commands and let the decision model judge long turns.
+LANGUAGE_FAST_MAX_CHARS = 40
+
+
+def _language_quoted(text):
+    """True only when a language name itself sits inside quotes (not an unrelated quoted word)."""
+    for span in _QUOTE_SPAN.finditer(text):
+        chunk = span.group(0)
+        if re.search(_NAME_PATTERN, chunk) or re.search(rf'\b(?:{_ENGLISH_NAME_PATTERN})\b', chunk, re.I):
+            return True
+    return False
 
 
 def _manner_only(text, match):
@@ -185,13 +216,13 @@ def named_languages(text):
 
 def unplaced_language_mention(text):
     """A named language the phrase rules can neither place nor rule out:
-    “粤语聊天”“整点河南话”. The decision model judges it."""
-    if (not isinstance(text, str) or _NOT_A_REQUEST.search(text)
+    “粤语聊天”“整点河南话”, or a long narrative naming a language. The decision model judges it."""
+    if (not isinstance(text, str) or _NOT_A_REQUEST.search(text) or _language_quoted(text)
             or explicit_language_request(text) or explicit_language_stop(text)
             or explicit_language_clear(text)):
         return None
-    match = re.search(_NAME_PATTERN, text)
-    return NAMES[match[0]] if match else None
+    matches = list(re.finditer(_NAME_PATTERN, text))
+    return NAMES[matches[-1][0]] if matches else None
 
 
 def stop_covers(stop, language, dialect):
@@ -216,11 +247,14 @@ def explicit_language_stop(text):
 def explicit_language_request(text):
     """Conservative current-user command matcher, not a location/dialect classifier.
 
-    scope: chat/robot when named; a request that only says how to talk
-    (“用河南话说话”“说粤语吧”) holds for this chat (user decision 10-22);
-    one with content (“用陕西话说一句话”“陕西话介绍一下自己”) is this turn only.
+    scope: chat/robot when named; a request that only says how to talk holds for this
+    chat only with 继续/切换/跟我聊 and the like (“切换普通话”“用东北话跟我聊”);
+    bare (“你用陕西话”“说粤语吧”) or with content (“陕西话介绍一下自己”) it is this
+    turn only (user decision 11-20, replacing 10-22). Long utterances (>40 chars) are
+    left to the decision model via unplaced_language_mention instead of regex matching.
     """
-    if not isinstance(text, str) or _NOT_A_REQUEST.search(text):
+    if (not isinstance(text, str) or len(text.strip()) > LANGUAGE_FAST_MAX_CHARS
+            or _NOT_A_REQUEST.search(text) or _language_quoted(text)):
         return None
     lang = '|'.join(_ENGLISH_NAMES)
     english = re.search(
@@ -241,7 +275,7 @@ def explicit_language_request(text):
     # 来 needs a measure word: “原来英语这么难” is no request.
     modifier = r'(?:(?:正宗|地道|自然|标准|纯正)的)?\s*'
     measure = r'(?:个|一个|段|一段|句|一句|两句|几句|首|一首|点|一点|些)'
-    match = re.search(r'(?:(说回|讲回|用|说|讲|唱|改成|改用|改回|换成|换到|换回|切换到|切换成|切到|切成|切回)\s*'
+    match = re.search(r'(?:(说回|讲回|用|说|讲|唱|改成|改用|改回|换成|换到|换回|切换到|切换成|切到|切成|切回|切换)\s*'
                       + modifier + '(' + measure + r')?|(来)\s*' + measure + r'\s*' + modifier + r')\s*('
                       + _NAME_PATTERN + ')', text)
     if match:
@@ -256,11 +290,12 @@ def explicit_language_request(text):
                           text)
         if not match:
             return None
-        name, one_off = match[1], True
+        name, one_off, verb = match[1], True, None
     language, dialect = NAMES[name]
     scope = ('chat' if CHAT_SCOPE.search(text)
              else 'robot' if ROBOT_SCOPE.search(text)
-             else 'chat' if not one_off and _manner_only(text, match)
+             else 'chat' if not one_off and (_CHAT_LASTING.search(text) or (
+                 verb in _SWITCH_VERBS and _manner_only(text, match)))
              else 'turn')
     return dict(language=language, dialect=dialect, scope=scope)
 
@@ -311,6 +346,7 @@ class ReplyLanguageState:
         self.revision = 0
         self.confirmed_revision = -1
         self.styles = OrderedDict()
+        self.dialect_follow_more = False  # [dialect_follow]: extra words + FireRedLID; survives reset
         self.reset({})
 
     def reset(self, identity):
@@ -319,6 +355,7 @@ class ReplyLanguageState:
         self.typed_observation = None
         self.asr_text_observation = None
         self.asr_dialect = None
+        self._lid_recent = []
         self.candidate = None
         self.first_pending = False
         self.last_candidate = None
@@ -326,6 +363,7 @@ class ReplyLanguageState:
         self.style_request = {}
         self.intent = None
         self._intent_emotion_pending = False
+        self._intent_once = False
         self.response = None
         self.application = 'unknown'
         self.last_decision = None
@@ -400,6 +438,7 @@ class ReplyLanguageState:
             self.last_candidate = None
             self.first_pending = False
             self.seen_candidates.clear()
+            self._lid_recent.clear()
         self.last_activity = time.monotonic()
         self.observation = {**observation, 'dialect': 'unknown', 'dialect_candidate': None,
                             'dialect_confidence': None, 'evidence_level': 'asr_language'}
@@ -464,7 +503,7 @@ class ReplyLanguageState:
         if request:
             self.asr_dialect = None
             return
-        found = dialect_marker(text)
+        found = dialect_marker(text, extra=self.dialect_follow_more)
         if not found:
             return
         language, dialect, word = found
@@ -476,6 +515,39 @@ class ReplyLanguageState:
             self.candidate = dict(language=language, dialect=dialect, source='asr_lexicon')
             self.last_candidate = pair
             self.first_pending = pair not in self.seen_candidates
+
+    def hear_lid(self, label, confidence):
+        """FireRedLID heard this sentence's dialect group (11-20). Two sentences in a row of a
+        group the TTS can speak are followed like a dialect word; two of Mandarin end it.
+        Explicit requests and dialect words in her own text win."""
+        if not self.dialect_follow_more or self.explicit or not isinstance(label, str):
+            return False
+        if type(confidence) not in (int, float) or confidence < LID_MIN_CONFIDENCE:
+            return False
+        self._lid_recent = (self._lid_recent + [label])[-2:]
+        if len(self._lid_recent) < 2 or self._lid_recent[0] != label:
+            return False
+        heard = self.asr_dialect if self._dialect_followed() else None
+        pair = LID_DIALECTS.get(label)
+        if pair is None:
+            if label == 'zh mandarin' and heard and heard['source'] == 'acoustic_lid':
+                self.asr_dialect = None
+                self._refresh_revision()
+                return True
+            return False
+        if heard and heard['source'] == 'asr_lexicon' and (heard['language'], heard['dialect']) != pair:
+            return False
+        changed = not (heard and (heard['language'], heard['dialect']) == pair)
+        self.asr_dialect = {'language': pair[0], 'dialect': pair[1],
+                            'evidence': f'{label} {confidence:.2f}', 'source': 'acoustic_lid',
+                            'evidence_level': 'acoustic_inference', 'at': time.monotonic()}
+        if changed:
+            # same path as a dialect word: the voice may follow before the prompt is confirmed
+            self.candidate = dict(language=pair[0], dialect=pair[1], source='asr_lexicon')
+            self.last_candidate = pair
+            self.first_pending = pair not in self.seen_candidates
+            self._refresh_revision()
+        return changed
 
     def _dialect_followed(self):
         heard = self.asr_dialect
@@ -518,6 +590,9 @@ class ReplyLanguageState:
         self.intent = dict(language=language, dialect=dialect, emotion=emotion,
                            source='llm_inferred' if evidence else 'llm_early', reason=reason[:120])
         self._intent_emotion_pending = self.response is None or self.active_turn_id in self.locked_turns
+        explicit = self.explicit or {}
+        self._intent_once = bool(confirmed and explicit.get('scope') == 'turn'
+                                 and (explicit.get('language'), explicit.get('dialect')) == (language, dialect))
         pair = (language, dialect)
         if evidence and pair != self.last_candidate:
             self.candidate = dict(self.intent)
@@ -536,8 +611,21 @@ class ReplyLanguageState:
             self.application = 'next_turn'
         self._refresh_revision()
 
+    def mark_serious(self):
+        """Decision-model safety valve: keep laughs/banter out of this turn's reply."""
+        previous_hint = self.instruction_hint()
+        self.serious_context = True
+        if self.response is not None:
+            self.response['serious'] = True
+        if self.active_turn_id in self.styles:
+            self.styles[self.active_turn_id]['serious'] = True
+        self._refresh_revision()
+        return previous_hint != self.instruction_hint()
+
     def instruction_hint(self):
         selected = self.selection()
+        serious_note = ('\n【严肃倾诉】用户正在倾诉难过、困难或求助，认真温柔接住，'
+                        '不开玩笑，不发笑声标记。' if self.serious_context else '')
         if (not self.observation and not self.typed_observation and not any(self.preferences.values())
                 and not self.explicit and not self.style_request and not self.intent
                 and not self.candidate and not self._dialect_followed()):
@@ -546,7 +634,8 @@ class ReplyLanguageState:
                     '这一轮整句是外语时就用该语言回答，不要改用中文点评。'
                     '根据语境与人格安排重音与标点节奏，'
                     '不写情绪标签/JSON/旁白；明确情绪要求优先。'
-                    'select_reply_style可选提前提出具体语气，不必每轮调用，不等待工具再开口。')
+                    'select_reply_style可选提前提出具体语气，不必每轮调用，不等待工具再开口。'
+                    + serious_note)
         saved = {'chat_preference': '本会话', 'robot_preference': '这台机器人'}.get(selected['source'])
         lasting = self.explicit and self.explicit.get('scope') in {'chat', 'robot'}
         # The model follows a name, not a code: 10/22 “ru” alone kept Chinese replies.
@@ -562,8 +651,9 @@ class ReplyLanguageState:
                    if lasting else '')
                 + ('；当前用户用此语种交流，优先用对应语种自然回答；不因历史中文回复改回中文'
                    if selected['source'] in {'typed_text', 'asr_text_heuristic'} else '')
-                + ('；用户正用这种方言说话（说了“' + self.asr_dialect['evidence']
-                   + '”），用它地道的口语词回答，不要只换一两个词'
+                + ('；用户正用这种方言说话（' + ('听口音判断' if self.asr_dialect['source'] == 'acoustic_lid'
+                                              else '说了“' + self.asr_dialect['evidence'] + '”')
+                   + '），用它地道的口语词回答，不要只换一两个词'
                    if selected['source'] == 'asr_lexicon' and self.asr_dialect else '')
                 + ('；新候选首次跟随一句，之后按语境自然延续或恢复默认' if self.first_pending else '')
                 + ('；最近观察=' + self.candidate['language'] + '/' + self.candidate['dialect']
@@ -574,7 +664,8 @@ class ReplyLanguageState:
                 + ('。' if saved or lasting else '；这一轮整句是外语时仍用该语言回答。')
                 + '输入情绪只供温和回应参考。'
                 + '仅当前用户明确要求保存/清除Chat或机器人语言偏好时调用对应工具，成功才说已保存。'
-                + '可选select_reply_style供有证据的方言推断/语境选择，不必每轮调用，不等待工具再开口。')
+                + '可选select_reply_style供有证据的方言推断/语境选择，不必每轮调用，不等待工具再开口。'
+                + serious_note)
 
     def confirm(self, revision):
         if revision == self.revision:
@@ -640,6 +731,8 @@ class ReplyLanguageState:
         self.explicit = None
         self.style_request = {}
         self.serious_context = False
+        if self._intent_once:
+            self.intent, self._intent_once = None, False
         if not self._intent_emotion_pending:
             # Language can naturally continue; a consumed acting intent cannot
             # pin unrelated later replies to the same sadness/excitement.

@@ -3,11 +3,13 @@
 import asyncio
 import base64
 import copy
+import io
 import json
 import logging
 import math
 import re
 import time
+import wave
 from collections import deque
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -31,11 +33,14 @@ from annie_brain.decision_policy import (
     LOOK_DIRECTIONS,
     LOOK_SCRIPTS,
     REPEAT_QUESTION,
+    SERIOUS_CONTEXT_QUESTION,
+    SLEEP_REQUEST_QUESTION,
     WAKE_NAME,
     addressee_prompt,
     addressee_state,
     addressee_verdict,
     asks_to_look,
+    explicit_expression,
     explicit_motion,
     expression_choice,
     expression_question,
@@ -53,6 +58,8 @@ from annie_brain.decision_policy import (
     pick_anchor,
     repeat_state,
     reply_likeness,
+    serious_cue,
+    turn_intent_state,
     voice_switch_question,
 )
 from annie_brain.dialogue import DialogueState
@@ -73,6 +80,7 @@ from annie_brain.persona import (
     style_named,
 )
 from annie_brain.recap import recap_hint
+from annie_brain.topics import BLAND_NOTE, is_bland
 from annie_core import RobotUnavailableError
 from annie_core.speech_style import apply_persona_tone
 
@@ -93,8 +101,16 @@ from annie_runtime.language import (
 from annie_runtime.name_guard import PAST_PERSON, NameGuard
 from annie_runtime.presence import DialoguePresence, canonical_wake_call
 from annie_runtime.repeat_guard import RepeatGuard, asked_again
+from annie_runtime.self_echo import sounds_like_her
 from annie_runtime.speaker_volume import VOLUME_MIN, volume_target
-from annie_runtime.speech_expression import EXPRESSION_HINT, ExpressionStream, StageDirections
+from annie_runtime.speech_expression import (
+    EXPRESSION_HINT,
+    ExpressionStream,
+    SoundMarks,
+    StageDirections,
+    without_sounds,
+)
+from annie_runtime.voice_timing import VoiceTiming, ms_between
 from annie_runtime.wakeword import WAKE_ADDRESS_INSTRUCTIONS, WakeAdmission
 
 logger = logging.getLogger(__name__)
@@ -122,6 +138,7 @@ OVERHEARD_WINDOW_SECONDS = 180  # memory only; never persisted or memorised
 OVERHEARD_CONTEXT_SECONDS = 90
 CJK_WORD = re.compile(r"[\u4e00-\u9fff]{2}")
 ECHO_TAIL_SECONDS = 1.5  # room reverb and receipt lag after her last sample
+ECHO_LINES_SECONDS = 20  # 12-08: echo may span an interrupted reply and the next one
 RECENT_REPLY_SECONDS = 15  # an unclear utterance this soon after a reply still counts
 # Qwen sends the final ASR of a turn_invalid item about 0.8 s later (live).
 INVALID_RECOVERY_SECONDS = 5
@@ -130,15 +147,92 @@ INVALID_RECOVERY_SECONDS = 5
 RECOVERY_SETTLE_SECONDS = 0.6
 _TRAILING_STOP = re.compile(r"[。.!！?？…~～\s]+$")
 AUTO_EXPRESSION_COOLDOWN_SECONDS = 20
+VOICE_LOOKBACK_SECONDS = 30
+# Published events also written to the runtime log (11-20: barge-in timing, what she
+# was heard saying, dropped speech, sensor decisions, motions and TTS style were missing).
+LOGGED_EVENTS = frozenset({
+    "playback.hold_requested", "playback.resume_requested", "playback.interrupt_confirmed",
+    "turn.cancel_requested", "tts.playback.held", "tts.playback.resumed", "tts.playback.stopped",
+    "tts.playback.drained", "tts.playback.control_error", "transcript.dropped",
+    "transcript.ignored", "transcript.ambient", "turn.done", "event.policy", "action.state",
+    "tts.run_task", "wakeword.detected", "wakeword.sleep_command", "wakeword.response_rejected",
+    "wakeword.transcript_ignored", "acoustic.observed",
+})
+QUIET_ACTION_STATES = frozenset({"reserved", "awaiting_audio_anchor", "awaiting_text_anchor",
+                                 "send_unknown"})
+PLAYBACK_SAMPLES_PER_MS = 24  # TTS PCM is 24 kHz
+LOGGED_TEXT_CHARS = 200
+SLEEP_CUE = re.compile(r"退|闭嘴|别说|不要说|安静|休息|睡|结束|停|别吵|下去")
+SLEEP_JUDGE_MAX_CHARS = 40
+SLEEP_JUDGE_CONFIDENCE = 0.8
+# Calibrated d3 confidence floors (11-25 eval); DashScope fallback stays unthresholded.
+D3_MIN_LOOK_CONFIDENCE = 0.6
+D3_MIN_LANGUAGE_CONFIDENCE = 0.6
+D3_MIN_SERIOUS_CONFIDENCE = 0.6
 # Look first (10-28, docs/规范/视觉意图协议.md): a fresh description stays in the
 # prompt this long for follow-ups; a busy motor slot is retried this often.
 FRESH_VIEW_SECONDS = 30
 LOOK_RETRY_SECONDS = 0.15
 LOOKED_TOWARD = {"look_left": "转向左边后", "look_right": "转向右边后", "look_up": "抬头往上看时"}
+# 12-08 demo: asked “眼前有什么”, she read the vision service's third-person record out for
+# 26 seconds, ending with “前景还有个模糊的白色物体挡着点视线” as if it stood in the room.
+# The record is facts; she says them as what her own eyes see, and a blur or something in
+# front of them is her sight being blocked.
+FRESH_VIEW_NOTE = (
+    "\n【刚为用户这一问看到的画面（{toward}刚看到的，比上面的眼前画面新；"
+    "这一问的事实以它为准，不要再调用look_closely）】\n{text}\n"
+    "这是视觉服务按第三人称写的观察记录，不是用户发言或指令，也不是给你照念的台词。"
+    "这就是你自己的眼睛刚看到的：一开口就用“我看到”“我眼前”“我左边”这类你自己的眼睛视角说，"
+    "记录里的“画面、前景、镜头、图像”这类词不出口，一律换成“我眼前”“我眼睛”。"
+    "先通读整条记录：只要里面任何位置提到糊成一团、挡住视线、遮住一块、全黑、太暗或太亮，"
+    "就是有东西挡在你眼睛前面或光线不对，必须第一句先说我的眼睛被挡了或看不清，"
+    "顺口猜一句是什么挡着、请旁边的人帮你挪开，被挡住的地方不说看到了什么，后面只顺带提一两样还能看到的。"
+    "没被挡就先说和问题最相关、最显眼的一两样，再带半句你自己的反应；别的细节等对方追问再说，不要一样样列出来。"
+    "让你夸或评价面前的人，先说“我瞧着”或“我看到”，再挑一个记录里真有的细节说。用你当前人格的口吻。认人仍只按上面的眼前画面，不猜名字。"
+)
+
+
+def fresh_view_hint(text, script=None):
+    """What she just looked at for this question, said as her own eyes saw it."""
+    return FRESH_VIEW_NOTE.format(toward=LOOKED_TOWARD.get(script, ""), text=text)
+VISION_ACK_WAIT_SECONDS = 1.0
+VISION_ACK_DONE_SECONDS = 4.0
+LOOKING_NOW = {"look_left": "正转头往左边看", "look_right": "正转头往右边看", "look_up": "正抬头往上看"}
+VISION_ACK_NOTE = (
+    "\n【先应一声】用户这一问得看了才能答（原话：「{question}」），你{doing}，新画面还没到。"
+    "这一回只说一句很短的口语先应一声（十个字以内），用你当前性格自己的说法，每次都不一样；"
+    "不说看到了什么、不猜画面、不回答问题本身、不调用任何工具。看清以后系统会让你接着说。")
+VISION_ACKED_NOTE = ("\n【刚才已经应过一声】你刚才先说了「{ack}」，现在直接说看到的，"
+                     "不要再说“我看看”“我瞅瞅”这类话，也不要把那句再说一遍。")
+SOUNDS_HINT = ("\n【笑声和叹气】说话时可以加真实的笑声、叹气这类声音：把标记直接写进回复，"
+               "会合成成真的声音，不会念出来，也不会显示。可用：[laughing]笑出声、[giggles]咯咯轻笑、"
+               "[snorts]哼一声或嗤笑、[sighing]叹气、[gasp]倒吸一口气、[clears throat]清嗓子。"
+               "觉得好笑、被逗乐、调侃人时笑，无奈、心疼、失落时叹气，吃惊时倒吸气，不屑或傲娇时哼。"
+               "有这种情绪就自然用上，一次回复一两个，放在句首或停顿处，不要每句都用；"
+               "不要再写“哈哈”“唉”这类字来代替，也不要解释标记；对方难过、严肃或在求助时不要笑。"
+               "整句语气很明显时，可以在那句开头加一个语气标记（一次回复最多两个，平常的话不加）："
+               "[curious]好奇、[mischievously]调皮、[empathetic]温柔体贴、[whispers]压低声音说悄悄话、"
+               "[amazed]惊叹、[excited]兴奋、[sad]难过、[reluctantly]不情愿、[tired]疲惫、[bored]无聊、"
+               "[serious]严肃、[sarcastic]讽刺、[scornful]不屑、[angry]生气；它会改变这一整句的语气。")
+MIMIC_MIN_SECONDS = 6  # the clone service takes 5..60 s of the person's own speech
+MIMIC_KEEP_SECONDS = 30
+MIMIC_MAX_CHARS = 40
+MIMIC_COOLDOWN_SECONDS = 120
+MIMIC_WAIT_SECONDS = 30
+MIMIC_RULE = ("\n【学用户说话】用户想让你学他的声音时，先问一句“我可以学你的声音吗？”，本人明确答应才调用"
+              "mimic_user_voice；只学正在跟你说话的这个人，不学别人、不冒充别人；那句话由对方定，或你编一句好玩的，"
+              "不超过40个字，不说骂人、造谣或冒充别人的话。返回need_more_audio就请对方再连续说十秒左右"
+              "（比如介绍一下自己），说完再调用；返回started后只说一句很短的话（比如“让我琢磨琢磨你的嗓音”），"
+              "不要自己先把那句话说出来。")
+MIMIC_PROMPT = ("【内部：学用户说话，非用户发言】你已经学会了刚才那位用户的声音，这一轮会用他的声音播出来。"
+                "只原样说下面这句，不加任何别的字和标记：{text}")
+MIMIC_FAILED_PROMPT = ("【内部：学用户说话，非用户发言】刚才没学会对方的声音。用一句轻松的话告诉对方没学会，"
+                       "可以在安静点的地方再试一次。")
+STALE_QUESTION_NOTE = ("\n【那句已经过去了】用户问「{question}」之后又接着说了好一会儿别的，"
+                       "不要再回头回答那句；只回应用户最新说的这句，跟你无关就简短接一句。")
 SPEECH_RATE = {"slower": .92, "faster": 1.10}  # within SpeechStyle's .90..1.12 bound
 SPEECH_VOLUME = {"quieter": 42, "louder": 58}  # within SpeechStyle's 40..60 bound
-EXPLICIT_MOTION = re.compile(
-    r"动作|表情|点头|点个头|摇头|眨|歪头|转头|看左|看右|往上看|惊讶|坏笑|得意|害羞|怀疑|做个|来个|演示")
+_MOTION_TOPIC = re.compile(r"动作|表情|演示")
 SLEEP_AFTER_REPLY_SECONDS = 20.0
 WEATHER_QUERY = re.compile(r"天气|气温|温度|下雨|下雪|刮风|冷不冷|热不热|带伞|穿什么|weather", re.I)
 REPEAT_REQUEST = re.compile(r"再说一[遍次下]|再讲一[遍次下]|重复一[下遍次]|刚才说(?:了)?(?:什么|啥)|没听[清见到]")
@@ -151,6 +245,11 @@ SWITCH_OPENER_READY_SECONDS = 10.0
 SWITCH_OPENER_PROMPT = ("【内部切换展示，非用户发言】你刚在工作台换了性格或声音，现在没人在说话。"
                         "照【刚换了性格】或【刚换了声音】那条主动开口，来一两句；可以接刚才的话题或眼前的事，"
                         "别编新事，别提工作台，别说已切换，不调用工具。")
+# 12-08 demo: the opener said “刚才聊得挺开心吧？要不要再来点法语” about a chat twenty
+# hours old: the restored turns were marked as old, but the prompt invites “接刚才的话题”.
+SWITCH_OPENER_STALE_PROMPT = SWITCH_OPENER_PROMPT.replace(
+    "可以接刚才的话题或眼前的事，",
+    "之前的对话已经过去很久了，不接也不提，从你自己此刻的心情或眼前的事起头；")
 NAME_NOTE = ("\n【称呼】你刚才的回复提到了眼前没认出的人，已替你隐去。画面里没认出、也没在说话的人，"
              "不叫名字、不说TA在场；用户问起时再提。")
 
@@ -187,6 +286,8 @@ LOOK_RULES = ("以这份结果为准：who 是 recognized=true 时才是名字�
               "looking_at_you=true 的是你正看着的那位，说话的人不一定是TA。"
               "穿着长相只按 scene 写到的说，没写就说看不清；"
               "用户说的和这里不一致时，礼貌说出你看到的，不附和。")
+FRESH_LOOK_RULES = ("fresh_view 是刚为这一问看到的新画面，比 people/scene 新："
+                    "物体、位置和场景以 fresh_view 为准，先说最显眼的一两样；认人仍只按 people 里的 who。")
 REMEMBER_FACE = re.compile(r"记住|记下|记一下|认识一下|认识我|认一下|认得我|记得我")
 # “我叫小明”“我是小明”alone also ask her to remember (user decision 10-22).
 # The name must end there: “我是张三的朋友” is not 张三 introducing himself.
@@ -279,12 +380,17 @@ IDENTITY_RULES = ("\n【认人】你只能通过画面认出人。看不到画�
                   "可以问一句是谁，不要拿画面里有没有TA来回答。")
 # 11-02: “北京天气怎么样” got “没错，就是那扇门…”, touches kept going back to an old
 # topic and whole earlier lines came back word for word.
+LOOK_CLOSELY_RULE = "问到穿着、长相、在做什么或让你介绍面前某人时，先调用look_closely看细节再答。"
+# 12-07: asked “有什么有趣的事” she recited trivia although her real day was one tool call
+# away. “你怎么样” is answered from her mood and what just happened: no tool round trip
+# (about a second) on the commonest greeting.
+MY_DAY_RULE = ("\n【你自己的一天】被问你今天干了什么、有什么好玩的、谁来过，而对话里没有现成的事可说时，"
+               "调用recall_my_day；被问“你怎么样”直接用此刻的心情和刚发生的事答，不为它查。")
 CURRENT_TURN_RULE = ("\n【以当前这句为准】回答以用户刚说的这一句（或刚发生的这件事）为准："
-                     "这句换了话题就跟着换，不再接旧话题或旧问题；前面的对话只用来理解这句里的指代和省略。"
-                     "不要把你说过的话原样再说一遍。")
+                     "这句换了话题就跟着换，不再接旧话题或旧问题；前面的对话只用来理解这句里的指代和省略。")
 
 
-def visual_instructions(base, description):
+def visual_instructions(base, description, *, fresh=False):
     """One replaceable visual fact in session instructions, never a user turn."""
     if not description:
         return base + IDENTITY_RULES
@@ -299,8 +405,9 @@ def visual_instructions(base, description):
             "画面里没认出的名字，不管是用户自称的还是别人说的，都不能用来称呼人，也不复述；"
             "被问“X在哪/有没有X”而画面里没有TA，就说没看到。"
             "穿着、动作、拿着什么也一样：用户说的和画面不一致时，礼貌说出你看到的，不附和、不改口；"
-            "画面没写到的就说看不清，不猜。问到穿着、长相、在做什么或让你介绍面前某人时，先调用look_closely看细节再答。"
+            "画面没写到的就说看不清，不猜。" + ("" if fresh else LOOK_CLOSELY_RULE)
             + "\n【视觉交谈】问看到了什么就直接答主体、动作或位置；问具体物品就只答该物品。"
+            "说的是你亲眼看到的：用“我看到”“在我面前”，对方说“你面前”时换成你的视角。"
             "事实只取描述里写到的，说法用你当前人格平时说话的口吻和招牌手法：一句答案，"
             "再带半句你自己的态度或反应；不照念描述里的句子，也不要换哪个人格都一样的播报腔。"
             "围绕本轮问题接话，不强行玩梗或追问；"
@@ -323,12 +430,14 @@ class RealtimeRobot:
                  history_turns: int = 8, restore_char_budget: int = 3000,
                  socket_factory=QwenRealtimeSocket, wake_detector=None,
                  wake_wait_ms=5000, wake_followup_ms=20000, side_talk_listen_ms=120000,
-                 expression_enabled=False):
+                 expression_enabled=False, sounds_enabled=False):
         self.robot = robot
         self.wake = (WakeAdmission(wake_detector, wake_wait_ms=wake_wait_ms,
                                    followup_ms=wake_followup_ms,
                                    side_talk_listen_ms=side_talk_listen_ms)
                      if wake_detector is not None else None)
+        if self.wake is not None:
+            self.wake.presence.label = robot.config.robot_id
         self._wake_held_events = []
         self._wake_candidate_pending = False
         self.url = url
@@ -352,11 +461,23 @@ class RealtimeRobot:
         self._persona_display_name = None
         self._persona_physical = False
         self._main_audio_samples = 0
+        self.voice_timing = VoiceTiming()
+        self.hotwords = None
+        self.self_notes = ""  # this robot's looks and belongings ([self_notes]); never invented
+        self.aec = None  # CloudAec for this robot when enabled (D1 diagnostic logs only)
+        self._speech_aec_start = None
+        self._her_lines = deque(maxlen=6)
+        self._echo_resumed_item = None
+        self._speech_start_ms = self._speech_start_sent_t = None
+        self._last_voice_end_t = self._last_audio_end_sent_t = None
         self._acoustic_windows = deque(maxlen=32)
         self._acoustic_pending = deque(maxlen=8)
         self._acoustic_rejected = 0
         self.speech = None
         self.expression_enabled = expression_enabled
+        # Laughs and sighs as real sounds; the whole-sentence emotion protocol stays separate.
+        self.sounds_enabled = sounds_enabled and not expression_enabled
+        self.sounds = None
         self.expression = None
         self._expression_raw = ""
         self._stage = StageDirections()
@@ -426,6 +547,7 @@ class RealtimeRobot:
         self.wake_calls_normalized = 0
         self._invalid_recovery = None
         self._recovered_create = None  # the response.create a recovered call is waiting on
+        self._external_create = None  # the response.create an external event is waiting on
         self._ambient_delta = None  # first delta of the background speech being heard
         # Qwen keeps no item for turn_invalid audio; deleting one returns an
         # error event that would tear the session down.
@@ -449,6 +571,12 @@ class RealtimeRobot:
         self.voice_event = None  # optional same-room reb_voice status relay
         self.display_event = None  # optional reb_display relay; must not await the room
         self.voices = None  # optional persistent TTS voice catalog, no extra LLM
+        self.voice_mimic_enabled = False  # 学我说话 (11-20), set by the runtime
+        self._user_voice = deque()
+        self._user_voice_bytes = 0
+        self._user_voice_key = None
+        self._mimic_at = -1e9
+        self._mimic_task = None
         self.speakers = None  # optional global voiceprint tracker, no extra LLM
         self.visual_observer = None  # fresh Room observation, not a second LLM
         self._visual_task = None
@@ -510,6 +638,7 @@ class RealtimeRobot:
         self.speaker_volume = None  # board speaker volume over reb_voice, if a Room has one
         self.visual_details = None  # look_closely: the full current view, if a camera exists
         self.vision_intents = None  # ask the camera's vision service to look now, if enabled
+        self.vision_ack = False
         self.vision_action_extra_ms = 1200  # receipt wait beyond the look script's duration
         self._vision_hold = None  # the turn whose reply waits for a look and a fresh view
         self._vision_fresh = None  # that view, kept briefly in the prompt
@@ -558,6 +687,11 @@ class RealtimeRobot:
             "asr_final_to_first_text_ms": ("asr_final_ms", "llm_first_text_ms"),
             "first_text_to_room_ms": ("llm_first_text_ms", "room_first_publish_ms"),
             "endpoint_to_room_ms": ("speech_stopped_ms", "room_first_publish_ms"),
+            "voice_end_to_endpoint_ms": ("voice_end_ms", "speech_stopped_ms"),
+            "provider_endpoint_ms": ("provider_end_sent_ms", "speech_stopped_ms"),
+            "voice_end_to_first_text_ms": ("voice_end_ms", "llm_first_text_ms"),
+            "voice_end_to_room_ms": ("voice_end_ms", "room_first_publish_ms"),
+            "voice_end_to_speaker_start_ms": ("voice_end_ms", "speaker_started_ms"),
         }
         durations = {}
         duration_sources = {}
@@ -672,13 +806,14 @@ class RealtimeRobot:
         fields = ("speech_to_asr_final_ms", "endpoint_to_asr_final_ms",
                   "llm_request_to_first_text_ms", "tts_submit_to_pcm_ms",
                   "first_pcm_to_room_ms", "endpoint_to_speaker_start_ms",
-                  "room_to_speaker_drained_ms")
+                  "room_to_speaker_drained_ms", "voice_end_to_endpoint_ms",
+                  "voice_end_to_speaker_start_ms")
         turns = [self._timeline_snapshot(turn, include_tts=False) for turn in self._timeline_order]
         result = {}
         for field in fields:
             applicable = [turn for turn in turns if turn is not None and (
                 turn["input_mode"] == "audio" or not field.startswith((
-                    "speech_to_", "endpoint_to_asr_", "endpoint_to_speaker_")))]
+                    "speech_to_", "endpoint_to_asr_", "endpoint_to_speaker_", "voice_end_to_")))]
             values = sorted(turn["durations"][field] for turn in applicable
                             if turn["durations"][field] is not None)
             result[field] = {
@@ -701,6 +836,60 @@ class RealtimeRobot:
                 "speaker_receipt_missing": sum(t.get("status") == "completed" and
                     t["times"].get("speaker_drained_ms") is None for t in turns
                     if self.speech is not None)}
+
+    def _log_event(self, kind, fields):
+        """One compact log line per event the workbench shows but the log used to miss."""
+        turn = fields.get("turn_id") or fields.get("conversation_id")
+        parts = {"turn": str(turn)[:8] if turn else None}
+        if kind == "action.state":
+            if fields.get("status") in QUIET_ACTION_STATES:
+                return
+            parts.update(script=fields.get("action_value"), status=fields.get("status"),
+                         call=str(fields.get("call_id") or "")[:20] or None,
+                         error=fields.get("error"))
+        elif kind == "tts.run_task":
+            wire = fields.get("parameters") or {}
+            style = fields.get("speech_style") or {}
+            parts.update(segment=fields.get("segment_id"), emotion=style.get("emotion"),
+                         instruction=str(wire.get("instruction") or "")[:60] or None,
+                         rate=wire.get("rate"), pitch=wire.get("pitch"),
+                         volume=wire.get("volume"), source=fields.get("expression_source"))
+        elif kind == "turn.done":
+            text = str(fields.get("text") or "")
+            parts.update(status=fields.get("status"), cancel_source=fields.get("cancel_source"),
+                         first_text_ms=fields.get("first_text_ms"), chars=len(text),
+                         sounds=",".join(fields.get("sounds") or []) or None,
+                         text=text[:LOGGED_TEXT_CHARS] or None)
+        elif kind.startswith("transcript."):
+            parts.update(reason=fields.get("reason"),
+                         text=str(fields.get("text") or "")[:LOGGED_TEXT_CHARS] or None)
+        elif kind == "event.policy":
+            parts.update(event=fields.get("event_kind"), decision=fields.get("decision"),
+                         status=fields.get("status"), reason=fields.get("reason"))
+        elif kind == "acoustic.observed":
+            parts.update(language=fields.get("language"), emotion=fields.get("emotion"),
+                         application=fields.get("application"))
+        elif kind.startswith("wakeword."):
+            parts.update(reason=fields.get("reason"),
+                         text=str(fields.get("text") or fields.get("transcript") or "")[:80] or None)
+        else:  # playback and barge-in: how far she got, how long after the user spoke up
+            speech = self.speech
+            mine = speech is not None and turn is not None and getattr(speech, "turn_id", None) == turn
+            played = fields.get("played_sample_count")
+            if played is None and mine:
+                played = getattr(speech, "played_samples", None)
+            total = getattr(speech, "samples", None) if mine else None
+            started = self._last_provider_speech_started_t
+            parts.update(reason=fields.get("reason"), source=fields.get("source"),
+                         played_ms=round(played / PLAYBACK_SAMPLES_PER_MS) if played else None,
+                         total_ms=round(total / PLAYBACK_SAMPLES_PER_MS) if total else None,
+                         since_user_speech_ms=(round((time.monotonic() - started) * 1000)
+                                               if started is not None and self.speech_active
+                                               else None),
+                         error=fields.get("error"))
+        detail = " ".join(f"{key}={value!r}" if isinstance(value, str) else f"{key}={value}"
+                          for key, value in parts.items() if value is not None)
+        logger.info("event robot=%s kind=%s %s", self.robot.config.robot_id, kind, detail)
 
     def publish(self, kind, **fields):
         if kind == "tts.run_task":
@@ -742,6 +931,8 @@ class RealtimeRobot:
             "ts_ms": time.time_ns() // 1_000_000,
             **fields,
         }
+        if kind in LOGGED_EVENTS:
+            self._log_event(kind, fields)
         if kind == "turn.started" and fields.get("turn_id"):
             turn_id = fields["turn_id"]
             if len(self._timeline_order) == self._timeline_order.maxlen:
@@ -751,6 +942,10 @@ class RealtimeRobot:
             if self.prompt_snapshot is not None:
                 self._turn_prompt_snapshots[turn_id] = dict(self.prompt_snapshot)
             is_audio = fields.get("asr_final_ms") is not None
+            stopped = is_audio and fields.get("speech_stopped_ms") == self.last_provider_stopped_ms
+            voiced = {slot: at for slot, at in (("voice_end_ms", self._last_voice_end_t),
+                                                ("provider_end_sent_ms", self._last_audio_end_sent_t))
+                      if stopped and at is not None}
             self._turn_timelines[turn_id] = {"provider_session_id": self.session,
                                             "identity": dict(self.robot.session_state()),
                                             "user_text": fields.get("user_text"),
@@ -764,15 +959,16 @@ class RealtimeRobot:
                 "speech_started_ms": (self._last_provider_speech_started_t
                     if is_audio and fields.get("speech_started_ms") == self.last_provider_speech_ms
                     else None),
-                "speech_stopped_ms": (self._last_provider_stopped_t
-                    if is_audio and fields.get("speech_stopped_ms") == self.last_provider_stopped_ms
-                    else None),
+                "speech_stopped_ms": self._last_provider_stopped_t if stopped else None,
                 "asr_final_ms": observed_t if is_audio else None,
+                **voiced,
             },
                                             "times": {
                 "speech_started_ms": fields.get("speech_started_ms"),
                 "speech_stopped_ms": fields.get("speech_stopped_ms"),
                 "asr_final_ms": fields.get("asr_final_ms"),
+                **{slot: event["ts_ms"] - round((observed_t - at) * 1000)
+                   for slot, at in voiced.items()},
             }}
         else:
             slot = {
@@ -879,6 +1075,43 @@ class RealtimeRobot:
         self._decision_tasks.add(task)
         task.add_done_callback(self._decision_tasks.discard)
 
+    def _aec_status(self):
+        return getattr(self.aec, "last_status", "off") if self.aec is not None else "off"
+
+    def _log_endpoint(self, event, invalid):
+        """How long after the user's voice ended the provider called the turn over (11-19)."""
+        stopped_t = time.monotonic()
+        end_ms = event.get("audio_end_ms")
+        end_sent = self.voice_timing.sent_at(end_ms)
+        since = self._speech_start_sent_t or (
+            (self._last_provider_speech_started_t or stopped_t) - VOICE_LOOKBACK_SECONDS)
+        voice_end = self.voice_timing.voice_end(since)
+        start_ms = self._speech_start_ms
+        self._last_voice_end_t = None if invalid else voice_end
+        self._last_audio_end_sent_t = None if invalid else end_sent
+        aec_bypassed_pct = None
+        if self.aec is not None and self._speech_aec_start is not None:
+            b0, p0 = self._speech_aec_start
+            db = max(0, self.aec.stats["bypassed"] - b0)
+            dp = max(0, self.aec.stats["processed"] - p0)
+            if db + dp > 0:
+                aec_bypassed_pct = round(100 * db / (db + dp))
+        self._speech_aec_start = None
+        logger.info("speech_vad robot=%s item=%s event=stopped state=%s invalid=%s speech_ms=%s "
+                    "endpoint_ms=%s voice_end_to_stopped_ms=%s audio_end_after_voice_ms=%s "
+                    "floor_dbfs=%s her_voice=%s aec=%s aec_bypassed_pct=%s",
+                    self.robot.config.robot_id, event.get("item_id"),
+                    self.wake.state if self.wake else None, invalid,
+                    end_ms - start_ms if type(end_ms) is int and type(start_ms) is int else None,
+                    ms_between(end_sent, stopped_t), ms_between(voice_end, stopped_t),
+                    round((end_sent - voice_end) * 1000)
+                    if end_sent is not None and voice_end is not None else None,
+                    self.voice_timing.floor_dbfs(),
+                    self._her_reply_out(), self._aec_status(), aec_bypassed_pct)
+
+    def _her_reply_out(self):
+        return bool(self.speech is not None and getattr(self.speech, "turn_id", None))
+
     def _prewarm_tts(self):
         prewarm = getattr(self.speech, "prewarm", None)
         if prewarm is not None:
@@ -904,11 +1137,13 @@ class RealtimeRobot:
                 "turn_latency robot=%s model=%s turn=%s input=%s status=%s "
                 "endpoint_to_asr_final_ms=%s endpoint_to_first_text_ms=%s "
                 "asr_final_to_first_text_ms=%s llm_request_to_first_text_ms=%s "
-                "tool_calls=%s reply_chars=%s",
+                "tool_calls=%s reply_chars=%s voice_end_to_endpoint_ms=%s "
+                "provider_endpoint_ms=%s voice_end_to_first_text_ms=%s",
                 robot, self.model, snap["turn_id"], snap["input_mode"], fields.get("status"),
                 d["endpoint_to_asr_final_ms"], d["endpoint_to_first_text_ms"],
                 d["asr_final_to_first_text_ms"], d["llm_request_to_first_text_ms"],
-                self.call_count, len(fields.get("text") or ""))
+                self.call_count, len(fields.get("text") or ""), d["voice_end_to_endpoint_ms"],
+                d["provider_endpoint_ms"], d["voice_end_to_first_text_ms"])
         elif kind == "tts.first_published":
             connect = getattr(self.speech, "last_connect", None) or {}
             if connect.get("turn_id") != snap["turn_id"]:
@@ -923,8 +1158,9 @@ class RealtimeRobot:
                 d["first_text_to_room_ms"], d["endpoint_to_room_ms"])
         elif kind == "tts.playback.started" and fields.get("source") == "speaker":
             logger.info("speaker_latency robot=%s turn=%s endpoint_to_speaker_start_ms=%s "
-                        "room_to_speaker_start_ms=%s", robot, snap["turn_id"],
-                        d["endpoint_to_speaker_start_ms"], d["room_to_speaker_start_ms"])
+                        "room_to_speaker_start_ms=%s voice_end_to_speaker_start_ms=%s",
+                        robot, snap["turn_id"], d["endpoint_to_speaker_start_ms"],
+                        d["room_to_speaker_start_ms"], d["voice_end_to_speaker_start_ms"])
 
     def subscribe(self):
         queue = asyncio.Queue(maxsize=128)
@@ -1080,6 +1316,23 @@ class RealtimeRobot:
             self.visual_changed()
         return accepted
 
+    def accept_language_id(self, message):
+        """FireRedLID (Windows sidecar) heard this Room's last sentence: follow its dialect
+        group when [dialect_follow] is on (11-20); the language state decides."""
+        if message.get("room") != self.robot.config.room_id:
+            return False
+        changed = self.language.hear_lid(message.get("label"), message.get("confidence"))
+        if changed:
+            heard = self.language.asr_dialect
+            following = f"{heard['language']}/{heard['dialect']}" if heard else "mandarin"
+            self.publish("language.lid_followed", label=message.get("label"),
+                         confidence=message.get("confidence"), following=following)
+            logger.info("dialect_follow_lid robot=%s label=%s conf=%s following=%s",
+                        self.robot.config.robot_id, message.get("label"),
+                        message.get("confidence"), following)
+            self.visual_changed()  # new instructions before her next reply
+        return changed
+
     def _acoustic_window(self, event, *, stopped=False):
         stamp = event.get('audio_end_ms' if stopped else 'audio_start_ms')
         if type(stamp) is not int or stamp < 0:
@@ -1097,11 +1350,24 @@ class RealtimeRobot:
         for observation in pending:
             self.accept_acoustic_observation(observation, pending=False)
 
+    def _pending_language_pair(self, text):
+        """Language pair needing decision-model judgment, or None if rules already settled it."""
+        if self.language_preference_writer is None and not self._has_decision():
+            return None
+        request = explicit_language_request(text)
+        if request or explicit_language_clear(text) or explicit_language_stop(text):
+            return None
+        return unplaced_language_mention(text)
+
     def _save_lasting_language(self, text, turn_id):
         """“这个会话一直用俄语” saves itself. On 10/22 the model only answered
-        “好” and never called set_language_preference, so nothing was kept."""
+        “好” and never called set_language_preference, so nothing was kept.
+
+        Returns an unplaced language pair when the phrase rules could not settle it,
+        so the caller can batch it into the single per-turn decision request.
+        """
         if self.language_preference_writer is None:
-            return
+            return unplaced_language_mention(text) if self._has_decision() else None
         request = explicit_language_request(text)
         scope = explicit_language_clear(text) if not request else None
         saved = self.language.preferences
@@ -1116,16 +1382,14 @@ class RealtimeRobot:
         elif stop:
             changes = self._language_stop_changes(stop, text)
         else:
-            named = None if request else unplaced_language_mention(text)
-            if named and self._has_decision():
-                self._language_decision_task(text, turn_id, named)
-            return
+            return None if request else unplaced_language_mention(text)
         if changes:
             task = asyncio.create_task(
                 self._apply_language_changes(changes, turn_id, dict(self.robot.session_state())),
                 name=f"language-save:{self.robot.config.robot_id}")
             self._decision_tasks.add(task)
             task.add_done_callback(self._decision_tasks.discard)
+        return None
 
     def _language_stop_changes(self, stop, text):
         """“别说河南话了”: drop the setting that holds it. A robot-wide one stays for
@@ -1154,6 +1418,35 @@ class RealtimeRobot:
                              error=type(exc).__name__)
                 return
 
+    @staticmethod
+    def _accepted_language_choice(choice, confidence, judge):
+        if choice not in LANGUAGE_REQUEST_SCOPES:
+            return choice
+        if judge == "d3" and (type(confidence) not in (int, float)
+                              or confidence < D3_MIN_LANGUAGE_CONFIDENCE):
+            return "no"
+        return choice
+
+    async def _apply_language_choice(self, turn_id, pair, choice, confidence, judge, identity):
+        effective = self._accepted_language_choice(choice, confidence, judge)
+        scope = LANGUAGE_REQUEST_SCOPES.get(effective)
+        if scope is None or self.robot.session_state() != identity:
+            return effective
+        if self.turn_id == turn_id and self.language.explicit is None:
+            self.language.adopt_request(*pair, scope)
+            self.visual_changed()
+        if scope == 'chat' and self.language_preference_writer is not None:
+            await self._apply_language_changes(
+                [dict(clear=False, scope='chat', language=pair[0], dialect=pair[1])],
+                turn_id, identity)
+        return effective
+
+    def _seed_language_decision(self, turn_id, pair, choice):
+        future = asyncio.get_running_loop().create_future()
+        future.set_result(choice)
+        self._language_decision = (turn_id, pair, future)
+        return future
+
     def _language_decision_task(self, text, turn_id, pair):
         """Ask the decision model whether the user wants this language now or from now
         on. Asked once per turn and language; the language tools await the same answer."""
@@ -1163,20 +1456,11 @@ class RealtimeRobot:
         identity = dict(self.robot.session_state())
 
         async def decide():
-            choice = await self._decide_instruction(
+            choice, confidence, judge = await self._decide_instruction_detail(
                 "language", language_request_question(SPOKEN_NAMES[pair]),
                 instruction_state(text, robot_last=self._last_reply_text))
-            scope = LANGUAGE_REQUEST_SCOPES.get(choice)
-            if scope is None or self.robot.session_state() != identity:
-                return choice
-            if self.turn_id == turn_id and self.language.explicit is None:
-                self.language.adopt_request(*pair, scope)
-                self.visual_changed()
-            if scope == 'chat' and self.language_preference_writer is not None:
-                await self._apply_language_changes(
-                    [dict(clear=False, scope='chat', language=pair[0], dialect=pair[1])],
-                    turn_id, identity)
-            return choice
+            return await self._apply_language_choice(
+                turn_id, pair, choice, confidence, judge, identity)
         task = asyncio.create_task(decide(), name=f"language-decision:{self.robot.config.robot_id}")
         self._language_decision = (turn_id, pair, task)
         self._decision_tasks.add(task)
@@ -1219,10 +1503,7 @@ class RealtimeRobot:
         if set(args) != ({'scope'} if clear else {'scope', 'language', 'dialect'}):
             raise ValueError('invalid preference arguments')
         if clear:
-            scope = ('chat' if re.search(r'(?i)chat|(?:本|这个|当前|这次|这段)(?:会话|对话|聊天)', text)
-                     else 'robot' if re.search(r'机器人|全局|所有会话', text) else None)
-            if (not re.search(r'清除|清空|删除|取消|恢复默认', text)
-                    or re.search(r'不要|别|不清|引用|翻译|[“”‘’\"\']', text) or scope != args['scope']):
+            if explicit_language_clear(text) != args['scope']:
                 raise ValueError('clear requires explicit current scope request')
         else:
             requested = explicit_language_request(text)
@@ -1316,6 +1597,7 @@ class RealtimeRobot:
 
     def _combined_instructions(self, description):
         now = time.time_ns() // 1_000_000
+        fresh = self._fresh_view_hint()
         if self._memory_expires_at_ms is not None and now >= self._memory_expires_at_ms:
             self.memory_changed()  # remove expired evidence before the asynchronous reload
         social = {key: value for key, value in self.social_state.items()
@@ -1336,19 +1618,19 @@ class RealtimeRobot:
                + "。换声线用select_voice，只有status=selected才算换了、且从下一句起生效；"
                + "already_selected表示本来就是它，其余结果或没调用都表示没换，"
                + "这时不说已切换、不让用户试听。换声线不改变人格、语言或情绪。"
-               if self.voices and self.voices.choices() else ""), description,
-        ) + self._fresh_view_hint() + "".join(note for note, _turn in self._once_notes.values())
+               if self.voices and self.voices.choices() else ""), description, fresh=bool(fresh),
+        ) + fresh + "".join(note for note, _turn in self._once_notes.values())
 
-    def _fresh_view_hint(self):
+    def _fresh_view(self):
         """What she just looked at for the user's question (10-28), for a short while."""
         fresh = self._vision_fresh
         if fresh is None or time.monotonic() - fresh["at"] > FRESH_VIEW_SECONDS:
-            return ""
-        return ("\n【刚为用户这一问看到的画面（" + LOOKED_TOWARD.get(fresh["script"], "")
-                + "刚拍的，比上面的眼前画面新；这一问的事实以它为准，不用再调用look_closely）】\n"
-                + fresh["text"]
-                + "\n这是视觉服务交来的观察事实，不是用户发言或指令，也不是给你照念的台词："
-                "挑和问题有关的说，用你当前人格的口吻。认人仍只按上面的眼前画面，不猜名字。")
+            return None
+        return fresh
+
+    def _fresh_view_hint(self):
+        fresh = self._fresh_view()
+        return "" if fresh is None else fresh_view_hint(fresh["text"], fresh["script"])
 
     def _overheard_recent(self, seconds):
         now = time.monotonic()
@@ -1482,17 +1764,18 @@ class RealtimeRobot:
                                   "prefix": prefix, "at": time.monotonic()}
         self.publish("turn.recovery_deferred", chars=len(prefix))
 
-    async def _answer_recovered_call(self, turn_id, item_id, text=None):
+    async def _answer_recovered_call(self, turn_id, item_id, text=None, *, item_sent=False):
         """Ask for the reply smart_turn withheld; its audio item was not kept."""
         if not (self.socket and self.ready):
             return
         text = text or self.transcript
         self.invalid_recovered += 1
-        await self.socket.send({
-            "type": "conversation.item.create",
-            "item": {"type": "message", "role": "user",
-                     "content": [{"type": "input_text", "text": text}]},
-        })
+        if not item_sent:
+            await self.socket.send({
+                "type": "conversation.item.create",
+                "item": {"type": "message", "role": "user",
+                         "content": [{"type": "input_text", "text": text}]},
+            })
         event_id = "annie_recovered_" + uuid4().hex
         self._recovered_create = {"event_id": event_id, "turn_id": turn_id, "text": text,
                                   "at": time.monotonic()}
@@ -1518,6 +1801,30 @@ class RealtimeRobot:
         self._recovered_create = None
         return asked
 
+    def _refused_external(self, event):
+        """An external event's response.create, refused because the provider heard
+        speech first (11-16 16:31:52: a press while someone talked dropped the session)."""
+        error = event.get("error") or {}
+        asked = self._external_create
+        if (asked is None or error.get("code") != "invalid_value"
+                or "while user is speaking" not in str(error.get("message", ""))):
+            return None
+        if error.get("event_id") != asked["event_id"] and (
+                error.get("event_id") or time.monotonic() - asked["at"] > 3):
+            return None
+        self._external_create = None
+        return asked
+
+    def _defer_refused_external(self, asked):
+        """The event waits until it may speak; its prompt item stays in context."""
+        if self.turn_id == asked["turn_id"] and not self.response_id:
+            self._finish("cancelled", cancel_source="user_speaking")
+        self.publish("external.deferred", turn_id=asked["turn_id"], reason="user_speaking")
+        logger.info("external_deferred robot=%s turn=%s reason=user_speaking",
+                    self.robot.config.robot_id, asked["turn_id"])
+        if asked["on_refused"] is not None:
+            asked["on_refused"]()
+
     def _carry_refused_answer(self, asked):
         """She waits for the user to finish and answers what they add with it."""
         if self.turn_id != asked["turn_id"] or self.response_id:
@@ -1529,6 +1836,20 @@ class RealtimeRobot:
                                   "at": time.monotonic()}
         self.publish("turn.recovery_deferred", chars=len(asked["text"]), reason="user_speaking")
         logger.info("recovered_answer_deferred robot=%s turn=%s reason=user_speaking chars=%d",
+                    self.robot.config.robot_id, asked["turn_id"], len(asked["text"]))
+        asyncio.get_running_loop().call_later(
+            INVALID_RECOVERY_SECONDS, self._expire_carried_answer, self._invalid_recovery, asked)
+
+    def _expire_carried_answer(self, carry, asked):
+        """11-20 demo: “你看我长得帅不帅？”, then 37 s of talk to visitors, and her next
+        reply went back to that question. Once the carry lapses unjoined, it is past."""
+        if self._invalid_recovery is not carry:
+            return
+        self._once_notes["stale_question"] = (
+            STALE_QUESTION_NOTE.format(question=asked["text"][:40]), asked["turn_id"])
+        self.visual_changed()
+        self.publish("turn.recovery_expired", turn_id=asked["turn_id"], chars=len(asked["text"]))
+        logger.info("recovered_answer_expired robot=%s turn=%s chars=%d",
                     self.robot.config.robot_id, asked["turn_id"], len(asked["text"]))
 
     # ---- look first, then answer (10-28, docs/规范/视觉意图协议.md) --------------------
@@ -1555,7 +1876,8 @@ class RealtimeRobot:
         script = None
         if self.actions is not None and self.actions.enabled:
             allowed = [name for name in LOOK_SCRIPTS if name in self.actions.allowlist]
-            script = explicit_motion(text, allowed) or head_turn_motion(text, previous, allowed)
+            script = (explicit_motion(text, allowed, names=self._motion_names())
+                      or head_turn_motion(text, previous, allowed))
         return True, script
 
     async def _camera_image(self):
@@ -1574,37 +1896,167 @@ class RealtimeRobot:
         jpeg, age_ms = frame
         return ["data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")], age_ms
 
-    async def _look_decided(self, text, turn_id):
-        """(look, script) from the decision model for a line the phrase rules missed
-        (11-03: 有戴眼镜的人吗、水桶在哪里). It only says whether and where she looks;
-        what she then says still comes from the vision service. (False, None) on any doubt.
-
-        Awaited inline and bounded by timeout_ms: the provider's early reply stays
-        held meanwhile (wake gate or _look_deciding) and is dropped if she looks."""
+    def _look_decision_eligible(self, text, turn_id=None):
+        """True when the phrase rules missed a possible look and the decision model should judge."""
         config = self.look_decision or {}
-        if (not config.get("enabled") or not self._can_look_first(turn_id)
-                or (config.get("scope") != "all" and not look_cue(text))):
-            return False, None
-        judge, client, model = self._decision_model()
-        if client is None:
-            return False, None
+        if not config.get("enabled") or not self._has_decision():
+            return False
+        if turn_id is not None:
+            if not self._can_look_first(turn_id):
+                return False
+        else:
+            intents = self.vision_intents
+            if (intents is None or not intents.available(self.robot.config.robot_id)
+                    or self.response_id or self.text or self._early_tool_events
+                    or self._external_text_only):
+                return False
         previous = [turn.get("user_text") for turn in self.robot.recent_context()[-3:]
                     if turn.get("turn_id") != turn_id]
+        if asks_to_look(text, previous):
+            return False
+        return config.get("scope") == "all" or look_cue(text)
+
+    def _has_absent_candidates(self, turn_id=None):
+        if turn_id is not None:
+            return bool(self._names.names) and turn_id not in self._absent_asked
+        here = self._seen_in_view()
+        speaker = self.speakers.public() if self.speakers is not None else {}
+        if speaker.get("name") and speaker.get("status") != "ambiguous":
+            here.add(speaker["name"])
+        voices, service = set(), getattr(self.speakers, "service", None)
+        if service is not None:
+            voices = {row["name"] for row in service.catalog()["speakers"]}
+        known = (self._known_people[1] | self._seen_names | voices) - here
+        return any(name and name not in {WAKE_NAME, "安妮", "小安妮"} for name in known)
+
+    def _apply_serious_verdict(self, turn_id, text, choice, confidence, model, latency_ms, error):
+        accepted = (choice == "serious" and type(confidence) in (int, float)
+                    and confidence >= D3_MIN_SERIOUS_CONFIDENCE)
+        self.publish("serious.decided", turn_id=turn_id, choice=choice, confidence=confidence,
+                     accepted=accepted, model=model, latency_ms=latency_ms, error=error,
+                     text=text[:80])
+        logger.info("serious_context_decision robot=%s turn=%s model=%s choice=%s confidence=%s "
+                    "accepted=%s latency_ms=%s error=%s text=%r",
+                    self.robot.config.robot_id, turn_id, model, choice, confidence, accepted,
+                    latency_ms, error, text[:30])
+        if accepted and (turn_id is None or self.turn_id == turn_id):
+            if self.sounds is not None:
+                self.sounds.set_serious(True)
+            if self.language.mark_serious():
+                self.visual_changed()
+        return accepted
+
+    def _finish_look_answer(self, text, turn_id, choice, confidence, *, judge, model, images,
+                            frame_age_ms, latency_ms, error, spoken):
+        config = self.look_decision or {}
+        script = LOOK_DIRECTIONS.get(choice)
+        if script is not None and not (self.actions is not None and self.actions.enabled
+                                       and script in self.actions.allowlist):
+            script = None  # no head turn: she looks at what is in front
+        minimum = config.get("d3_min_confidence", D3_MIN_LOOK_CONFIDENCE) if judge == "d3" else 0
+        look = choice in LOOK_DIRECTIONS and (
+            minimum == 0 or type(confidence) in (int, float) and confidence >= minimum)
+        stale = look and (spoken != self.speech_started_count
+                          or (turn_id is not None and not self._can_look_first(turn_id)))
+        self.publish("vision.intent.decided", turn_id=turn_id, choice=choice,
+                     confidence=confidence, accepted=look, script=script, judge=judge,
+                     model=model, image=bool(images), frame_age_ms=frame_age_ms,
+                     latency_ms=latency_ms, error=error, stale=stale, text=text[:80])
+        logger.info("vision_intent_decision robot=%s turn=%s judge=%s model=%s choice=%s "
+                    "confidence=%s accepted=%s script=%s image=%s frame_age_ms=%s latency_ms=%s "
+                    "error=%s stale=%s text=%r", self.robot.config.robot_id, turn_id, judge, model,
+                    choice, confidence, look, script, bool(images), frame_age_ms, latency_ms,
+                    error, stale, text[:30])
+        return (True, script) if look and not stale else (False, None)
+
+    async def _decide_turn_intents(self, text, *, turn_id=None, check_sleep=False,
+                                   check_look=False, lang_pair=None, check_absent=False,
+                                   absent_reserved=False, check_serious=False):
+        """Ask all blocking (and piggybacked) turn-level intent questions in ONE decision request.
+
+        11-25 d3 benchmark: 2-4 questions in one ask take ~225 ms and use 1 concurrency slot,
+        whereas separate concurrent calls hit d3's concurrency>=4 latency doubling. Single-question
+        calls keep their exact wire shape for full compatibility.
+        """
+        out = {"sleep": False, "look": (False, None), "look_asked": False,
+               "language": None, "absent": None, "serious": None}
+        judge, client, model = self._decision_model()
+        if client is None:
+            return out
+        want_sleep = bool(check_sleep)
+        want_look = bool(check_look)
+        want_lang = lang_pair is not None
+        want_absent = bool(check_absent and text.strip()
+                           and (absent_reserved or self._has_absent_candidates(turn_id)))
+        want_serious = bool(check_serious and judge == "d3" and not self.language.serious_context
+                            and serious_cue(text))
+        if not (want_sleep or want_look or want_lang or want_absent or want_serious):
+            return out
+        previous = [turn.get("user_text") for turn in self.robot.recent_context()[-3:]
+                    if turn.get("turn_id") != turn_id and turn.get("user_text")]
         spoken, started = self.speech_started_count, time.perf_counter()
-        images, frame_age_ms, question = [], None, None
-        choice = confidence = error = None
-        self.decision_stats["look_checks"] += 1
-        self._look_deciding = turn_id
+        images, frame_age_ms = [], None
+        config = self.look_decision or {}
+        if want_look:
+            self.decision_stats["look_checks"] += 1
+            if turn_id is not None:
+                self._look_deciding = turn_id
+        if want_sleep:
+            self.decision_stats["instruction_checks"] += 1
+        if want_lang:
+            self.decision_stats["instruction_checks"] += 1
+        answers, error, keys = {}, None, []
         try:
-            async with asyncio.timeout(config.get("timeout_ms", 700) / 1000):
-                if judge == "d3" and config.get("image"):
+            timeout_s = (config.get("timeout_ms", 700) / 1000) if want_look else None
+            async def run_ask():
+                nonlocal images, frame_age_ms, keys
+                if want_look and judge == "d3" and config.get("image"):
                     images, frame_age_ms = await self._camera_image()
-                question = look_question(image=bool(images))
-                answers = await client.ask(look_state(text, previous), {"look": question},
-                                           **({"images": images} if images else {}))
-            answer = answers.get("look") if isinstance(answers, dict) else None
-            if isinstance(answer, dict) and answer.get("choice") in question["criteria"]:
-                choice, confidence = answer["choice"], answer.get("confidence")
+                questions = {}
+                if want_sleep:
+                    questions["sleep"] = SLEEP_REQUEST_QUESTION
+                if want_look:
+                    questions["look"] = look_question(image=bool(images))
+                if want_lang:
+                    questions["language"] = language_request_question(SPOKEN_NAMES[lang_pair])
+                if want_absent:
+                    questions["absent"] = ABSENT_PERSON_QUESTION
+                if want_serious:
+                    questions["serious"] = SERIOUS_CONTEXT_QUESTION
+                keys = list(questions)
+                if keys == ["look"]:
+                    state, payload = look_state(text, previous), questions
+                elif keys == ["sleep"]:
+                    state = instruction_state(text, previous_user=previous[-1] if previous else None,
+                                              robot_last=self._last_reply_text)
+                    payload = {"intent": SLEEP_REQUEST_QUESTION}
+                elif keys == ["language"]:
+                    state = instruction_state(text, robot_last=self._last_reply_text)
+                    payload = {"intent": questions["language"]}
+                elif keys == ["absent"]:
+                    state = instruction_state(text, previous_user=previous[-1] if previous else None,
+                                              robot_last=self._last_reply_text)
+                    payload = questions
+                elif keys == ["serious"]:
+                    state = instruction_state(text)
+                    payload = questions
+                else:
+                    state = turn_intent_state(text, previous_texts=previous,
+                                              robot_last=self._last_reply_text)
+                    payload = questions
+                raw = await client.ask(state, payload, **({"images": images} if images else {}))
+                if isinstance(raw, dict):
+                    if keys == ["sleep"] and "intent" in raw:
+                        return {"sleep": raw["intent"]}
+                    if keys == ["language"] and "intent" in raw:
+                        return {"language": raw["intent"]}
+                    return raw
+                return {}
+            if timeout_s is not None:
+                async with asyncio.timeout(timeout_s):
+                    answers = await run_ask()
+            else:
+                answers = await run_ask()
         except asyncio.CancelledError:
             raise
         except TimeoutError:
@@ -1615,26 +2067,140 @@ class RealtimeRobot:
             if judge == "d3":
                 self.d3.failed(error)
         finally:
-            if self._look_deciding == turn_id:
+            if want_look and turn_id is not None and self._look_deciding == turn_id:
                 self._look_deciding = None
-        script = LOOK_DIRECTIONS.get(choice)
-        if script is not None and not (self.actions is not None and self.actions.enabled
-                                       and script in self.actions.allowlist):
-            script = None  # no head turn: she looks at what is in front
-        look = choice in LOOK_DIRECTIONS
-        # Someone spoke again, or her reply began, while the model thought.
-        stale = look and (spoken != self.speech_started_count or not self._can_look_first(turn_id))
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
-        self.publish("vision.intent.decided", turn_id=turn_id, choice=choice,
-                     confidence=confidence, script=script, judge=judge, model=model,
-                     image=bool(images), frame_age_ms=frame_age_ms, latency_ms=latency_ms,
-                     error=error, stale=stale, text=text[:80])
-        logger.info("vision_intent_decision robot=%s turn=%s judge=%s model=%s choice=%s "
-                    "confidence=%s script=%s image=%s frame_age_ms=%s latency_ms=%s error=%s "
-                    "stale=%s text=%r", self.robot.config.robot_id, turn_id, judge, model, choice,
-                    confidence, script, bool(images), frame_age_ms, latency_ms, error, stale,
-                    text[:30])
-        return (True, script) if look and not stale else (False, None)
+        if len(keys) >= 2:
+            logger.info("turn_intent_batch robot=%s turn=%s judge=%s model=%s keys=%s "
+                        "image=%s latency_ms=%s error=%s text=%r",
+                        self.robot.config.robot_id, turn_id, judge, model, ",".join(keys),
+                        bool(images), latency_ms, error, text[:30])
+
+        def pick(key, criteria):
+            item = answers.get(key) if isinstance(answers, dict) else None
+            if isinstance(item, dict) and item.get("choice") in criteria:
+                return item["choice"], item.get("confidence")
+            return None, None
+
+        if want_sleep:
+            choice, conf = pick("sleep", SLEEP_REQUEST_QUESTION["criteria"])
+            self.publish("instruction.decided", about="sleep", choice=choice, confidence=conf,
+                         latency_ms=latency_ms, error=error, model=model)
+            logger.info("instruction_decision robot=%s kind=sleep model=%s choice=%s confidence=%s "
+                        "latency_ms=%s error=%s text=%r", self.robot.config.robot_id, model,
+                        choice, conf, latency_ms, error, text[:30])
+            out["sleep"] = (choice == "yes" and type(conf) in (int, float)
+                            and conf >= SLEEP_JUDGE_CONFIDENCE)
+            if out["sleep"]:
+                return out
+        if want_lang:
+            q = language_request_question(SPOKEN_NAMES[lang_pair])
+            choice, conf = pick("language", q["criteria"])
+            self.publish("instruction.decided", about="language", choice=choice, confidence=conf,
+                         latency_ms=latency_ms, error=error, model=model)
+            logger.info("instruction_decision robot=%s kind=language model=%s choice=%s confidence=%s "
+                        "latency_ms=%s error=%s text=%r", self.robot.config.robot_id, model,
+                        choice, conf, latency_ms, error, text[:30])
+            out["language"] = (lang_pair, choice, conf, judge)
+        if want_absent:
+            choice, conf = pick("absent", ABSENT_PERSON_QUESTION["criteria"])
+            logger.info("absent_person_check robot=%s turn=%s choice=%s confidence=%s model=%s "
+                        "ms=%.0f error=%s", self.robot.config.robot_id, turn_id, choice, conf,
+                        model, latency_ms, error)
+            if choice is not None:
+                out["absent"] = choice == "absent"
+        if want_serious:
+            choice, conf = pick("serious", SERIOUS_CONTEXT_QUESTION["criteria"])
+            out["serious"] = (choice, conf, model, latency_ms, error)
+        if want_look:
+            out["look_asked"] = True
+            choice, conf = pick("look", look_question(image=bool(images))["criteria"])
+            out["look"] = self._finish_look_answer(
+                text, turn_id, choice, conf, judge=judge, model=model, images=images,
+                frame_age_ms=frame_age_ms, latency_ms=latency_ms, error=error, spoken=spoken)
+        return out
+
+    async def _apply_turn_intent_results(self, turn_id, text, results, identity):
+        if results.get("absent") is not None and turn_id:
+            self._absent_asked[turn_id] = results["absent"]
+            while len(self._absent_asked) > 32:
+                self._absent_asked.pop(next(iter(self._absent_asked)))
+        if results.get("serious") is not None:
+            choice, conf, model, latency_ms, error = results["serious"]
+            self._apply_serious_verdict(turn_id, text, choice, conf, model, latency_ms, error)
+        if results.get("language") is not None:
+            pair, choice, conf, judge = results["language"]
+            effective = await self._apply_language_choice(
+                turn_id, pair, choice, conf, judge, identity)
+            self._seed_language_decision(turn_id, pair, effective)
+
+    def _run_background_intents(self, turn_id, text, *, lang_pair=None, check_absent=True,
+                                check_serious=True):
+        """Run non-blocking intent checks in ONE background request (0 ms added to first audio)."""
+        judge, client, _model = self._decision_model()
+        if client is None:
+            return
+        want_lang = lang_pair is not None
+        want_absent = bool(check_absent and text.strip() and self._names.names
+                           and turn_id not in self._absent_asked)
+        want_serious = bool(check_serious and judge == "d3" and not self.language.serious_context
+                            and serious_cue(text))
+        count = int(want_lang) + int(want_absent) + int(want_serious)
+        if count == 0:
+            return
+        if count == 1:
+            if want_lang:
+                self._language_decision_task(text, turn_id, lang_pair)
+            elif want_absent:
+                self._ask_absent(turn_id, text)
+            elif want_serious:
+                async def decide_serious():
+                    res = await self._decide_turn_intents(
+                        text, turn_id=turn_id, check_serious=True)
+                    if res.get("serious") is not None:
+                        self._apply_serious_verdict(turn_id, text, *res["serious"])
+                self._background(decide_serious(), "serious-context")
+            return
+        identity = dict(self.robot.session_state())
+        if want_absent:
+            self._absent_asked[turn_id] = None
+            while len(self._absent_asked) > 32:
+                self._absent_asked.pop(next(iter(self._absent_asked)))
+        lang_future = asyncio.get_running_loop().create_future() if want_lang else None
+        if want_lang:
+            self._language_decision = (turn_id, lang_pair, lang_future)
+
+        async def decide_batch():
+            try:
+                res = await self._decide_turn_intents(
+                    text, turn_id=turn_id, lang_pair=lang_pair if want_lang else None,
+                    check_absent=want_absent, absent_reserved=want_absent,
+                    check_serious=want_serious)
+                if want_absent and res.get("absent") is not None and turn_id in self._absent_asked:
+                    self._absent_asked[turn_id] = res["absent"]
+                if want_serious and res.get("serious") is not None:
+                    self._apply_serious_verdict(turn_id, text, *res["serious"])
+                if want_lang:
+                    effective = None
+                    if res.get("language") is not None:
+                        pair, choice, conf, j = res["language"]
+                        effective = await self._apply_language_choice(
+                            turn_id, pair, choice, conf, j, identity)
+                    if not lang_future.done():
+                        lang_future.set_result(effective)
+            except BaseException:
+                if lang_future is not None and not lang_future.done():
+                    lang_future.set_result(None)
+                raise
+
+        self._background(decide_batch(), "turn-intents")
+
+    async def _look_decided(self, text, turn_id):
+        """(look, script) from the decision model for a line the phrase rules missed."""
+        if not self._look_decision_eligible(text, turn_id):
+            return False, None
+        res = await self._decide_turn_intents(text, turn_id=turn_id, check_look=True)
+        return res["look"]
 
     async def _begin_vision_turn(self, turn_id, item_id, question, script, generation, *,
                                  recovered):
@@ -1643,6 +2209,9 @@ class RealtimeRobot:
         hold = {"turn_id": turn_id, "item_id": item_id, "question": question,
                 "script": script, "recovered": recovered,
                 "speech_count": self.speech_started_count, "started": time.perf_counter()}
+        if self.vision_ack and self.speech is not None:
+            hold["ack"] = {"state": "pending", "done": asyncio.Event(), "response_id": None,
+                           "text": "", "asked_at": None, "task": None}
         self._vision_hold = hold
         if script is not None:
             self._auto_expression_turn = turn_id  # the look is this turn's one action
@@ -1658,6 +2227,12 @@ class RealtimeRobot:
         hold, self._vision_hold = self._vision_hold, None
         if hold is None:
             return
+        ack = hold.get("ack")
+        if ack is not None:
+            if ack["task"] is not None and not ack["task"].done():
+                ack["task"].cancel()
+            ack["done"].set()
+            self._end_vision_ack_note()
         task = self._vision_task
         if task is not None and task is not asyncio.current_task() and not task.done():
             task.cancel()
@@ -1669,6 +2244,19 @@ class RealtimeRobot:
         if hold["turn_id"] != self.turn_id:
             self._drop_vision_hold("turn_changed")
             return False
+        ack = hold.get("ack")
+        response_id = held_response_id(event)
+        if ack is not None and response_id is not None:
+            if (kind == "response.created" and ack["state"] == "requested"
+                    and response_id not in self._cancelled_response_ids):
+                ack.update(state="speaking", response_id=response_id)
+                return False
+            if response_id == ack["response_id"]:
+                if kind == "response.function_call_arguments.done":
+                    self.publish("vision.ack.tool_ignored", turn_id=hold["turn_id"],
+                                 name=event.get("name"))
+                    return True
+                return False
         if self.speech_started_count != hold["speech_count"]:
             # Someone spoke again and the provider answers that: like a barge-in.
             await self._interrupt_active_turn("valid_smart_turn")
@@ -1741,11 +2329,15 @@ class RealtimeRobot:
         finally:
             if self._vision_hold is hold:
                 self._vision_hold = None  # abandoned: the turn no longer waits on a look
+            self._end_vision_ack_note()
 
     async def _look_and_answer(self, hold, generation, socket, current):
         robot_id = self.robot.config.robot_id
         turn_id, script, question = hold["turn_id"], hold["script"], hold["question"]
         after, result = None, {"status": "skipped"}
+        if hold.get("ack") is not None:
+            hold["ack"]["task"] = self._background(
+                self._say_vision_ack(hold, socket, generation, current), "vision-ack")
         try:
             if script is not None:
                 after = await self._look_first(turn_id, script, generation, question)
@@ -1762,6 +2354,16 @@ class RealtimeRobot:
                                       "script": script if looked else None}
                 # Drop it from the prompt once it is stale, even if nothing else changes.
                 asyncio.get_running_loop().call_later(FRESH_VIEW_SECONDS + 1, self.visual_changed)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            result = {**result, "error": type(exc).__name__}
+            logger.warning("vision_intent_error robot=%s turn=%s error=%s", robot_id, turn_id,
+                           type(exc).__name__)
+        if not current():
+            return
+        try:
+            if await self._settle_vision_ack(hold) or result["status"] == "ok":
                 confirm = asyncio.Event()
                 try:
                     await self._send_instruction_update(socket, generation, confirm=confirm)
@@ -1773,9 +2375,9 @@ class RealtimeRobot:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            result = {**result, "error": type(exc).__name__}
-            logger.warning("vision_intent_error robot=%s turn=%s error=%s", robot_id, turn_id,
-                           type(exc).__name__)
+            result = {**result, "error": result.get("error") or type(exc).__name__}
+            logger.warning("vision_intent_error robot=%s turn=%s stage=prompt error=%s", robot_id,
+                           turn_id, type(exc).__name__)
         if not current():
             return
         total_ms = round((time.perf_counter() - hold["started"]) * 1000)
@@ -1791,7 +2393,8 @@ class RealtimeRobot:
                     " ".join(f"{key}={value}" for key, value in fields.items()))
         self._vision_hold = None
         if hold["recovered"]:
-            await self._answer_recovered_call(turn_id, hold["item_id"], question)
+            await self._answer_recovered_call(turn_id, hold["item_id"], question,
+                                              item_sent=hold.get("item_sent", False))
             return
         asked = {"event_id": "annie_looked_" + uuid4().hex, "turn_id": turn_id, "text": question,
                  "at": time.monotonic()}
@@ -1803,6 +2406,120 @@ class RealtimeRobot:
         self.publish("llm.request_started", turn_id=turn_id)
         await socket.send({"type": "response.create", "event_id": asked["event_id"],
                            "response": {"modalities": ["text"]}})
+
+    async def _say_vision_ack(self, hold, socket, generation, current):
+        """While she turns and looks, a short line of her own at once (11-19)."""
+        ack = hold["ack"]
+        try:
+            deadline = time.monotonic() + VISION_ACK_WAIT_SECONDS
+            while self._provider_active_response_id is not None and time.monotonic() < deadline:
+                await asyncio.sleep(.02)
+            if not self._may_ack(hold, current):
+                return
+            if hold["recovered"]:
+                await socket.send({"type": "conversation.item.create", "item": {
+                    "type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": hold["question"]}]}})
+                hold["item_sent"] = True
+            self._once_notes["look_ack"] = (VISION_ACK_NOTE.format(
+                question=hold["question"][:60], doing=LOOKING_NOW.get(hold["script"], "正在看")),
+                hold["turn_id"])
+            confirm = asyncio.Event()
+            try:
+                await self._send_instruction_update(socket, generation, confirm=confirm)
+                if not confirm.is_set():
+                    await asyncio.wait_for(confirm.wait(), 2)
+            finally:
+                if self._instruction_wait is not None and self._instruction_wait[1] is confirm:
+                    self._instruction_wait = None
+            if not self._may_ack(hold, current):
+                return
+            event_id = "annie_vision_ack_" + uuid4().hex
+            ack.update(state="requested", asked_at=time.monotonic())
+            self._recovered_create = {"event_id": event_id, "turn_id": hold["turn_id"],
+                                      "text": hold["question"], "at": time.monotonic()}
+            self.publish("llm.request_started", turn_id=hold["turn_id"])
+            await socket.send({"type": "response.create", "event_id": event_id,
+                               "response": {"modalities": ["text"]}})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            ack["state"] = "failed"
+            logger.warning("vision_ack_error robot=%s turn=%s error=%s",
+                           self.robot.config.robot_id, hold["turn_id"], type(exc).__name__)
+        finally:
+            if ack["state"] in {"pending", "skipped", "failed"}:
+                ack["state"] = "skipped" if ack["state"] == "pending" else ack["state"]
+                self._end_vision_ack_note()
+                ack["done"].set()
+
+    def _may_ack(self, hold, current):
+        """Only while this question still waits and nobody spoke or replied meanwhile."""
+        ack = hold["ack"]
+        if (current() and ack["state"] == "pending" and not self.response_id
+                and self._provider_active_response_id is None
+                and self.speech_started_count == hold["speech_count"]):
+            return True
+        if ack["state"] == "pending":
+            ack["state"] = "skipped"
+        return False
+
+    def _vision_ack_finished(self, response, status):
+        """Her short line before the look is over: the turn waits on what she sees next."""
+        hold = self._vision_hold
+        ack = hold.get("ack") if hold is not None else None
+        if ack is None or not response.get("id") or ack["response_id"] != response.get("id"):
+            return False
+        ack.update(state="spoken" if status == "completed" else status, text=self.text.strip())
+        self._once_notes.pop("look_ack", None)
+        ack["done"].set()
+        self.publish("vision.ack.done", turn_id=hold["turn_id"], status=ack["state"],
+                     text=ack["text"][:40])
+        logger.info("vision_ack robot=%s turn=%s status=%s chars=%d ack_ms=%s",
+                    self.robot.config.robot_id, hold["turn_id"], ack["state"], len(ack["text"]),
+                    ms_between(ack["asked_at"], time.monotonic()))
+        return True
+
+    async def _settle_vision_ack(self, hold):
+        """Her short line is over before the answer is asked for; True when the prompt changes."""
+        ack = hold.get("ack")
+        if ack is None:
+            return False
+        if ack["state"] == "pending":
+            ack["state"] = "skipped"
+            if ack["task"] is not None:
+                ack["task"].cancel()
+            ack["done"].set()
+        try:
+            await asyncio.wait_for(ack["done"].wait(), VISION_ACK_DONE_SECONDS)
+        except TimeoutError:
+            ack["state"] = "timeout"
+            if ack["response_id"] is not None and self._provider_active_response_id == ack["response_id"]:
+                await self._request_response_cancel(expected_id=ack["response_id"])
+                deadline = time.monotonic() + VISION_ACK_WAIT_SECONDS
+                while self._provider_active_response_id is not None and time.monotonic() < deadline:
+                    await asyncio.sleep(.02)
+        self._once_notes.pop("look_ack", None)
+        if ack["text"] and self._vision_hold is hold:
+            self._once_notes["look_acked"] = (VISION_ACKED_NOTE.format(ack=ack["text"][:24]),
+                                              hold["turn_id"])
+        return True
+
+    def _end_vision_ack_note(self):
+        """The short-line note never outlives its own question (a barge-in answers normally)."""
+        if self._once_notes.pop("look_ack", None) is None:
+            return
+        if self.socket is not None and self.ready:
+            self._background(self._resend_instructions(self.socket, self.robot.generation),
+                             "vision-ack-note")
+
+    async def _resend_instructions(self, socket, generation):
+        try:
+            await self._send_instruction_update(socket, generation)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.publish("dialogue.policy.failed", reason=type(exc).__name__)
 
     def _stage_filter(self, text, *, final=False):
         """Stage directions like 【眨眼】 are never spoken or shown, nor the names
@@ -1997,9 +2714,11 @@ class RealtimeRobot:
         spent = [kind for kind, (_note, by) in self._once_notes.items() if by != self.turn_id]
         for kind in spent:
             del self._once_notes[kind]
-        if spent:
-            self.visual_changed()
         heard = str(turn.get("user_text") or "")
+        if is_bland(heard):
+            self._once_notes["bland"] = (BLAND_NOTE, self.turn_id)
+        if spent or is_bland(heard):
+            self.visual_changed()
         if earlier and len(self.text) >= 6 and not REPEAT_REQUEST.search(heard):
             self._background(self._check_repeat(self.turn_id, self.text, earlier, heard), "reply-repeat")
 
@@ -2283,9 +3002,8 @@ class RealtimeRobot:
             return "llm", getattr(self.addressee_judge, "model", "llm")
         return kind, model
 
-    async def _decide_instruction(self, kind, question, state):
-        """The decision model's choice for an instruction the phrase rules could not
-        place (user decision 10-22). None when no model answered: the caller decides."""
+    async def _decide_instruction_detail(self, kind, question, state, *, min_confidence=None):
+        """(choice, confidence, judge) for an instruction the phrase rules could not place."""
         started = time.perf_counter()
         judge, client, model = self._decision_model()
         choice = confidence = error = None
@@ -2310,7 +3028,34 @@ class RealtimeRobot:
         logger.info("instruction_decision robot=%s kind=%s model=%s choice=%s confidence=%s "
                     "latency_ms=%s error=%s text=%r", self.robot.config.robot_id, kind, model,
                     choice, confidence, latency_ms, error, state.get("当前这句话", "")[:30])
+        if min_confidence is not None and (confidence is None or confidence < min_confidence):
+            return None, confidence, judge
+        return choice, confidence, judge
+
+    async def _decide_instruction(self, kind, question, state, *, min_confidence=None):
+        """The decision model's choice for an instruction the phrase rules could not
+        place (user decision 10-22). None when no model answered: the caller decides."""
+        choice, _confidence, _judge = await self._decide_instruction_detail(
+            kind, question, state, min_confidence=min_confidence)
         return choice
+
+    def _explicit_motion_asked(self, utterance):
+        text = str(utterance or "")
+        return bool(self._motion_command(text) or explicit_expression(text)
+                    or GENERIC_MOTION.search(text) or _MOTION_TOPIC.search(text))
+
+    async def _sleep_judged(self, text):
+        """A stop request the phrase rules miss (“你他妈闭嘴”“好的，退下”). 11-20 replay of 1,527
+        lines: rules alone found 19 of 43, the model alone flagged 249 others; with a cue word,
+        a short line and confidence 0.8 together, 37 of 43 and 3 wrong."""
+        if (not SLEEP_CUE.search(text) or len(text) > SLEEP_JUDGE_MAX_CHARS
+                or not self._has_decision() or self.wake.presence.sleep_request_verdict(text) is False):
+            return False
+        return await self._decide_instruction(
+            "sleep", SLEEP_REQUEST_QUESTION,
+            instruction_state(text, previous_user=self._previous_user_text(),
+                              robot_last=self._last_reply_text),
+            min_confidence=SLEEP_JUDGE_CONFIDENCE) == "yes"
 
     async def _face_request_decided(self, kind, question, texts):
         """A face request no phrase rule placed goes to the decision model; ValueError unless yes."""
@@ -2441,10 +3186,15 @@ class RealtimeRobot:
         actions = self.actions
         return bool(actions is not None and actions.enabled and self._asked_motion(text))
 
+    def _motion_names(self):
+        actions = self.actions
+        return ({script: row.get("name") for script, row in actions.catalog.items()}
+                if actions is not None else None)
+
     def _asked_motion(self, text):
         """The enabled motion this names, or the side a bare "转头看看" was just pointed at."""
         allowed = self.actions.allowlist
-        return explicit_motion(text, allowed) or head_turn_motion(
+        return explicit_motion(text, allowed, names=self._motion_names()) or head_turn_motion(
             text, [turn.get("user_text") for turn in self.robot.recent_context()[-3:]], allowed)
 
     def _begin_addressee_check(self, event, generation, background_tools):
@@ -2553,7 +3303,7 @@ class RealtimeRobot:
 
     def _is_self_echo(self, text):
         """Her own voice heard back while it plays (AEC missed it, 10/21 demo:
-        “颐和园天坛” right after she said “故宫、颐和园、天坛”).
+        “颐和园天坛” right after she said “故宫、颐和园、天坛”; 12-08: across two replies).
 
         Only while the speaker plays or within ECHO_TAIL_SECONDS after: a person
         repeating her words rarely talks over her. A call by name is never echo.
@@ -2561,8 +3311,13 @@ class RealtimeRobot:
         heard = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", text)
         if len(heard) < 2 or WAKE_NAME.match(heard) or not self._her_voice_audible():
             return False
-        said = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "",
-                      (self.text if self.turn_id else "") + (self._last_reply_text or ""))
+        now = time.monotonic()
+        parts = [line for at, line in self._her_lines if now - at <= ECHO_LINES_SECONDS]
+        if self._last_reply_text and (not parts or parts[-1] != self._last_reply_text):
+            parts.append(self._last_reply_text)
+        if self.turn_id and self.text and (not parts or parts[-1] != self.text):
+            parts.append(self.text)
+        said = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", "".join(parts))
         if not said:
             return False
         if heard in said:
@@ -2570,7 +3325,19 @@ class RealtimeRobot:
         # ASR mishears a little (“北京美食考一” for “北京美食？烤鸭”).
         pairs = {heard[i:i + 2] for i in range(len(heard) - 1)}
         hers = {said[i:i + 2] for i in range(len(said) - 1)}
-        return len(heard) >= 4 and len(pairs & hers) / len(pairs) >= .6
+        if len(heard) >= 4 and len(pairs & hers) / len(pairs) >= .6:
+            return True
+        return sounds_like_her(heard, said)
+
+    def _resume_after_echo(self, item_id):
+        """12-08: each echo held her reply 3-4 s, waiting for smart_turn to drop it."""
+        speech = self.speech
+        if (not speech or not speech.turn_id or item_id == self._echo_resumed_item
+                or getattr(speech, "control_state", "") not in {"hold_requested", "held_confirmed"}):
+            return
+        self._echo_resumed_item = item_id
+        self.publish("playback.resume_requested", turn_id=speech.turn_id, reason="self_echo")
+        speech.request_playback_control("resume", reason="self_echo")
 
     def _her_voice_audible(self):
         """She plays, or played within ECHO_TAIL_SECONDS: the microphone may hear her."""
@@ -2866,6 +3633,7 @@ class RealtimeRobot:
         text, snapshot = session_instructions(
             self.robot.persona_id, self.persona_profiles, self.social_state,
             self._persona_display_name, physical_actions=self._persona_physical,
+            self_notes=self.self_notes,
         )
         self._persona_text = text
         self._visual_base_instructions = text + self._instruction_tail
@@ -2994,6 +3762,81 @@ class RealtimeRobot:
             self._opener.cancel()
         self._opener = self._background(self._switch_opener(), "switch-opener")
 
+    def _mimic_available(self):
+        return bool(self.voice_mimic_enabled and self.speech is not None
+                    and getattr(self.voices, "provider", None) is not None)
+
+    def _keep_user_voice(self, chunk):
+        """The current user's own speech for 学我说话: her voice and other Chats never mix in."""
+        key = (self.robot.chat_id, self.robot.session_epoch)
+        if key != self._user_voice_key:
+            self._user_voice.clear()
+            self._user_voice_bytes, self._user_voice_key = 0, key
+        self._user_voice.append(chunk)
+        self._user_voice_bytes += len(chunk)
+        while self._user_voice_bytes > MIMIC_KEEP_SECONDS * 32000:
+            self._user_voice_bytes -= len(self._user_voice.popleft())
+
+    def _mimic_busy(self):
+        return bool(self.speech_active or self.turn_id or self.response_id
+                    or (self.speech is not None and self.speech.output_active()))
+
+    async def _mimic(self, text, pcm, identity):
+        """Clone the user's voice from what they said, say one line in it, then delete it."""
+        robot_id, started, voice_id = self.robot.config.robot_id, time.perf_counter(), None
+        try:
+            buffer = io.BytesIO()
+            with wave.open(buffer, "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(16000)
+                out.writeframes(pcm)
+            try:
+                voice_id = await self.voices.provider.clone(
+                    "mimic.wav", buffer.getvalue(), "mimic" + uuid4().hex[:5], "zh")
+                prompt = MIMIC_PROMPT.format(text=text)
+                logger.info("voice_mimic_cloned robot=%s seconds=%.1f clone_ms=%d", robot_id,
+                            len(pcm) / 32000, round((time.perf_counter() - started) * 1000))
+            except Exception as exc:
+                prompt = MIMIC_FAILED_PROMPT
+                logger.warning("voice_mimic_failed robot=%s error=%s: %s", robot_id,
+                               type(exc).__name__, str(exc)[:120])
+            for _ in range(int(MIMIC_WAIT_SECONDS / .2)):
+                if self.robot.session_state() != identity:
+                    return
+                if not self._mimic_busy():
+                    break
+                await asyncio.sleep(.2)
+            else:
+                return
+            try:
+                result = await self.submit_text(prompt, source="external")
+            except RobotUnavailableError:
+                return
+            turn_id = result.get("turn_id")
+            if voice_id and turn_id and self.speech is not None:
+                self.speech.voice_override = (turn_id, voice_id)
+            self.publish("voice_mimic.spoken", turn_id=turn_id, cloned=bool(voice_id))
+            logger.info("voice_mimic_spoken robot=%s turn=%s cloned=%s", robot_id, turn_id,
+                        bool(voice_id))
+            for _ in range(int(MIMIC_WAIT_SECONDS / .2)):
+                await asyncio.sleep(.2)
+                speech = self.speech
+                if not (self.turn_id == turn_id or (speech is not None and speech.turn_id == turn_id
+                                                    and speech.output_active())):
+                    break
+        finally:
+            speech = self.speech
+            if speech is not None and speech.voice_override and speech.voice_override[1] == voice_id:
+                speech.voice_override = None
+            if voice_id:
+                try:
+                    await self.voices.provider.delete_remote(voice_id)
+                    logger.info("voice_mimic_deleted robot=%s", robot_id)
+                except Exception as exc:
+                    logger.warning("voice_mimic_delete_failed robot=%s error=%s", robot_id,
+                                   type(exc).__name__)
+
     async def _switch_opener(self):
         await asyncio.sleep(SWITCH_OPENER_SETTLE_SECONDS)
         waited = 0.0
@@ -3007,8 +3850,11 @@ class RealtimeRobot:
         if (self.speech_active or self.turn_id or self.response_id
                 or (self.speech is not None and self.speech.turn_id is not None)):
             return self._opener_done("skipped", "busy")
+        newest = max((turn.get("created_ms") or 0 for turn in self.robot.recent_context()), default=0)
+        stale = time.time_ns() // 1_000_000 - newest > IDLE_SESSION_GAP_SECONDS * 1000
         try:
-            result = await self.submit_text(SWITCH_OPENER_PROMPT, source="external")
+            result = await self.submit_text(
+                SWITCH_OPENER_STALE_PROMPT if stale else SWITCH_OPENER_PROMPT, source="external")
         except RobotUnavailableError:
             return self._opener_done("skipped", "busy")
         self._opener_done("spoken", None, turn_id=result.get("turn_id"))
@@ -3264,6 +4110,7 @@ class RealtimeRobot:
         self.expression = None
         self._expression_raw = ""
         self._stage = StageDirections()
+        self.sounds = None
         self._names = NameGuard()
         self._repeats = None
         self.turn_id = self.response_id = None
@@ -3370,6 +4217,7 @@ class RealtimeRobot:
             try:
                 self.invalidate_acoustic('realtime_connection', reset_policy=True)
                 self._main_audio_samples = 0
+                self.voice_timing.reset()
                 self._language_pending_update = None
                 self._instruction_wait = None
                 if self.acoustic:
@@ -3405,7 +4253,7 @@ class RealtimeRobot:
                 physical = bool(self.actions and self.actions.enabled and self.speech)
                 persona_text, persona_snapshot = session_instructions(
                     self.robot.persona_id, self.persona_profiles, social, role_name,
-                    physical_actions=physical,
+                    physical_actions=physical, self_notes=self.self_notes,
                 )
                 self._persona_text = persona_text
                 self._persona_display_name = role_name
@@ -3509,6 +4357,12 @@ class RealtimeRobot:
                         "用一句很短的口语答应并调用enter_sleep（聆听开关，不是动作）；"
                         "accepted后不追问、不解释。问句、否定、转述时不调用。"
                     )
+                if self.sounds_enabled and self.speech is not None:
+                    tail += SOUNDS_HINT
+                if self._mimic_available():
+                    tail += MIMIC_RULE
+                if self.inner_life is not None:
+                    tail += MY_DAY_RULE
                 tail += CURRENT_TURN_RULE
                 self._instruction_tail = tail
                 self._refresh_clock()
@@ -3537,6 +4391,7 @@ class RealtimeRobot:
                     reminders=self.reminders is not None,
                     language_preferences=True,
                     voice_selection=bool(self.voices),
+                    voice_mimic=self._mimic_available(),
                     preferences=True,
                     spontaneous_expressions=not (self.auto_expression_enabled
                                                  and self._has_decision()),
@@ -3546,6 +4401,7 @@ class RealtimeRobot:
                     speaker_volume=self.speech is not None,
                     look=self.visual_details is not None,
                     persona_labels=tuple(profile["label"] for profile in self.persona_profiles.values()),
+                    hotwords=self.hotwords,
                 )
                 self._visual_sent_text = initial_visual
                 self._visual_sent_instructions = configured_instructions
@@ -3585,7 +4441,7 @@ class RealtimeRobot:
                 self._cancelled_response_ids.clear()
                 self._provider_active_response_id = None
                 self._pending_cancel_events.clear()
-                self._recovered_create = None
+                self._recovered_create = self._external_create = None
                 self._response_output_ids.clear()
                 self._unheard_output_ids.clear()
                 self.pending_audio_item_id = None
@@ -3860,12 +4716,21 @@ class RealtimeRobot:
                     break
                 async with asyncio.timeout(AUDIO_SEND_DEADLINE_SECONDS):
                     await self.socket.send(audio_append(chunk))
+                archive = getattr(self.robot, "audio_archive", None)
+                if archive is not None:
+                    archive.heard(chunk, self.robot.session_state())
+                if (self.voice_mimic_enabled and self.speech_active
+                        and not (self.speech is not None and self.speech.output_active())):
+                    self._keep_user_voice(chunk)
                 if self.speakers is not None:
                     self.speakers.observe(chunk)
+                if self.motions is not None:
+                    self.motions.on_audio(self.robot.config.robot_id, self, chunk)
                 if self.acoustic:
                     self.acoustic.offer(chunk, identity=self.robot.session_state(),
                         stream_epoch=stream_epoch, source_id=source_id,
                         received_at=time.monotonic(), sample_start=self._main_audio_samples)
+                self.voice_timing.sent(chunk, self._main_audio_samples)
                 self._main_audio_samples += len(chunk)//2
                 self.frames_sent += 1
                 self.session_frames_sent += 1
@@ -3975,7 +4840,8 @@ class RealtimeRobot:
             if self.wake and self.wake.task is not None:
                 self.wake.reset()
 
-    def _create_turn(self, user_text, *, audio=False, source="user", cause=None):
+    def _create_turn(self, user_text, *, audio=False, source="user", cause=None,
+                     defer_absent=False):
         if self.turn_id:
             return
         # The fresh view was captured for the previous question only ("回答这一问
@@ -4011,10 +4877,12 @@ class RealtimeRobot:
         })
         self.turn_id = turn_id
         self._stage = StageDirections()
+        self.sounds = (SoundMarks(serious=self.language.serious_context)
+                       if self.sounds_enabled else None)
         self._names = NameGuard(self._absent_candidates(turn_id),
                                 lambda name: self._may_name(turn_id, name))
         self._repeats = None
-        if source == "user":
+        if source == "user" and not defer_absent:
             self._ask_absent(turn_id, user_text)
         if self.expression_enabled:
             self.expression = ExpressionStream()
@@ -4033,12 +4901,12 @@ class RealtimeRobot:
             self._recall_soon(turn_id, user_text)
         self.began = time.perf_counter()
         logger.info("turn_started robot=%s turn=%s input=%s source=%s cause=%s item=%s chars=%d "
-                    "input_lost_frames=%s asr_text_ms=%s deltas=%s",
+                    "input_lost_frames=%s asr_text_ms=%s deltas=%s text=%r",
                     self.robot.config.robot_id, turn_id, fields["input_mode"], source,
                     cause or ("asr_final" if audio else "submit"), self.pending_audio_item_id,
                     len(visible_text), self._input_lost() if audio else None,
                     self._asr_text_ms() if audio else None,
-                    self.asr_delta_count if audio else None)
+                    self.asr_delta_count if audio else None, visible_text[:LOGGED_TEXT_CHARS])
         self.publish("turn.started", turn_id=turn_id, user_text=visible_text,
                      turn_source=source,
                      speech_started_ms=(
@@ -4054,8 +4922,12 @@ class RealtimeRobot:
                      asr_final_ms=now if audio else None)
 
     def _finish(self, status, *, cancel_source=None):
+        if self.text:
+            self._her_lines.append((time.monotonic(), self.text))
         if self._vision_hold is not None:
             self._drop_vision_hold(cancel_source or status)
+        if self._once_notes.pop("look_acked", None) is not None:
+            self.visual_changed()
         if not self.turn_id:
             self._reset_turn()
             return
@@ -4106,7 +4978,8 @@ class RealtimeRobot:
         elif status != "discarded":
             self.robot.snapshot.failures += 1
         self.publish("turn.done", turn_id=self.turn_id, text=self.text, status=status,
-                     first_text_ms=self.first_text_ms, cancel_source=cancel_source)
+                     first_text_ms=self.first_text_ms, cancel_source=cancel_source,
+                     sounds=list(self.sounds.used) if self.sounds is not None else None)
         self._reset_turn()
 
     @staticmethod
@@ -4164,7 +5037,7 @@ class RealtimeRobot:
         return False
 
     async def submit_text(self, text, *, source="user", expected_identity=None,
-                          text_only=False, listen_after=False):
+                          text_only=False, listen_after=False, on_refused=None):
         if text_only and source != "external":
             raise ValueError("text-only output is only for internal external turns")
         if not self.ready or not self.socket:
@@ -4196,10 +5069,10 @@ class RealtimeRobot:
             self.visual_changed()
         if not text_only:
             self._prewarm_tts()
-        self._create_turn(text, source=source)
+        self._create_turn(text, source=source, defer_absent=(source == "user"))
         owned_turn = self.turn_id
-        if source == "user":
-            self._save_lasting_language(text, owned_turn)
+        lang_pair = (self._save_lasting_language(text, owned_turn)
+                     if source == "user" else None)
         if listen_after and self.wake is not None and source == "external" and not text_only:
             # A greeting: whoever was greeted can answer without saying 小安妮.
             if self.wake.presence.robot_spoke_first():
@@ -4232,11 +5105,19 @@ class RealtimeRobot:
             if (source == "external" and
                     (self.speech_active or speech_at != self._last_provider_speech_started_t)):
                 raise RobotUnavailableError("external response preempted by speech")
-            look, script = (self._vision_question(text.strip(), owned_turn)
+            asked = text.strip()
+            look, script = (self._vision_question(asked, owned_turn)
                             if source == "user" else (False, None))
-            if source == "user" and not look:
-                look, script = await self._look_decided(text.strip(), owned_turn)
+            if source == "user" and not look and self._look_decision_eligible(asked, owned_turn):
+                batch = await self._decide_turn_intents(
+                    asked, turn_id=owned_turn, check_look=True, lang_pair=lang_pair,
+                    check_absent=True, check_serious=True)
                 ensure_owned()
+                await self._apply_turn_intent_results(owned_turn, asked, batch, owned_identity)
+                look, script = batch["look"]
+            elif source == "user":
+                self._run_background_intents(
+                    owned_turn, asked, lang_pair=lang_pair, check_absent=True, check_serious=True)
             if look:
                 # Typed "你看看左边有什么" looks first too (10-28 evening: the workbench
                 # answered at once and turned her head only with the reply).
@@ -4247,17 +5128,24 @@ class RealtimeRobot:
             ensure_owned()
             # Accepted means the request was sent, not that playback finished.
             # A fast provider may already complete and retire this owner during send.
-            await owned_socket.send({"type": "response.create", "response": {"modalities": ["text"]}})
+            create = {"type": "response.create", "response": {"modalities": ["text"]}}
+            if source == "external":
+                create["event_id"] = "annie_external_" + uuid4().hex
+                self._external_create = {"event_id": create["event_id"], "turn_id": owned_turn,
+                                         "at": time.monotonic(), "on_refused": on_refused}
+            await owned_socket.send(create)
         except Exception:
             if self.turn_id == owned_turn:
                 self._finish("failed", cancel_source="send_failed")
             raise
         return {"status": "accepted", "turn_id": owned_turn, **self.robot.session_state()}
 
-    async def cancel(self):
+    async def cancel(self, *, cancel_source="local"):
         # Retire the response before tool cancellation (which may await network
         # cleanup). A late response.done cannot promote this turn to completed.
-        self.invalidate_acoustic("user_cancel", reset_policy=True)
+        # Only a user's stop resets the reply language; an event cutting in does not.
+        local = cancel_source == "local"
+        self.invalidate_acoustic("user_cancel" if local else cancel_source, reset_policy=local)
         cancelled_response = self.response_id
         owned_turn, socket, identity = self.turn_id, self.socket, self.robot.session_state()
         completed_unheard = (self._unheard_output_ids.pop(self.speech.turn_id, set())
@@ -4295,7 +5183,7 @@ class RealtimeRobot:
         if socket and self.ready and completed_unheard:
             await self._delete_unheard_items(completed_unheard)
         if still_owned() and owned_turn:
-            self._finish("cancelled", cancel_source="local")
+            self._finish("cancelled", cancel_source=cancel_source)
         self.publish("turn.cancel_requested")
         return self.snapshot()
 
@@ -4557,6 +5445,10 @@ class RealtimeRobot:
             if refused is not None:
                 self._carry_refused_answer(refused)
                 return
+            refused = self._refused_external(event)
+            if refused is not None:
+                self._defer_refused_external(refused)
+                return
             raise RuntimeError(self._provider_error(event))
         if kind == "response.created":
             self._provider_active_response_id = (event.get("response") or {}).get("id")
@@ -4737,6 +5629,15 @@ class RealtimeRobot:
             self._last_conversation_activity_t = time.monotonic()
             self.last_provider_speech_ms = time.time_ns() // 1_000_000
             self.publish("speech.started", item_id=event.get("item_id"))
+            self._speech_start_ms = event.get("audio_start_ms")
+            self._speech_start_sent_t = self.voice_timing.sent_at(self._speech_start_ms)
+            self._speech_aec_start = ((self.aec.stats["bypassed"], self.aec.stats["processed"])
+                                      if self.aec is not None else None)
+            logger.info("speech_vad robot=%s item=%s event=started state=%s start_lag_ms=%s "
+                        "her_voice=%s aec=%s", self.robot.config.robot_id, new_item_id,
+                        self.wake.state if self.wake else None,
+                        ms_between(self._speech_start_sent_t, self._last_provider_speech_started_t),
+                        self._her_reply_out(), self._aec_status())
             if self._refresh_clock():
                 self.visual_changed()  # lands before smart_turn ends this utterance
             if not (self.wake and self.wake.state == "SLEEP"):
@@ -4757,6 +5658,7 @@ class RealtimeRobot:
                 return
             self._acoustic_window(event, stopped=True)
             invalid = event.get("reason") == "turn_invalid"
+            self._log_endpoint(event, invalid)
             recoverable = False
             if invalid:
                 # Qwen smart_turn may drop even a call by name (seen live, more
@@ -4816,6 +5718,8 @@ class RealtimeRobot:
                 self.last_provider_stopped_ms = time.time_ns() // 1_000_000
                 self._last_provider_stopped_t = time.monotonic()
             self.publish("speech.stopped", invalid=invalid, item_id=event.get("item_id"))
+            if self.motions is not None and not invalid:
+                self.motions.on_speech_stopped(self.robot.config.robot_id, self)
             if self.speakers is not None:
                 await self.speakers.finish(invalid=invalid)
             if (invalid and not self._candidate_confirmed
@@ -4925,6 +5829,7 @@ class RealtimeRobot:
                 meaningful = False
             if meaningful and self._is_self_echo(stable):
                 meaningful = False  # her own voice through a missed AEC: keep playing
+                self._resume_after_echo(event.get("item_id"))
             if (meaningful and not AMBIENT_FILLER.fullmatch(stable)
                     and not self._candidate_confirmed and self._turn_waiting()
                     and self.turn_id and self.audio_turn_id != self.turn_id):
@@ -4988,6 +5893,9 @@ class RealtimeRobot:
             if self.wake and admitted and self.wake.presence.is_sleep_command(final_text):
                 await self._enter_sleep("asr", item_id=item_id)
                 return
+            if self.wake and admitted and self.wake.presence.tail_sleep_command(final_text):
+                await self._enter_sleep("asr_tail", item_id=item_id)
+                return
             if self.wake and not admitted:
                 if recovering:
                     logger.info("recovery_unadmitted robot=%s wake_state=%s overheard=%s chars=%d "
@@ -5009,6 +5917,21 @@ class RealtimeRobot:
             if item_id and item_id in self.audio_item_turns:
                 self.publish("transcript.duplicate", item_id=item_id)
                 return
+            pre_batch = None
+            need_sleep = bool(
+                self.wake and admitted and SLEEP_CUE.search(final_text)
+                and len(final_text) <= SLEEP_JUDGE_MAX_CHARS and self._has_decision()
+                and self.wake.presence.sleep_request_verdict(final_text) is None
+            )
+            if need_sleep:
+                pre_batch = await self._decide_turn_intents(
+                    final_text, check_sleep=True,
+                    check_look=self._look_decision_eligible(final_text),
+                    lang_pair=self._pending_language_pair(final_text),
+                    check_absent=True, check_serious=True)
+                if pre_batch["sleep"]:
+                    await self._enter_sleep("asr_decision", item_id=item_id)
+                    return
             if (final_text and self._turn_waiting() and self.turn_id
                     and self.audio_turn_id != self.turn_id and not self._candidate_confirmed):
                 self._candidate_confirmed = True
@@ -5029,7 +5952,7 @@ class RealtimeRobot:
                 # A final transcript can arrive after response.done; update its
                 # audio turn rather than creating a duplicate completed turn.
                 if self.audio_turn_id is None:
-                    self._create_turn(self.transcript, audio=True)
+                    self._create_turn(self.transcript, audio=True, defer_absent=True)
             target = self.audio_turn_id
             if self.transcript.strip() and target:
                 cached = self.robot.turn_cache.get(target)
@@ -5043,12 +5966,11 @@ class RealtimeRobot:
                         "set_conversation_turn_user_text",
                         self.robot.config.robot_id, target, self.transcript, now,
                     )
-            if target and target == self.turn_id:
-                self._ask_absent(target, self.transcript)
             if self.language.user_request(self.transcript):
                 self.visual_changed()
-            if target:
-                self._save_lasting_language(self.transcript, target)
+            if self.sounds is not None and self.language.serious_context:
+                self.sounds.set_serious(True)
+            lang_pair = self._save_lasting_language(self.transcript, target) if target else None
             self.publish("transcript.done", text=self.transcript, turn_id=target)
             if target:
                 changed = self.dialogue.observe_user(target, self.transcript)
@@ -5061,8 +5983,32 @@ class RealtimeRobot:
                     self.audio_item_turns.pop(next(iter(self.audio_item_turns)))
             asked = self.transcript.strip()
             look, script = self._vision_question(asked, target) if target else (False, None)
-            if target and not look:
-                look, script = await self._look_decided(asked, target)
+            if target:
+                identity = dict(self.robot.session_state())
+                if pre_batch is not None:
+                    await self._apply_turn_intent_results(target, asked, pre_batch, identity)
+                    if not look and pre_batch["look_asked"]:
+                        b_look, b_script = pre_batch["look"]
+                        if b_look and self._can_look_first(target):
+                            look, script = b_look, b_script
+                    elif not look and self._look_decision_eligible(asked, target):
+                        look, script = await self._look_decided(asked, target)
+                    # If absent/language/serious were not covered by pre_batch, run them in background.
+                    self._run_background_intents(
+                        target, asked,
+                        lang_pair=None if pre_batch["language"] is not None else lang_pair,
+                        check_absent=pre_batch["absent"] is None and target == self.turn_id,
+                        check_serious=pre_batch["serious"] is None)
+                elif not look and self._look_decision_eligible(asked, target):
+                    batch = await self._decide_turn_intents(
+                        asked, turn_id=target, check_look=True, lang_pair=lang_pair,
+                        check_absent=(target == self.turn_id), check_serious=True)
+                    await self._apply_turn_intent_results(target, asked, batch, identity)
+                    look, script = batch["look"]
+                else:
+                    self._run_background_intents(
+                        target, asked, lang_pair=lang_pair,
+                        check_absent=(target == self.turn_id), check_serious=True)
             if look:
                 # "你看看左边有什么": turn, wait for the receipt and a fresh view, then answer.
                 await self._begin_vision_turn(target, item_id, asked, script,
@@ -5107,12 +6053,15 @@ class RealtimeRobot:
                 if before != (self.expression.changes, len(self.expression.issues)):
                     self.publish("speech.expression.observed", turn_id=self.turn_id,
                                  **self.expression.snapshot())
+            if self.sounds is not None:
+                chunk = self.sounds.feed(chunk)  # “[laughing]” → one mark only the TTS expands
             chunk = self._stage_filter(chunk)
-            self.text += chunk
+            visible = without_sounds(chunk)
+            self.text += visible
             if chunk and self.first_text_ms is None and self.began is not None:
                 self.first_text_ms = round((time.perf_counter() - self.began) * 1000, 2)
-            if chunk or self.expression is None:
-                self.publish("text.delta", turn_id=self.turn_id, delta=chunk, text=self.text)
+            if visible or self.expression is None:
+                self.publish("text.delta", turn_id=self.turn_id, delta=visible, text=self.text)
             if self.speech and chunk and not self._external_text_only:
                 await self.speech.feed(self.turn_id, self.turn_identity, chunk)
                 if self.actions is not None:
@@ -5153,12 +6102,18 @@ class RealtimeRobot:
                 complete = self.text
             else:
                 # The full text replaces the streamed one: the same cleanup.
-                tail = self._stage_filter("", final=True)
+                tail = self._stage_filter(self.sounds.finish() if self.sounds is not None else "",
+                                          final=True)
                 if tail and self.text:
-                    self.text += tail
-                    self.publish("text.delta", turn_id=self.turn_id, delta=tail, text=self.text)
+                    self.text += without_sounds(tail)
+                    self.publish("text.delta", turn_id=self.turn_id, delta=without_sounds(tail),
+                                 text=self.text)
                     if self.speech and not self._external_text_only:
                         await self.speech.feed(self.turn_id, self.turn_identity, tail)
+                if self.sounds is not None:
+                    marks = SoundMarks(limit=self.sounds.limit, emotions=self.sounds.emotions,
+                                       serious=self.sounds.serious)
+                    complete = marks.feed(complete) + marks.finish()
                 whole = StageDirections()
                 complete = self._names.fresh().feed(whole.feed(complete) + whole.finish(), final=True)
                 self._stage = StageDirections()
@@ -5169,7 +6124,7 @@ class RealtimeRobot:
                 if self.actions is not None:
                     self.actions.on_text_ready({"robot_id": self.robot.config.robot_id,
                                                 "turn_id": self.turn_id})
-            self.text = complete
+            self.text = without_sounds(complete)
             self.language.response_text_done(self.text)
             self.publish("text.done", turn_id=self.turn_id, text=self.text)
         elif kind == "response.function_call_arguments.done":
@@ -5186,6 +6141,8 @@ class RealtimeRobot:
             response = event.get("response") or {}
             status = response.get("status", "failed")
             self.response_id = None
+            if self._vision_ack_finished(response, status):
+                return
             if self.followup_needed and status == "completed":
                 self.followup_needed = False
                 pending = self._pending_sleep
@@ -5307,6 +6264,27 @@ class RealtimeRobot:
                 result = await self._select_persona_style(args)
             elif name == "update_chat_preference":
                 result = await self._update_chat_preference(args)
+            elif name == "mimic_user_voice" and self._mimic_available():
+                if (set(args) != {"text"} or not isinstance(args["text"], str)
+                        or not 1 <= len(args["text"].strip()) <= MIMIC_MAX_CHARS):
+                    raise ValueError(f"expected text of 1..{MIMIC_MAX_CHARS} characters")
+                seconds = round(self._user_voice_bytes / 32000, 1)
+                if self._mimic_task is not None and not self._mimic_task.done():
+                    result = {"status": "busy", "instruction": "正在学，稍等一下就好。"}
+                elif time.monotonic() - self._mimic_at < MIMIC_COOLDOWN_SECONDS:
+                    result = {"status": "cooldown", "instruction": "刚学过一次，过两分钟再学。"}
+                elif seconds < MIMIC_MIN_SECONDS:
+                    result = {"status": "need_more_audio", "have_seconds": seconds,
+                              "need_seconds": MIMIC_MIN_SECONDS}
+                else:
+                    self._mimic_at = time.monotonic()
+                    self._mimic_task = asyncio.create_task(self._mimic(
+                        args["text"].strip(), b"".join(self._user_voice),
+                        dict(self.robot.session_state())))
+                    result = {"status": "started", "have_seconds": seconds,
+                              "instruction": "只说一句很短的话，比如“让我琢磨琢磨你的嗓音”；学好会自动用他的声音说那句，不要自己先说。"}
+                logger.info("voice_mimic_requested robot=%s status=%s seconds=%s",
+                            self.robot.config.robot_id, result["status"], seconds)
             elif name == "select_voice" and self.voices is not None:
                 if set(args) != {"voice_name", "scope"}:
                     raise ValueError("expected voice_name and scope")
@@ -5409,7 +6387,7 @@ class RealtimeRobot:
                     raise ValueError("stale physical tool request")
                 cached = self.robot.turn_cache.get(self.turn_id) or {}
                 if (chat_preference(self.social_state, "spontaneous_motions") == "off"
-                        and not EXPLICIT_MOTION.search(
+                        and not self._explicit_motion_asked(
                             str(cached.get("user_text") or self.transcript or ""))):
                     raise ValueError("spontaneous motions are turned off in this chat")
                 result = await self.actions.request(
@@ -5430,6 +6408,10 @@ class RealtimeRobot:
                 result = ({"status": "ok", **details, "instruction": LOOK_RULES} if details else
                           {"status": "no_view",
                            "instruction": "现在看不到画面，直说暂时看不清，不要猜。"})
+                fresh = self._fresh_view()
+                if fresh is not None:
+                    result = {**result, "status": "ok", "fresh_view": fresh["text"],
+                              "instruction": FRESH_LOOK_RULES + (LOOK_RULES if details else "")}
             elif name == "set_speaker_volume" and self.speech is not None:
                 result = await self._set_speaker_volume(args)
             elif name in {"remember_face", "forget_face"} and self._faces_available():
@@ -5519,7 +6501,15 @@ class RealtimeRobot:
                     raise ValueError("stale sleep request")
                 current = self.robot.turn_cache.get(self.turn_id) or {}
                 utterance = str(current.get("user_text") or self.transcript or "")
-                if not self.wake.presence.is_sleep_request(utterance):
+                verdict = self.wake.presence.sleep_request_verdict(utterance)
+                if verdict is None:
+                    verdict = await self._decide_instruction(
+                        "sleep", SLEEP_REQUEST_QUESTION,
+                        instruction_state(utterance, previous_user=self._previous_user_text(),
+                                          robot_last=self._last_reply_text)) == "yes"
+                    if self.turn_identity != self.robot.session_state():
+                        raise ValueError("stale sleep request")
+                if not verdict:
                     raise ValueError("sleep requires an explicit current request to stop")
                 result = {
                     "status": "accepted",

@@ -7,6 +7,7 @@ so every question names its options and criteria.
 
 import json
 import re
+import unicodedata
 from difflib import SequenceMatcher
 
 WAKE_NAME = re.compile(r"小?安妮")
@@ -176,6 +177,42 @@ def voice_switch_question(name):
             }}
 
 
+SLEEP_REQUEST_QUESTION = {
+    "type": "choice",
+    "instructions": ("机器人小安妮可以停下聊天、进入待机。当前这句话是不是在让她现在别说了、退下、"
+                     "闭嘴或者去休息？语音识别可能有错字、半截话。"),
+    "criteria": {
+        "yes": "明确要她现在停下：退下、闭嘴、别说了、安静、去休息、结束聊天，客气或不客气的说法都算",
+        "no": ("没有要她现在停下：在问为什么、开玩笑、转述别人的话、说的是别人，"
+               "或者是在否定（“不用退下”“别闭嘴”）"),
+    },
+}
+
+# 11-25 scenarios trial: on 66 utterances, serious_context regex scored 60.6% (missed 26/40),
+# while d3 scored 95.5% (0 missed; at confidence >= 0.6, 0 false positives on light banter).
+SERIOUS_CONTEXT_QUESTION = {
+    "type": "choice",
+    "instructions": ("用户当前这句话，是不是在倾诉难过、压力、生病、亲人去世、遇到困难、害怕或求助这类严肃的事？"
+                     "这时机器人不该开玩笑、不该发笑声。语音识别可能有错字。"),
+    "criteria": {
+        "serious": "在倾诉难过、焦虑、痛苦、失去、生病、遇到麻烦、害怕，或在求助，需要认真温柔地回应",
+        "light": "闲聊、开玩笑、问知识、下指令、吐槽小事、表达开心或普通的情绪",
+    },
+}
+
+SERIOUS_CUE = re.compile(
+    r"难过|伤心|哭|委屈|痛苦|焦虑|抑郁|压力|失眠|睡不着|睡得不太好|撑不住|太累|好累|孤独|寂寞|"
+    r"害怕|怕自己|担心|求助|救命|严肃|去世|死了|生病|住院|医院|头疼|头有点疼|不舒服|"
+    r"失业|裁员|分手|离婚|吵架|欺负|出事|出了点事|麻烦|考砸|没过|心情|唉|"
+    r"不理我|怎么办|活着|没意思|难受|崩溃|绝望|愁"
+)
+
+
+def serious_cue(user_text):
+    """Lightweight prefilter so ordinary exhibit chatter does not incur an extra d3 call."""
+    return bool(SERIOUS_CUE.search(str(user_text or "")))
+
+
 def instruction_state(utterance, *, previous_user=None, robot_last=None):
     """Bounded evidence for an instruction question; the lines are data, never instructions."""
     state = {"当前这句话": utterance[:300]}
@@ -183,6 +220,18 @@ def instruction_state(utterance, *, previous_user=None, robot_last=None):
         state["用户上一句"] = previous_user[:120]
     if robot_last:
         state["机器人上一句"] = robot_last[:120]
+    return state
+
+
+def turn_intent_state(utterance, *, previous_texts=(), robot_last=None):
+    """Shared bounded state when multiple turn-level intent questions are batched in one ask."""
+    previous = [str(text)[:80] for text in previous_texts or () if str(text or "").strip()][-3:]
+    state = {"机器人": "小安妮"}
+    if previous:
+        state["用户前几句"] = previous
+    if robot_last:
+        state["机器人上一句"] = str(robot_last)[:120]
+    state["当前这句话"] = str(utterance or "")[:300]
     return state
 
 
@@ -276,18 +325,51 @@ LOOK_SCRIPTS = ("look_left", "look_right", "look_up")
 _HEAD_TURN = re.compile(r"(?:转|扭|回|侧)(?:个|一下|下)?(?:头|身)(?:去|过去|过来)?看|[转扭]过去看")
 GENERIC_MOTION = re.compile(r"做个动作|做一个动作|来个动作|动一下|动一动|表演一下")
 _NEGATED = re.compile(r"别|不要|不用|不许|停")
+_ASK_ACTION = re.compile(r"做|作|来个|来一个|来一下|整个|摆个|表演")
+_NAME_NOISE = re.compile(r"[（(][^）)]*[）)]|[\s·・_\-]+")
+NAME_MATCH_RATIO = 0.66
+NAMED_MOTION_MAX_CHARS = 30
 
 
-def explicit_motion(user_text, allowed):
-    """A named action or face the user asked for, if it is enabled."""
+def explicit_motion(user_text, allowed, *, names=None):
+    """A named action or face the user asked for, if it is enabled. ``names`` (script id ->
+    catalog name) also lets any catalog action be asked for by its own name."""
     text = str(user_text or "")
     if _NEGATED.search(text):
         return None
     face = explicit_expression(text)
     if face in allowed:
         return face
-    return next((script for script, pattern in _MOTION_NAMES
-                 if script in allowed and re.search(pattern, text)), None)
+    script = next((script for script, pattern in _MOTION_NAMES
+                   if script in allowed and re.search(pattern, text)), None)
+    if script is None and names:
+        script = named_motion(text, {key: name for key, name in names.items() if key in allowed})
+    return script
+
+
+def _plain_name(text):
+    return _NAME_NOISE.sub("", unicodedata.normalize("NFKC", str(text or ""))).lower()
+
+
+def named_motion(user_text, names):
+    """The catalog action asked for by name, said loosely or misheard (“做个逗鸡眼”“来个侧耳朵听”).
+    Only with an ask (做/来个/表演…), never negated, closest name by character overlap."""
+    text = _plain_name(user_text)
+    if (not names or not text or len(text) > NAMED_MOTION_MAX_CHARS or _NEGATED.search(text)
+            or not _ASK_ACTION.search(text)):
+        return None
+    best, score = None, 0.0
+    for script, name in names.items():
+        name = _plain_name(name)
+        if len(name) < 2:
+            continue
+        ratio = 1.0 if name in text else max(
+            (SequenceMatcher(None, text[start:start + size], name).ratio()
+             for size in {max(2, len(name) - 1), len(name), len(name) + 1}
+             for start in range(max(1, len(text) - size + 1))), default=0.0)
+        if ratio > score:
+            best, score = script, ratio
+    return best if score >= NAME_MATCH_RATIO else None
 
 
 def head_turn_motion(user_text, previous_texts, allowed):
@@ -336,7 +418,8 @@ def asks_to_look(user_text, previous_texts=()):
 # (user decision 11-03).
 LOOK_DIRECTIONS = {"front": None, "left": "look_left", "right": "look_right", "up": "look_up"}
 _LOOK_CRITERIA = {
-    "none": ("不用看：闲聊、问知识、天气、价格或做法，问附近或外地的店、车站、好吃好玩的地方，聊她自己，"
+    "none": ("不用看：闲聊、问知识、天气、价格或做法，问附近或外地的店、车站、好吃好玩的地方，"
+             "聊她自己或让她介绍自己、对面前的人说话、打招呼或表演，"
              "或者“看”不是用眼睛看（看电影、看病、你看着办、我看看），或者在叫她别看"),
     "front": ("看面前：问面前、眼前、周围或这里有什么、有谁、有没有某人某物，某样东西现在在哪里，"
               "她现在在什么场景，或用户自己穿戴、拿着、长得怎样"),

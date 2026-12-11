@@ -1,9 +1,11 @@
 """Per-robot listening and reply admission policy; no SDK or audio I/O."""
 
+import logging
 import re
 import time
 import unicodedata
 
+logger = logging.getLogger(__name__)
 _PUNCTUATION = re.compile(r"[\s,，。！!？?、.：:~～…]+")
 _WAKE_ONLY = re.compile(r"^(?:小安妮)+$")
 _WAKE_ONLY_ASR_ALIASES = frozenset({
@@ -54,6 +56,8 @@ _STUTTER = re.compile(r"(.)\1+")  # ASR keeps stutters: "你你闭嘴"
 # Sleep text has no punctuation left, so a misheard call ("小爱你退下") has no
 # pause to anchor on as in canonical_wake_call; it is still the call, not a lead.
 _SLEEP_CALL = re.compile(r"^(?:[小晓筱][安爱艾阿][妮尼泥倪妳霓你呢]?)+")
+_CALL_IN_SENTENCE = re.compile(r"[小晓筱][安爱艾阿][妮尼泥倪妳霓]?|安妮")
+_SENTENCE_END = re.compile(r"[。！!？?；;]")
 _SLEEP_CORRECTION = re.compile(r"我?不是.{1,8}?(?:而是|是)(?:[让叫要]你)?(.+)")
 _SLEEP_LEADS = (
     "小安妮", "能不能", "可不可以", "请你", "现在", "马上", "立刻", "赶紧",
@@ -75,6 +79,11 @@ _SLEEP_REJECT = (
     "为什么", "怎么", "什么", "没让", "没有", "不是", "别让", "不要让",
     "干嘛", "干什么", "怎样",
 )
+# Up to three words of any kind before 你退下/你闭嘴 ("讲完你退下", "想你闭嘴") still
+# tell her to stop, unless they negate or ask.
+_SLEEP_SUFFIX = re.compile(r"(.{0,3})你(?:退下|闭嘴)(?:吧|了|啊|呀|啦|哦)?")
+_SLEEP_SUFFIX_BLOCK = re.compile(r"[不没别甭勿莫谁啥哪何怎么]")
+SLEEP_DECIDE_CHARS = 80  # longer turns are not a request to stop, even for the decision model
 ASR_GRACE_SECONDS = 10.0
 
 
@@ -127,6 +136,8 @@ class DialoguePresence:
         self.side_talk_listen_seconds = side_talk_listen_ms / 1000
         self._listen_since = None  # when the current wake/follow-up window opened
         self.epoch = 0
+        self.label = None  # robot id, for the log only
+        self.expirations = 0
         self.state = "SLEEP"
         self.deadline = None
         self._window_deadline = None
@@ -134,7 +145,19 @@ class DialoguePresence:
         self._candidate_item_id = None
         self._reply_admitted = False
         self._first_wake_transcript = False
-        self.expirations = 0
+
+    @property
+    def state(self):
+        return self._state
+
+    @state.setter
+    def state(self, value):
+        """Every change of who may talk to her is logged (11-20: logs were incomplete)."""
+        previous = getattr(self, "_state", None)
+        self._state = value
+        if previous is not None and value != previous:
+            logger.info("wake_state robot=%s from=%s to=%s expirations=%d",
+                        self.label, previous, value, self.expirations)
 
     def close(self):
         """Revoke permissions on stop, goodbye, session switch or reconnect."""
@@ -263,13 +286,27 @@ class DialoguePresence:
         return bool(_SLEEP_COMMAND.fullmatch(_sleep_text(source)))
 
     @staticmethod
+    def tail_sleep_command(text):
+        """A talk to others that ends by telling her to stop (“……展展。小安妮退下。”).
+
+        11-20: of 4 such endings in the records, 2 were answered instead (“赶紧退下吧你”,
+        “既然你不想让我闭嘴”). Only the last sentence counts, and only from her name on.
+        """
+        source = unicodedata.normalize("NFKC", str(text or ""))
+        sentences = [part for part in _SENTENCE_END.split(source) if part.strip()]
+        if len(sentences) < 2:
+            return False
+        calls = list(_CALL_IN_SENTENCE.finditer(sentences[-1]))
+        return bool(calls) and DialoguePresence.is_sleep_command(sentences[-1][calls[-1].start():])
+
+    @staticmethod
     def is_sleep_request(text):
         """Current-turn evidence that she was told to stop, including paraphrases.
 
         Exact commands stay on is_sleep_command so they can close immediately.
         This check only admits a model sleep call; it does not close the gate.
         """
-        if DialoguePresence.is_sleep_command(text):
+        if DialoguePresence.is_sleep_command(text) or DialoguePresence.tail_sleep_command(text):
             return True
         source = unicodedata.normalize("NFKC", str(text or ""))
         if "?" in source or "？" in source:
@@ -279,7 +316,23 @@ class DialoguePresence:
             return False
         if any(word in normalized for word in _SLEEP_REJECT):
             return False
+        suffix = _SLEEP_SUFFIX.fullmatch(normalized)
+        if suffix and not _SLEEP_SUFFIX_BLOCK.search(suffix[1]):
+            return True
         return _sleep_phrase(normalized)
+
+    @staticmethod
+    def sleep_request_verdict(text):
+        """True for an explicit request to stop, False when the words rule one out, None
+        when only the decision model can tell ("你可以先退下了吗？")."""
+        if DialoguePresence.is_sleep_request(text):
+            return True
+        normalized = _sleep_text(unicodedata.normalize("NFKC", str(text or "")))
+        if not normalized or len(normalized) > SLEEP_DECIDE_CHARS:
+            return False
+        if any(word in normalized for word in _SLEEP_REJECT):
+            return False
+        return None
 
     def is_wake_transcript(self, text):
         """One observed misdecode, only on the first utterance after KWS.

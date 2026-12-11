@@ -13,6 +13,8 @@ from hashlib import sha256
 from annie_adapters.tts import TTS_LANGUAGE_HINTS, QwenTtsSocket, command, task_id, validate_model
 from annie_core.speech_style import SpeechStyle
 
+from annie_runtime.speech_expression import sounds_as_tags, without_sounds
+
 logger = logging.getLogger(__name__)
 FRAME_BYTES = 960  # 20ms, 24kHz, S16LE, mono; not the 16kHz MIC_AUDIO format.
 SENTENCE_END = frozenset("。！？!?；;\n")
@@ -142,6 +144,7 @@ class SpeechOutput:
         self.voice = voice
         self.model = None if model is None else validate_model(model)
         self.voice_provider = voice_provider
+        self.voice_override = None  # (turn_id, voice): one turn in the user's own voice (学我说话)
         self.locked_voice = None
         self.socket_factory = socket_factory
         self.style_provider = style_provider
@@ -566,9 +569,10 @@ class SpeechOutput:
             )
             return
         self.received_chars += len(delta)
-        self.generated_text += delta
+        visible = without_sounds(delta)
+        self.generated_text += visible
         if self.mixed_enabled:
-            self._mixed_feed(delta)
+            self._mixed_feed(visible)
             if self.pending and not self.flush_timer:
                 self.flush_timer = asyncio.create_task(self._first_flush(turn_id, identity))
             return
@@ -1118,8 +1122,13 @@ class SpeechOutput:
                     self._emit("tts.language_hint.unsupported", language=style.language,
                                fallback="provider_default", source=style.source)
             run_started = time.perf_counter()
-            selected_voice = (self.voice_provider(dict(identity))
-                              if self.voice_provider else self.voice)
+            override = self.voice_override
+            if override and override[0] == turn_id:
+                self.voice_override = None
+                selected_voice = override[1]
+            else:
+                selected_voice = (self.voice_provider(dict(identity))
+                                  if self.voice_provider else self.voice)
             if not isinstance(selected_voice, str) or not selected_voice:
                 raise ValueError("invalid selected TTS voice")
             self.locked_voice = selected_voice
@@ -1179,7 +1188,9 @@ class SpeechOutput:
                                 self._mixed_first_sent.set()
                             return
                         if text:
-                            await socket.send(command("continue-task", task, text=text))
+                            await socket.send(command("continue-task", task,
+                                                      text=sounds_as_tags(text)))
+                            text = without_sounds(text)
                             start_char = len(self.submitted_text)
                             self.submitted_text += text
                             self._emit("tts.text_submitted", text=text, chars=len(text),
@@ -1289,6 +1300,9 @@ class SpeechOutput:
         self.inflight_end = self.samples + len(pcm) // 2
         async with asyncio.timeout(2):
             await self.publisher.publish(self._packet(pcm, text, segment_id=segment_id))
+        archive = getattr(self.robot, "audio_archive", None)
+        if archive is not None:
+            archive.said(pcm, self.robot.session_state())
         self.samples += len(pcm) // 2
         self.frames += 1
         if len(self.pcm_marks) < PCM_MARKS_MAX:

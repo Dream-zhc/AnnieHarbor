@@ -22,15 +22,15 @@ PAT_WORDS = {1: "轻轻拍了", 2: "拍了", 3: "拍了", 4: "重重拍了", 5: 
 # of the stimulus, identical across personas. No example lines here: the model
 # copies them verbatim (see config/personas.toml). 11-02: “可以顺着正在进行的话题”
 # pulled four touches in a row back to an old topic, so an event is answered on its own.
-_IN_CHARACTER = (
-    "这不是用户说的话，也不是要你照念的台词；这一轮没有人开口，没有原话可接。"
-    "用你当前性格平时说话的招牌手法、口味和立场来接，只回应这件事本身，"
-    "不要借机把话题拉回之前聊过的内容，"
-    "要让人一听就知道是你，而不是谁都会说的通用反应。"
-    "说给面前的人听，一两句口语，说完就收；只说出口的话，不写自己的动作、神态或心理过程。"
-    "如果刚才已经对同一件事反应过，这次换个角度，不要再说一遍“又……了”。"
-    "不要用单独的语气词开头（哎哟、嗯、咦、啧之类），不要用“某处被碰了”这类被动句复述发生的事，"
-    "不要复述这段说明，不要提及传感器或数字，不要执行物理动作。"
+# 12-07: the list of don'ts above (“不要用‘某处被碰了’这类被动句”) was in every prompt and the
+# demo still said “额头被轻轻碰了一下，感觉好温柔呀” six times in two minutes. Each event now
+# says whose it is and what she may say to the person, instead of what not to say.
+_MINE = "这不是谁说的话，是发生在你身上的事；这一轮没有人开口，没有原话可接，也不是要你照念的台词。"
+_SAY = (
+    "开口就冲着面前的人说，第一句说的是TA或你想要的，发生了什么留在心里不复述，不说某处被碰或被拍了、不添冷暖软硬；"
+    "只回应这件事本身，不借机拉回之前的话题。"
+    "一两句口语，按你当前的性格和此刻的心情来；只说出口的话，不写动作、神态或心理过程，"
+    "不提传感器或数字，不执行物理动作。"
 )
 
 
@@ -50,17 +50,30 @@ def touch_phrase(payload: dict) -> tuple[str | None, str]:
 def _body_prompt(payload: dict) -> str:
     _part, touched = touch_phrase(payload)
     return (
-        f"现场情况：有人{touched}。"
-        "被碰的是你本人：把话说给碰你的人，回应TA这一下，而不是描述你被碰的感受。"
-        + _IN_CHARACTER
+        f"现场情况：有人{touched}。" + _MINE
+        + "对碰你的人说你的反应：喜欢还是嫌烦，想让TA继续、轻点、换个地方还是住手，"
+        "或者问TA想干什么、跟TA提个条件，选最像你的一种。" + _SAY
     )
 
 
 GAS_PROMPT = (
-    "现场情况：你这里飘来一股气味，只知道有气味，不知道是什么、从哪来。"
-    "说说你对这股气味的态度或反应；不要编造它具体是什么味道、来源或是否危险，"
-    "也不要用“像是/可能是/让我想起”绕着猜。" + _IN_CHARACTER
+    "现场情况：你闻到了一股气味，分不出是什么、从哪来。" + _MINE
+    + "说你闻到之后的反应：好奇、嫌弃，或者问面前的人是谁带了什么来；不猜它是什么味、危不危险。" + _SAY
 )
+RADAR_PROMPT = (
+    "现场情况：有人凑到你跟前，离得很近。" + _MINE
+    + "说你的反应：被吓一跳、好奇TA想看什么、让TA退后一点或看个仔细，选最像你的一种。" + _SAY
+)
+BRIEF_AGAIN = "这是这一会儿里的第二回了：换个不一样的开头，只用几个字陈述或感叹应一下，不反问，像人被连着碰时那样带点不耐烦或无奈。"
+# 12-08 demo: shoulder, shoulder, forehead, cheek in 35 s; every spot was new, so each got
+# a quip, four of them “是想……吗？”. Each spot still gets its reply (11-19: a guide shows
+# the spots one by one); from the third touch anywhere within a minute she is told so, to
+# answer the run of touches rather than guess again.
+BURST_WINDOW_MS = 60_000
+BURST_FROM = 3
+BURST_NOTE = ("这一分钟里你已经被碰了{n}次（{parts}），这次又来："
+              "直接说说你对被这样一处接一处地碰是什么态度，换一种和刚才不一样的说法，别再猜TA想干什么，不用问句收尾。")
+STRONG_LEVEL = 4
 
 
 @dataclass
@@ -72,6 +85,10 @@ class EventPolicy:
     history: deque = field(default_factory=lambda: deque(maxlen=80))
     # One greeting per recognised person in this window (user decision 2026-10-16).
     greet_cooldown_ms: int = 30 * 60_000
+    habituation: bool = False
+    habit_quiet_ms: int = 120_000
+    habit: dict = field(default_factory=dict)
+    body_recent: deque = field(default_factory=lambda: deque(maxlen=16))
 
     def snapshot(self, now_ms: int):
         self._prune(now_ms)
@@ -87,6 +104,31 @@ class EventPolicy:
             self.cooldown.pop(key, None)
         for key in [key for key, expires in self.held.items() if expires <= now_ms]:
             self.held.pop(key, None)
+        for key in [key for key, seen in self.habit.items()
+                    if now_ms - seen["last_ms"] >= self.habit_quiet_ms]:
+            self.habit.pop(key, None)
+
+    def _habituated(self, stimulus, now_ms, *, strong=False):
+        """The first time "fresh", the next "brief", then "silent" until a quiet gap."""
+        if not self.habituation:
+            return "fresh"
+        seen = self.habit.get(stimulus)
+        count = seen["count"] + 1 if seen else 1
+        self.habit[stimulus] = {"count": count, "last_ms": now_ms}
+        return "fresh" if count == 1 else "brief" if count == 2 or strong else "silent"
+
+    def _body_burst(self, part, now_ms):
+        """Touches anywhere within a minute; "" below BURST_FROM or with habituation off."""
+        if not self.habituation:
+            return ""
+        recent = self.body_recent
+        recent.append((now_ms, part))
+        while recent and now_ms - recent[0][0] > BURST_WINDOW_MS:
+            recent.popleft()
+        if len(recent) < BURST_FROM:
+            return ""
+        parts = "、".join(dict.fromkeys(spot for _at, spot in recent))
+        return BURST_NOTE.format(n=len(recent), parts=parts)
 
     def route(self, event: NormalizedEvent, *, robot_id: str, transport: str,
               identity: dict, now_ms: int) -> dict:
@@ -110,7 +152,7 @@ class EventPolicy:
                 self.seen.popitem(last=False)
 
         decision = "dropped" if reason else "context_only"
-        prompt = None
+        prompt = stimulus = None
         if not reason and event.kind in {"sensor.touch", "sensor.pressure", "sensor.gas"}:
             # Touch/pressure 1-5 and gas 1 always get a reply (V1 behavior);
             # level 0 is a release that only updates context and re-arms.
@@ -127,21 +169,31 @@ class EventPolicy:
             elif not fresh:
                 reason = "sensor_held"
             else:
-                decision = "need_response"
-                prompt = GAS_PROMPT if event.kind == "sensor.gas" else _body_prompt(event.payload)
+                gas = event.kind == "sensor.gas"
+                stimulus = "gas" if gas else "body"
+                burst = "" if gas else self._body_burst(touch_phrase(event.payload)[0] or "身上", now_ms)
+                habit = self._habituated(
+                    ("gas",) if gas else ("body", touch_phrase(event.payload)[0] or ""), now_ms,
+                    strong=not gas and level >= STRONG_LEVEL)
+                if habit == "silent":
+                    decision, reason = "habituated", "habituated"
+                else:
+                    decision = "need_response"
+                    prompt = ((GAS_PROMPT if gas else _body_prompt(event.payload))
+                              + burst + (BRIEF_AGAIN if habit == "brief" else ""))
         elif not reason and event.kind == "sensor.radar":
             # Embedded already decided the person is too close. Reply once,
             # then ignore repeats until the cooldown so a held trigger cannot spam.
             if key in self.cooldown:
                 decision, reason = "dropped", "cooldown"
             else:
-                decision = "need_response"
-                prompt = (
-                    "现场情况：有人靠得很近。这不是用户说的话，也不是要你照念的台词。"
-                    "按你当前的性格，就这次靠近自己组织一句自然的口头回应，"
-                    "不要借机把话题拉回之前聊过的内容。"
-                    "不要使用固定套话，不要复述这段说明，不要提及传感器、雷达或具体数字，不要执行物理动作。"
-                )
+                stimulus = "radar"
+                habit = self._habituated(("radar",), now_ms)
+                if habit == "silent":
+                    decision, reason = "habituated", "habituated"
+                else:
+                    decision = "need_response"
+                    prompt = RADAR_PROMPT + (BRIEF_AGAIN if habit == "brief" else "")
                 self.cooldown[key] = now_ms + 15_000
         elif not reason and event.kind == "vision.known_arrival":
             # A face the vision side recognised and the runtime saw arrive and
@@ -158,6 +210,7 @@ class EventPolicy:
                 prompt = (
                     f"现场情况：你认出{name}刚来到你面前。这不是用户说的话，也不是要你照念的台词。"
                     "按你当前的性格，用一句很短、自然的话跟TA打招呼，可以叫名字。"
+                    "话从你这边起头，说你看到TA的第一反应，不问TA最近怎么样。"
                     "不要提摄像头、识别或画面，不要复述这段说明，不要执行物理动作。"
                 )
                 self.cooldown[greet_key] = now_ms + self.greet_cooldown_ms
@@ -216,6 +269,7 @@ class EventPolicy:
             "decision": decision, "reason": reason, "transport": transport,
             "observed_ms": when, "expires_at_ms": when + ttl,
             "prompt": prompt, "status": "observed", "summary": fact["summary"],
+            "stimulus": stimulus,
             # After a greeting or a face result the person usually answers:
             # listen like after a reply.
             "listen_after": decision == "need_response" and event.kind in {

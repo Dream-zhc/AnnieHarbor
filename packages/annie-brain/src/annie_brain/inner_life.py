@@ -301,20 +301,27 @@ def day_start_ms(now_ms):
     return int(datetime(day.year, day.month, day.day, tzinfo=BEIJING).timestamp() * 1000)
 
 
-def _line(row):
-    when = datetime.fromtimestamp(row["created_ms"] / 1000, BEIJING).strftime("%H:%M")
+def _diary_ago(at_ms, now_ms):
+    minutes = max(0, now_ms - at_ms) // 60_000
+    return "刚刚" if minutes < 2 else f"约{minutes}分钟前" if minutes < 60 else f"约{minutes // 60}小时前"
+
+
+def _line(row, now_ms=None):
+    when = (_diary_ago(row.get("updated_ms") or row["created_ms"], now_ms)
+            if now_ms is not None
+            else datetime.fromtimestamp(row["created_ms"] / 1000, BEIJING).strftime("%H:%M"))
     count = row.get("count") or 1
     return f"{when} {row['text']}" + (f"（共{count}次）" if count > 1 else "")
 
 
-def diary_lines(rows, now_ms, *, limit=DIARY_LIMIT, budget=DIARY_CHARS, kinds=None):
+def diary_lines(rows, now_ms, *, limit=DIARY_LIMIT, budget=DIARY_CHARS, kinds=None, relative=False):
     """Today's newest lines within the budget, oldest first. rows: newest first."""
     start = day_start_ms(now_ms)
     picked, used = [], 0
     for row in rows:
         if row["created_ms"] < start or (kinds is not None and row["kind"] not in kinds):
             continue
-        line = _line(row)
+        line = _line(row, now_ms if relative else None)
         if used + len(line) > budget:
             break
         picked.append(line)
@@ -331,11 +338,11 @@ def _private_to(row, who):
     return {**row, "text": f"和{row['person']}聊了一会儿"}
 
 
-def public_day(rows, now_ms):
+def public_day(rows, now_ms, *, relative=False):
     """Her own bodily day for a stranger-facing idle remark: no names, no talk."""
     lines = []
     for line in diary_lines(rows, now_ms, limit=PUBLIC_LIMIT, budget=200,
-                            kinds={"touch", "smell", "close"}):
+                            kinds={"touch", "smell", "close"}, relative=relative):
         lines.append(line)
     if any(row["kind"] == "arrival" and row["created_ms"] >= day_start_ms(now_ms)
            for row in rows):
@@ -537,10 +544,12 @@ PROACTIVE_PER_HOUR = 4  # user decision 2026-10-26, shared with the 8C idle rema
 PROACTIVE_GAP_MS = 5 * 60_000
 QUIET_BEFORE_MS = 45_000  # never right after, or into, a conversation
 MOMENTS = (  # (from, to) Beijing hour*60+minute, key, what is on her mind
-    (11 * 60 + 30, 13 * 60, "lunch", "到饭点了，关心一下对方吃饭了没、想吃点什么"),
+    # 12-07: from her side, not a carer's questions (“吃饭了没”“今天过得怎么样”).
+    (11 * 60 + 30, 13 * 60, "lunch",
+     "到饭点了，人都去吃饭了，你好奇他们吃什么，跟眼前的人打听一句，或者抱怨一句没人理你"),
     (15 * 60, 16 * 60, "slump", "下午有点犯困，跟眼前的人分享一下这种感觉"),
-    (17 * 60 + 30, 19 * 60, "evening", "快到下班时间了，聊聊对方今天过得怎么样"),
-    (22 * 60 + 30, 24 * 60, "late", "这么晚了，提醒对方早点休息"),
+    (17 * 60 + 30, 19 * 60, "evening", "快到下班时间了，人要走了，按你的性格说一句舍不得还是终于清静了"),
+    (22 * 60 + 30, 24 * 60, "late", "这么晚了还有人在，说一句你的反应，可以催TA早点休息"),
 )
 
 
@@ -557,7 +566,8 @@ def thought_prompt(intent, *, mood, person=None):
         f"现场情况：{who}你心里正有一句想说的话：{intent}。"
         "这不是用户说的话，也不是要你照念的台词：用你自己的话重新说，不沿用这句里的原词。"
         f"按你当前的性格、此刻的心情（{mood}）和眼前画面，自然地说一两句，"
-        "像人偶尔想起什么就随口说出来；可以是分享、关心或自言自语，不要追问、不要连环提问。"
+        "像人偶尔想起什么就随口说出来；先说你自己这边的事或感受，再顺带对方；"
+        "可以是分享、抱怨、得意或自言自语，不要追问、不要连环提问。"
         + ("" if person else "不提任何人的名字、聊天内容和私事。")
         + "只说出口的话，不要说“我心里在想”，不提画面识别、传感器或系统，不执行物理动作。"
     )

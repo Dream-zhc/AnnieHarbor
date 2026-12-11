@@ -265,7 +265,7 @@ def test_she_turns_first_then_looks_then_answers(tmp_path):
         fresh = [i for i, event in enumerate(outbound) if event["type"] == "session.update"
                  and "两盆绿植" in event["session"].get("instructions", "")]
         assert fresh and fresh[-1] < create  # the fresh view is in the prompt first
-        assert "转向左边后刚拍的" in outbound[fresh[-1]]["session"]["instructions"]
+        assert "转向左边后刚看到的" in outbound[fresh[-1]]["session"]["instructions"]
         assert client.turn_id == turn_id and len(sent(client, "response.create")) == 1
         done = kinds(client, "vision.intent.result")[-1]
         assert (done["status"], done["receipt"], done["route"]) == ("ok", "finished", "cloud")

@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import math
 import time
+from array import array
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -523,6 +525,68 @@ def test_she_looks_like_she_is_listening_only_while_awake_and_quiet(tmp_path, mo
     asyncio.run(run())
 
 
+def tone(dbfs, seconds):
+    """20 ms microphone frames of a tone at about this level."""
+    amplitude = 32768 * 10 ** (dbfs / 20) * math.sqrt(2)
+    frame = array("h", (int(amplitude * math.sin(i / 3)) for i in range(320))).tobytes()
+    return [frame] * round(seconds / 0.02)
+
+
+def test_she_nods_when_the_speaker_pauses_but_not_too_often(tmp_path, monkeypatch):
+    async def run():
+        motions, client, publisher = motions_with(tmp_path, monkeypatch)
+
+        def hear(*parts):
+            for part in parts:
+                for frame in part:
+                    motions.on_audio("a", client, frame)
+
+        hear(tone(-60, 1), tone(-30, 0.6), tone(-60, 0.5))  # the room, then a word or two
+        await drain(motions)
+        assert publisher.sent == []
+        hear(tone(-30, 1), tone(-60, 0.3))  # a breath inside a phrase is no pause
+        await drain(motions)
+        assert publisher.sent == []
+        hear(tone(-60, 0.2))
+        await drain(motions)
+        assert [p["data"]["script_id"] for p in publisher.sent] == ["agree_micro_nod"]
+        assert motions.stats["a"]["nod"] == 1
+        hear(tone(-30, 1.5), tone(-60, 0.5))  # a nod at most every 4 s
+        await drain(motions)
+        assert len(publisher.sent) == 1
+        motions.last_nod["a"] = -1e9
+        client.speech.output_active = lambda: True  # her own voice in the microphone
+        hear(tone(-30, 1.5), tone(-60, 0.5))
+        client.speech.output_active = lambda: False
+        client.speech_active = False  # between turns: nothing to nod to
+        hear(tone(-30, 1.5), tone(-60, 0.5))
+        await drain(motions)
+        assert len(publisher.sent) == 1
+    asyncio.run(run())
+
+
+def test_a_slow_answer_gets_a_thinking_glance_and_a_quick_one_does_not(tmp_path, monkeypatch):
+    async def run():
+        monkeypatch.setattr(motions_module, "WAIT_GLANCE_SECONDS", 0.01)
+        motions, client, publisher = motions_with(tmp_path, monkeypatch)
+        client.speech_active = False
+        client.turn_id = "t1"
+        client.speech.output_active = lambda: True  # her voice is already on its way
+        motions.on_speech_stopped("a", client)
+        await drain(motions)
+        assert publisher.sent == []
+        client.speech.output_active = lambda: False  # e.g. still looking up the weather
+        motions.on_speech_stopped("a", client)
+        await drain(motions)
+        assert [p["data"]["script_id"] for p in publisher.sent] == ["eye_glance_up"]
+        assert motions.stats["a"]["think"] == 1
+        client.turn_id = None  # nothing is being answered
+        motions.on_speech_stopped("a", client)
+        await drain(motions)
+        assert len(publisher.sent) == 1
+    asyncio.run(run())
+
+
 def test_each_sentence_gets_its_gesture_when_its_words_are_played(tmp_path, monkeypatch):
     async def run():
         decision = {"我觉得这事能成。": {"choice": "agree_micro_nod", "confidence": .8},
@@ -680,4 +744,51 @@ def test_a_motion_the_user_named_is_not_contradicted_by_her_own_gestures(tmp_pat
         motions.on_reply_text("a", client)
         await drain(motions)
         assert client.asked == [] and publisher.sent == []
+    asyncio.run(run())
+
+
+def test_digital_silence_does_not_sink_the_room_floor(tmp_path, monkeypatch):
+    """11-20: 519 listening motions on the robots, not one pause nod. A zero-filled frame
+    set the floor to -90 dB, so room noise counted as words and no pause ever came."""
+    async def run():
+        motions, client, publisher = motions_with(tmp_path, monkeypatch)
+        silence = [bytes(640)] * 10
+        for part in (silence, tone(-60, 1), tone(-30, 1.5), tone(-60, 0.5)):
+            for frame in part:
+                motions.on_audio("a", client, frame)
+        await drain(motions)
+        assert [p["data"]["script_id"] for p in publisher.sent] == ["agree_micro_nod"]
+    asyncio.run(run())
+
+
+def test_a_long_talk_gets_a_listening_motion_every_few_seconds(tmp_path, monkeypatch):
+    """11-20 demo: 15–37 s talks got one tilt at the start, then she stood still."""
+    async def run():
+        monkeypatch.setattr(motions_module, "KEEP_LISTENING_SECONDS", 0.03)
+        monkeypatch.setattr(motions_module, "KEEP_LISTENING_MAX", 3)
+        motions, client, publisher = motions_with(tmp_path, monkeypatch)
+        motions.listening = False  # only the keep-listening loop here
+
+        def kept():
+            return [row for row in motions.recent["a"] if row["kind"] == "keep"]
+
+        motions.on_speech_started("a", client)
+        await asyncio.sleep(0.2)
+        assert len(kept()) == 3 and all(row["script"] in LISTEN_MOTIONS for row in kept())
+        assert publisher.sent and publisher.sent[0]["data"]["script_id"] in LISTEN_MOTIONS
+        motions.recent["a"].clear()
+        motions.on_speech_started("a", client)
+        client.speech_active = False  # the talk ended: the loop stops
+        await asyncio.sleep(0.1)
+        assert kept() == []
+        client.speech_active = True
+        client.speech.output_active = lambda: True  # she is talking: no listening motion
+        motions.on_speech_started("a", client)
+        await asyncio.sleep(0.1)
+        assert kept() == []
+        client.speech.output_active = lambda: False
+        client.wake.state = "SLEEP"
+        motions.on_speech_started("a", client)
+        await asyncio.sleep(0.1)
+        assert kept() == [] and motions.keepers["a"] is None
     asyncio.run(run())

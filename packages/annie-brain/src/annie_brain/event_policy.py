@@ -241,6 +241,13 @@ class EventPolicy:
                 decision, reason = "dropped", "untrusted_inner_thought"
             else:
                 decision, prompt = "need_response", text[:800]
+        elif not reason and event.kind == "vision.emotion":
+            # Facial emotion reaction composed by FaceEmotionService; internal transport only.
+            text = event.payload.get("prompt")
+            if not transport.startswith("face_emotion:") or not isinstance(text, str) or not text.strip():
+                decision, reason = "dropped", "untrusted_face_emotion"
+            else:
+                decision, prompt = "need_response", text[:800]
         elif not reason:
             reason = "context_only"
 
@@ -273,11 +280,14 @@ class EventPolicy:
             # After a greeting or a face result the person usually answers:
             # listen like after a reply.
             "listen_after": decision == "need_response" and event.kind in {
-                "vision.known_arrival", "vision.face_registered", "inner.thought"},
+                "vision.known_arrival", "vision.face_registered", "inner.thought",
+                "vision.emotion"},
             # A greeting or her own remark must not cut into someone else's
             # conversation; a face result answers the person waiting for it.
-            "wait_for_quiet": decision == "need_response" and event.kind in {
-                "vision.known_arrival", "inner.thought"},
+            "wait_for_quiet": decision == "need_response" and (
+                event.kind in {"vision.known_arrival", "inner.thought"}
+                or (event.kind == "vision.emotion" and not event.payload.get("force_output"))
+            ),
         }
         self.history.append(row)
         return row

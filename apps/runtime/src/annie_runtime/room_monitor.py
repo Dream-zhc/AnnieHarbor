@@ -30,6 +30,13 @@ VIEW_DESCRIPTION_LIMIT = 400
 # person simply working at a computer was read as 厌恶 for 7 s, then 愤怒 for
 # 3 s. Neutral says nothing; a wrong negative invites "你怎么一脸嫌弃".
 _SHOWN_EXPRESSIONS = frozenset({"微笑", "开心", "高兴", "大笑", "惊讶"})
+# Facial emotion uses human-eyesight range: ignore distant/background silhouettes
+# whose faces are too small or unclear to read micro-expressions.
+_FAR_POSITION_TOKENS = ("比较远", "很远", "远处", "较远", "远景")
+_NEAR_POSITION_TOKENS = ("在我面前", "离我很近", "离我比较近", "近处")
+_MIN_EMOTION_BBOX_HEIGHT = 0.22
+_MIN_EMOTION_BBOX_WIDTH = 0.12
+_NO_FACE_NEAR_BBOX_HEIGHT = 0.34
 # Messages that must agree before a value is shown. Expressions are the least
 # reliable field (a person at a computer read as "厌恶" two frames running).
 AGREEMENT = {"name": 2, "expression": 3}
@@ -44,6 +51,42 @@ def _phrase(value, limit=30):
 
 def _number(value):
     return type(value) in (int, float)
+
+
+def _clean_bbox_norm(value):
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    if not all(_number(v) for v in value):
+        return None
+    x1, y1, x2, y2 = (float(v) for v in value)
+    if not (0.0 <= x1 < x2 <= 1.05 and 0.0 <= y1 < y2 <= 1.05):
+        return None
+    return (round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4))
+
+
+def _is_emotion_clear_person(row):
+    """Human-eyesight filter for facial emotion: ignore distant or faceless silhouettes."""
+    dist = (row.get("distance") or "").strip().lower()
+    pos_text = row.get("position") or ""
+    if dist in {"far", "very_far", "distant"}:
+        return False
+    if not dist and any(tok in pos_text for tok in _FAR_POSITION_TOKENS):
+        return False
+    bbox = row.get("bbox_norm")
+    bbox_w = (bbox[2] - bbox[0]) if bbox else None
+    bbox_h = (bbox[3] - bbox[1]) if bbox else None
+    known = bool(row.get("known") or row.get("name"))
+    if bbox_w is not None and bbox_h is not None and not known:
+        if bbox_h < _MIN_EMOTION_BBOX_HEIGHT and bbox_w < _MIN_EMOTION_BBOX_WIDTH:
+            return False
+    if row.get("identity_state") == "no_face" and not known and not row.get("gaze"):
+        is_near = dist in {"near", "close", "very_near"} or any(
+            tok in pos_text for tok in _NEAR_POSITION_TOKENS
+        )
+        large_foreground = bbox_h is not None and bbox_h >= _NO_FACE_NEAR_BBOX_HEIGHT
+        if not is_near and not large_foreground:
+            return False
+    return True
 
 
 def observation_people(observations):
@@ -67,10 +110,13 @@ def observation_people(observations):
             "subject_id": _phrase(item.get("subject_id"), 64),
             "label": _phrase(item.get("label"), 24) or "一个人",
             "name": _phrase(item.get("name"), 24) if item.get("known") is True else None,
+            "identity_state": _phrase(item.get("identity_state"), 24),
             "identity_confidence": item.get("identity_confidence")
             if type(item.get("identity_confidence")) in (int, float) else None,
             "gaze": item.get("is_gaze_target") is True,
             "position": _phrase(position.get("text")) if isinstance(position, dict) else None,
+            "distance": _phrase(position.get("distance"), 16) if isinstance(position, dict) else None,
+            "bbox_norm": _clean_bbox_norm(position.get("bbox_norm")) if isinstance(position, dict) else None,
             "action": _phrase(item.get("action")),
             # The vision model's own words: richer, but reworded every frame,
             # so only look_closely shows it, never the session instructions.
@@ -275,6 +321,10 @@ class RoomMonitor:
         self.people_in_view = []  # smoothed rows, for face tools
         self.people_at = None
         self._details = {"people": [], "description": "", "objects": []}
+        self._raw_people = []  # smoothed rows + latest frame raw expression, for face emotion
+        self._visual_facts_people = 0
+        self._face_tracks = []
+        self._face_tracks_at = None
 
     def view_details(self, *, max_age=PEOPLE_VIEW_SECONDS):
         """What look_closely shows: smoothed people with every detail, the raw
@@ -359,10 +409,30 @@ class RoomMonitor:
     def _on_observations(self, message, people, description):
         observations = message["observations"]
         now = self.clock()
+        raw_expr_by_sid = {
+            row["subject_id"]: row.get("expression")
+            for row in people if row.get("subject_id") and row.get("expression")
+        }
         people, changes = self._smoother.update(people)
         self.known_arrivals = list(self._smoother.known_arrivals)
         self.people_in_view = [{"label": row["label"], "known": row["label"] not in _UNKNOWN_LABELS,
                                 "gaze": bool(row["gaze"])} for row in people]
+        self._raw_people = [{
+            "subject_id": row.get("subject_id"),
+            "label": row["label"],
+            "known": row["label"] not in _UNKNOWN_LABELS,
+            "identity_state": row.get("identity_state"),
+            "identity_confidence": row.get("identity_confidence"),
+            "gaze": bool(row["gaze"]),
+            "position": row.get("position"),
+            "distance": row.get("distance"),
+            "bbox_norm": row.get("bbox_norm"),
+            "action": row.get("action"),
+            "action_detail": row.get("action_detail"),
+            "holding": row.get("holding"),
+            "expression": row.get("expression"),
+            "raw_expression": raw_expr_by_sid.get(row.get("subject_id")) or row.get("expression"),
+        } for row in people]
         self.people_at = now
         labels = {row["subject_id"]: row["label"] for row in people if row["subject_id"]}
         objects = []
@@ -436,15 +506,193 @@ class RoomMonitor:
             or facts_present and facts is None
         )
         self.visual_facts_accepted = facts is not None
+        self._visual_facts_people = (
+            sum(1 for item in (message.get("facts") or {}).get("subjects", [])
+                if isinstance(item, dict) and item.get("kind") == "person")
+            if facts is not None else 0
+        )
         self.visual_source = "description"
         self._observation_key = None
         self._smoother = PeopleSmoother()
         self._environments.clear()
         self._environment = None
         self.known_arrivals = []
+        self._raw_people = []
         self.people_at = None
         self.visual_at = self.clock()
         return True
+
+    def on_face_perception(self, message):
+        """Record latest reb_visualdata face tracks for emotion sensing."""
+        if not isinstance(message, dict):
+            return False
+        kind = message.get("kind") if message.get("type") == "vision.perception" else message.get("type")
+        if kind != "face":
+            return False
+        tracks = message.get("tracks")
+        if not isinstance(tracks, list):
+            return False
+        rows = []
+        for item in tracks[:8]:
+            if not isinstance(item, dict):
+                continue
+            bbox = item.get("bbox")
+            clean_bbox = (
+                {k: bbox[k] for k in ("x1", "y1", "x2", "y2") if _number(bbox.get(k))}
+                if isinstance(bbox, dict) else None
+            )
+            if clean_bbox and len(clean_bbox) != 4:
+                clean_bbox = None
+            rows.append({
+                "name": _phrase(item.get("name"), 24),
+                "expression": _phrase(item.get("expression"), 16),
+                "bbox": clean_bbox,
+                "confidence": item.get("confidence") if _number(item.get("confidence")) else None,
+            })
+        self._face_tracks = rows
+        self._face_tracks_at = self.clock()
+        return bool(rows)
+
+    def emotion_scene(self, *, max_age=10.0):
+        """Fresh visual evidence for facial emotion perception, or None when stale."""
+        now = self.clock()
+        face_fresh = self._face_tracks_at is not None and now - self._face_tracks_at <= max_age
+        face_tracks = self._face_tracks if face_fresh else []
+        if self.people_at is not None and now - self.people_at <= max_age:
+            all_people = sorted(self._raw_people, key=lambda row: not row["gaze"])
+            people = [row for row in all_people if _is_emotion_clear_person(row)]
+            far_ignored = len(all_people) - len(people)
+            age_ms = round((now - self.people_at) * 1000)
+            if not people:
+                if not all_people and face_tracks and now - self._face_tracks_at <= 3.0:
+                    primary = face_tracks[0]
+                    return {
+                        "person_present": True, "people_count": len(face_tracks),
+                        "source": "visualdata_face",
+                        "subject": primary["name"] or "一位朋友",
+                        "subject_known": False,
+                        "identity_confidence": primary.get("confidence"),
+                        "is_gaze_target": False,
+                        "position": None,
+                        "action": None,
+                        "action_detail": None,
+                        "holding": None,
+                        "raw_expression": primary["expression"],
+                        "person_action": None,
+                        "scene_summary": self.visual_context or self.visual or "画面中检测到人脸",
+                        "visitor_names": [],
+                        "faces": [{
+                            "label": t["name"] or "一位朋友", "known": False,
+                            "identity_confidence": t.get("confidence"), "gaze": False,
+                            "position": None, "action": None, "action_detail": None,
+                            "holding": None, "raw_expression": t.get("expression"),
+                            "bbox": t.get("bbox"),
+                        } for t in face_tracks[:6]],
+                        "age_ms": round((now - self._face_tracks_at) * 1000),
+                    }
+                return {"person_present": False, "people_count": 0,
+                        "far_people_count": far_ignored,
+                        "source": "observations_v1", "subject": None, "subject_known": False,
+                        "identity_confidence": None, "is_gaze_target": False,
+                        "position": None, "action": None, "action_detail": None,
+                        "holding": None, "raw_expression": None, "person_action": None,
+                        "scene_summary": ("画面近处没有人（远处看不清的身影已忽略）"
+                                          if far_ignored > 0
+                                          else (self.visual_context or "画面里没有人")),
+                        "visitor_names": [], "faces": [], "age_ms": age_ms}
+            primary = people[0]
+            track_expr = next((t["expression"] for t in face_tracks if t.get("expression")), None)
+            raw_expr = primary.get("expression") or primary.get("raw_expression") or track_expr
+            faces = []
+            for idx, row in enumerate(people[:6]):
+                track = face_tracks[idx] if idx < len(face_tracks) else None
+                faces.append({
+                    "label": row["label"],
+                    "known": bool(row["known"]),
+                    "identity_confidence": row.get("identity_confidence"),
+                    "gaze": bool(row["gaze"]),
+                    "position": row.get("position"),
+                    "action": row.get("action"),
+                    "action_detail": row.get("action_detail"),
+                    "holding": row.get("holding"),
+                    "raw_expression": row.get("expression") or row.get("raw_expression") or (
+                        track.get("expression") if track else None),
+                    "bbox": track.get("bbox") if track else None,
+                })
+            return {
+                "person_present": True, "people_count": len(people),
+                "source": "observations_v1",
+                "subject": primary["label"],
+                "subject_known": bool(primary["known"]),
+                "identity_confidence": primary.get("identity_confidence"),
+                "is_gaze_target": bool(primary["gaze"]),
+                "position": primary.get("position"),
+                "action": primary.get("action"),
+                "action_detail": primary.get("action_detail"),
+                "holding": primary.get("holding"),
+                "raw_expression": raw_expr,
+                "person_action": primary.get("action_detail") or primary.get("action"),
+                "scene_summary": self.visual_context or self.visual or "",
+                "visitor_names": [row["label"] for row in people if row["known"]],
+                "faces": faces,
+                "age_ms": age_ms,
+            }
+        if face_tracks:
+            primary = face_tracks[0]
+            visual_fresh = self.visual_at is not None and now - self.visual_at <= max_age
+            return {
+                "person_present": True, "people_count": len(face_tracks),
+                "source": "visualdata_face",
+                "subject": primary["name"] or "一位朋友",
+                "subject_known": False,
+                "identity_confidence": primary.get("confidence"),
+                "is_gaze_target": False,
+                "position": None,
+                "action": None,
+                "action_detail": None,
+                "holding": None,
+                "raw_expression": primary["expression"],
+                "person_action": None,
+                "scene_summary": (self.visual if visual_fresh and self.visual else "画面中检测到人脸"),
+                "visitor_names": [],
+                "faces": [{
+                    "label": t["name"] or "一位朋友", "known": False,
+                    "identity_confidence": t.get("confidence"), "gaze": False,
+                    "position": None, "action": None, "action_detail": None,
+                    "holding": None, "raw_expression": t.get("expression"),
+                    "bbox": t.get("bbox"),
+                } for t in face_tracks[:6]],
+                "age_ms": round((now - self._face_tracks_at) * 1000),
+            }
+        if self.visual_at is not None and now - self.visual_at <= max_age:
+            desc = self.visual or ""
+            no_person = any(tok in desc for tok in ("没有人", "无人", "空无一人", "空房间"))
+            has_person = (self._visual_facts_people > 0
+                          or (not no_person and any(tok in desc for tok in (
+                              "人", "男子", "女子", "男士", "女士", "访客", "朋友", "微笑", "看着"))))
+            return {
+                "person_present": has_person,
+                "people_count": self._visual_facts_people or (1 if has_person else 0),
+                "source": "visualllm_description",
+                "subject": "一位朋友" if has_person else None,
+                "subject_known": False,
+                "identity_confidence": None,
+                "is_gaze_target": False,
+                "position": None,
+                "action": None,
+                "action_detail": None,
+                "holding": None,
+                "raw_expression": None,
+                "person_action": None,
+                "scene_summary": desc,
+                "visitor_names": [],
+                "faces": ([{"label": "一位朋友", "known": False, "identity_confidence": None,
+                            "gaze": False, "position": None, "action": None, "action_detail": None,
+                            "holding": None, "raw_expression": None, "bbox": None}]
+                          if has_person else []),
+                "age_ms": round((now - self.visual_at) * 1000),
+            }
+        return None
 
     def current_visual(self, *, connected):
         """Return only a fresh observation from an active Room subscription."""

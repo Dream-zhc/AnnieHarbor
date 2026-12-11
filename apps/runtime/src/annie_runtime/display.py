@@ -20,6 +20,7 @@ DISPLAY_KINDS = frozenset({
     "tts.playback.stopped", "tts.playback.drained",
     "transcript.ambient", "transcript.ignored", "transcript.dropped", "ambient.heard",
     "addressee.decided", "action.auto_decided",
+    "emotion.perceived", "emotion.delta", "emotion.output",
 })
 PLAYBACK_STATES = {"tts.playback.started": "playing", "tts.playback.resumed": "playing",
                    "tts.playback.held": "held", "tts.playback.stopped": "stopped",
@@ -49,6 +50,9 @@ _LABELS = {
     "playback.state": "扬声器播放状态",
     "speech.ignored": "听到但没有回复",
     "decision": "决策",
+    "emotion.perceived": "大脑情绪感知",
+    "emotion.delta": "大脑情绪实时流式输出",
+    "emotion.output": "大脑情绪输出",
 }
 
 
@@ -143,6 +147,85 @@ def build_display_message(kind, event, robot_id, room_id):
             "judge": event.get("source"), "model": event.get("model"),
             "latency_ms": event.get("latency_ms"),
             "summary": f"做表情 {event.get('choice')}" if accepted else "不做表情"}
+    elif kind == "emotion.perceived":
+        present = bool(event.get("person_present"))
+        extra = {
+            "cycle_id": event.get("cycle_id"),
+            "person_present": present,
+            "people_count": event.get("people_count") if present else 0,
+            "subject": _clip(event.get("display_subject") or "面前这位朋友", 24)
+            if present else None,
+            "face_position": (_clip(event.get("face_position"), 32) or None) if present else None,
+            "face_action": (_clip(event.get("face_action"), 48) or None) if present else None,
+            "raw_expression": (_clip(event.get("raw_expression"), 24) or None) if present else None,
+            "emotion": event.get("emotion") if present else None,
+            "emotion_label": _clip(event.get("emotion_label"), 24) if present else "无人画面",
+            "emoji": _clip(event.get("emoji"), 8) if present else "👀",
+            "intensity": event.get("intensity") if present else None,
+            "intensity_label": _clip(event.get("intensity_label"), 16) if present else "无",
+            "confidence": event.get("confidence") if present else None,
+            "decision_model": event.get("decision_model"),
+            "decision_emotion": event.get("decision_emotion"),
+            "decision_emotion_label": _clip(event.get("decision_emotion_label"), 24) or None,
+            "decision_confidence": event.get("decision_confidence"),
+            "has_person_confidence": event.get("has_person_confidence"),
+            "decision_top_emotions": list(event.get("decision_top_emotions") or ())[:4],
+            "perception_text": _clip(
+                event.get("display_perception_text") or event.get("perception_text"), 300),
+            "source": event.get("source"),
+            "has_image": bool(event.get("has_image")),
+            "model": event.get("model"),
+            "latency_ms": event.get("latency_ms"),
+        }
+    elif kind == "emotion.delta":
+        field = event.get("field")
+        if field not in {"perception", "thinking", "output", "tone"}:
+            return None
+        extra = {
+            "cycle_id": event.get("cycle_id"),
+            "field": field,
+            "delta": _clip(event.get("display_delta") or event.get("delta"), 120),
+            "text": _clip(event.get("display_text") or event.get("text"), 320),
+            "done": bool(event.get("done")),
+            "emotion": event.get("emotion"),
+            "emotion_label": _clip(event.get("emotion_label"), 24) or None,
+            "emoji": _clip(event.get("emoji"), 8) or None,
+        }
+    elif kind == "emotion.output":
+        extra = {
+            "cycle_id": event.get("cycle_id"),
+            "stage": event.get("stage") or "executed",
+            "emotion": event.get("emotion"),
+            "emotion_label": _clip(event.get("emotion_label"), 24),
+            "emoji": _clip(event.get("emoji"), 8),
+            "decision_emotion": event.get("decision_emotion"),
+            "decision_emotion_label": _clip(event.get("decision_emotion_label"), 24) or None,
+            "decision_confidence": event.get("decision_confidence"),
+            "decision_output_mode": event.get("decision_output_mode"),
+            "perception_text": _clip(
+                event.get("display_perception_text") or event.get("perception_text"), 300),
+            "thinking_text": _clip(
+                event.get("display_thinking_text") or event.get("thinking_text"), 240),
+            "output_mode": event.get("output_mode"),
+            "output_mode_label": _clip(event.get("output_mode_label"), 24),
+            "channels": list(event.get("channels") or ()),
+            "output_text": _clip(
+                event.get("display_output_text") or event.get("output_text"), 240),
+            "reply_tone": _clip(
+                event.get("display_reply_tone") or event.get("reply_tone"), 160) or None,
+            "dialogue_injected": bool(event.get("dialogue_injected")),
+            "action_script": event.get("action_script"),
+            "action_name": _clip(event.get("action_name"), 24) or None,
+            "action_status": event.get("action_status"),
+            "expression": event.get("expression"),
+            "sound_cue": _clip(event.get("sound_cue"), 24) or None,
+            "speech_text": _clip(event.get("speech_text"), 300) or None,
+            "speech_status": event.get("speech_status"),
+            "turn_id": event.get("turn_id"),
+            "gate_reason": event.get("gate_reason"),
+            "model": event.get("model"),
+            "latency_ms": event.get("latency_ms"),
+        }
     if extra is None:
         return None
     return {
@@ -175,6 +258,10 @@ class DisplayOutbox:
             if kind in {"transcript.delta", "text.delta"}:
                 item = event.get("item_id") or event.get("turn_id") or ""
                 self._offer_partial(f"{kind}:{item}", message)
+            elif kind == "emotion.delta":
+                cycle = event.get("cycle_id") or ""
+                field = event.get("field") or ""
+                self._offer_partial(f"emotion.delta:{cycle}:{field}", message)
             elif kind in PLAYBACK_STATES:
                 self._offer_partial("playback.state", message)  # only the newest state
             else:

@@ -548,6 +548,7 @@ class RealtimeRobot:
         self._persona_offer = None  # styles the robot just asked the user to pick from
         self._voice_offer = None  # voice names she just asked the user to pick from
         self.inner_life = None  # InnerLifeService: her mood and her own day (optional)
+        self.face_emotion = None  # FaceEmotionService: facial emotion perception & output (optional)
         self._asked_quiet_at = None  # monotonic time of the last “退下/闭嘴”
         self.motions = None  # InteractionMotions: listening / speaking / reaction motions
         # Decision model: addressee gate and automatic expressions (optional).
@@ -937,6 +938,14 @@ class RealtimeRobot:
             if queue.full():
                 queue.get_nowait()
             queue.put_nowait(event)
+        if kind in {"text.done", "turn.done"} and fields.get("turn_id") and self.face_emotion is not None:
+            self.face_emotion.on_turn_text(
+                self.robot.config.robot_id,
+                fields["turn_id"],
+                fields.get("text"),
+                status=fields.get("status") if kind == "turn.done" else "speaking",
+                final=(kind == "turn.done"),
+            )
         if kind in {"session.ready", "turn.done", "speech.stopped", "tts.stream_finished", "tts.playback.drained",
                     "tts.playback.stopped", "tts.output_stopped", "response.done", "session.updated"}:
             callback = getattr(self, "event_activity", None)
@@ -1454,6 +1463,10 @@ class RealtimeRobot:
         """Her mood or day changed: the coalesced instruction writer picks it up."""
         self.visual_changed()
 
+    def emotion_changed(self):
+        """Perceived visitor emotion or reply tone changed: coalesce into session.update."""
+        self.visual_changed()
+
     def _combined_instructions(self, description):
         now = time.time_ns() // 1_000_000
         fresh = self._fresh_view_hint()
@@ -1465,6 +1478,8 @@ class RealtimeRobot:
             self._visual_base_instructions + self._memory_bootstrap + self._memory_recall
             + self._recap_hint() + self._clock_text
             + (self.inner_life.hint(self.robot.config.robot_id) if self.inner_life else "")
+            + (self.face_emotion.dialogue_hint(self.robot.config.robot_id)
+               if (self.face_emotion is not None and hasattr(self.face_emotion, "dialogue_hint")) else "")
             + (WAKE_ADDRESS_INSTRUCTIONS if self.wake else "")
             + self.dialogue.instruction_hint() + social_instruction_hint(social, now_ms=now)
             + self.language.instruction_hint()

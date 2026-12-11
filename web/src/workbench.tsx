@@ -14,6 +14,8 @@ import {MemoryPanel} from './memory-panel';
 import {splitReplyBubbles} from './reply-bubbles';
 import {personaMark} from './persona-marks';
 import {RoomObservationsBar} from './room-observations';
+import {FaceEmotionPanel} from './face-emotion-panel';
+import {isFaceEmotionEvent} from './face-emotion-state';
 import {decisionEntry,decisionSource,formatDecision,isProviderAmbient,parseDecision,type DecisionEntry} from './decision-log';
 import {audioDevices,conflictMessages,handoverEventMessage,handoverMessage,headLabel} from './audio-devices';
 import {faceNotice,volumeNotice} from './notices';
@@ -255,6 +257,7 @@ export function Workbench(){
   const [memoryOpen,setMemoryOpen]=useState(false);
   const [actionOpen,setActionOpen]=useState(false);
   const [eventsOpen,setEventsOpen]=useState(false);
+  const [faceEmotionOpen,setFaceEmotionOpen]=useState(false);
   const [preferenceOpen,setPreferenceOpen]=useState(false);
   const [micActive,setMicActive]=useState(false);
   const [auditionActive,setAuditionActive]=useState(false);
@@ -569,7 +572,7 @@ export function Workbench(){
           const controls=scoped.filter(item=>item.kind==='playback.hold_requested'||
             item.kind==='playback.resume_requested'||item.kind==='event.policy'||
             item.kind==='task.status'||item.kind==='action.state'||item.kind==='tool.call'||
-            isVisionEvent(item.kind));
+            isVisionEvent(item.kind)||isFaceEmotionEvent(item));
           if(developerOpenRef.current||controls.length)
             setRealtimeEvents(prev=>[...prev,...(developerOpenRef.current?scoped:controls)].slice(-100));
           for(const item of scoped){
@@ -863,6 +866,13 @@ export function Workbench(){
   const lastUserText=history?.turns?.at(-1)?.user_text;
   const lastAssistantReply=history?.turns?.at(-1)?.assistant_spoken_text||history?.turns?.at(-1)?.assistant_generated_text;
   const liveVision=liveTurn?turnVision(liveTurn.turnId,realtimeEvents,diagnostics):null;
+  const latestEmotionEvent=useMemo(()=>{
+    for(let i=realtimeEvents.length-1;i>=0;i--){
+      const ev=realtimeEvents[i];
+      if(ev.robot_id===robotId&&isFaceEmotionEvent(ev))return ev;
+    }
+    return null;
+  },[realtimeEvents,robotId]);
 
   return <div className="app-shell cockpit-shell" ref={root}>
     <ParticleCanvas theme={theme} palette={palette} micActive={micActive}
@@ -951,7 +961,11 @@ export function Workbench(){
       </div>
     </header>
 
-    <RoomObservationsBar robotId={robotId}/>
+    <RoomObservationsBar
+      robotId={robotId}
+      liveEmotion={latestEmotionEvent}
+      onOpenFaceEmotion={()=>setFaceEmotionOpen(true)}
+    />
 
     {toast&&<aside className={'floating-toast toast-'+toast.type} role="status">
       <span className="toast-msg">{toast.message}</span>
@@ -1326,6 +1340,10 @@ export function Workbench(){
     {actionOpen&&session&&<ActionPanel key={session.robot_id}
       robotId={session.robot_id} onClose={()=>setActionOpen(false)}
       onFillText={setText}/>}
+
+    {faceEmotionOpen&&robotId&&<FaceEmotionPanel key={'face-emotion:'+robotId}
+      robotId={robotId} events={realtimeEvents}
+      onClose={()=>setFaceEmotionOpen(false)}/>}
 
     {eventsOpen&&session&&<ExternalEventsDialog
       key={'events:'+session.robot_id}

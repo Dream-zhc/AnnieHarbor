@@ -8,7 +8,7 @@ from pathlib import Path
 
 from annie_core import InputRejectedError, RobotQueueFullError, RobotUnavailableError
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -168,6 +168,13 @@ class MemoryRestore(BaseModel):
     version: int = Field(ge=1)
 
 
+class FaceEmotionAnalyzeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expression: str | None = Field(default=None, max_length=24)
+    scene_note: str | None = Field(default=None, max_length=260)
+    force_output: bool = False
+
+
 def create_app(runtime, dashboard_dir: Path) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
@@ -186,7 +193,10 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
             origin = request.headers.get("origin")
             if origin and origin != str(request.base_url).rstrip("/"):
                 return JSONResponse({"detail": "origin_mismatch"}, status_code=403)
-        return await call_next(request)
+        response = await call_next(request)
+        if request.url.path in {"/", "/index.html"}:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     def require_robot(robot_id: str):
         if robot_id not in runtime.robots:
@@ -219,6 +229,36 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
     async def room_observations(robot_id: str):
         require_robot(robot_id)
         return runtime.room_observations(robot_id)
+
+    @app.get("/api/robots/{robot_id}/face-emotion")
+    async def face_emotion(robot_id: str):
+        require_robot(robot_id)
+        return runtime.face_emotion_snapshot(robot_id)
+
+    @app.get("/api/robots/{robot_id}/face-emotion/frame/{cycle_id}")
+    async def face_emotion_frame(robot_id: str, cycle_id: str):
+        require_robot(robot_id)
+        if not cycle_id or len(cycle_id) > 64 or not all(c.isalnum() or c in "-_" for c in cycle_id):
+            raise HTTPException(422, "invalid cycle_id")
+        data = await runtime.face_emotion_frame(robot_id, cycle_id)
+        if not data:
+            raise HTTPException(404, "frame not available")
+        cache = "no-store" if cycle_id == "latest" else "private, max-age=300"
+        return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": cache})
+
+    @app.post("/api/robots/{robot_id}/face-emotion/analyze")
+    async def face_emotion_analyze(robot_id: str, body: FaceEmotionAnalyzeInput | None = None):
+        require_robot(robot_id)
+        payload = body or FaceEmotionAnalyzeInput()
+        try:
+            return await runtime.face_emotion_analyze(
+                robot_id,
+                expression=payload.expression,
+                scene_note=payload.scene_note,
+                force_output=payload.force_output,
+            )
+        except RobotUnavailableError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/debug/robots/{robot_id}/room-pcm")
     async def debug_room_pcm(robot_id: str, request: Request, source: str):

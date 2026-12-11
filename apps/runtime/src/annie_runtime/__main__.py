@@ -320,6 +320,76 @@ def vision_intent_options(vision: dict, environ, robot_ids=(), room_of=None) -> 
     }
 
 
+def face_emotion_options(vision: dict, llm: dict, environ) -> dict:
+    """HarborRuntime kwargs for facial emotion perception & brain expression.
+
+    ANNIE_FACE_EMOTION_ENABLED=0/1 overrides [vision.emotion].enabled.
+    ANNIE_FACE_EMOTION_CAMERA_MODE overrides [vision.emotion].camera_routing_mode
+    ("auto_active" | "one_to_one").
+    Uses d3 (with LiveKit camera frame when online) + main text LLM (qwen3.8-flash,
+    streaming) for plain-language perception and multimodal output planning.
+    """
+    section = vision.get("emotion", {})
+    enabled = environ.get(
+        "ANNIE_FACE_EMOTION_ENABLED",
+        "1" if section.get("enabled", True) else "0",
+    ) == "1"
+    camera_routing_mode = str(
+        environ.get("ANNIE_FACE_EMOTION_CAMERA_MODE", section.get("camera_routing_mode", "auto_active"))
+    ).strip().lower()
+    if camera_routing_mode not in {"auto_active", "one_to_one"}:
+        raise ValueError('[vision.emotion].camera_routing_mode must be "auto_active" or "one_to_one"')
+    inject_into_dialogue = environ.get(
+        "ANNIE_FACE_EMOTION_DIALOGUE_INJECT",
+        "1" if section.get("inject_into_dialogue", True) else "0",
+    ) == "1"
+    vlm_fallback_enabled = environ.get(
+        "ANNIE_FACE_EMOTION_VLM_FALLBACK",
+        "1" if section.get("vlm_fallback_enabled", True) else "0",
+    ) == "1"
+    min_interval = float(environ.get(
+        "ANNIE_FACE_EMOTION_INTERVAL_SECONDS",
+        section.get("min_interval_seconds", 5.0),
+    ))
+    change_interval = float(environ.get(
+        "ANNIE_FACE_EMOTION_CHANGE_INTERVAL_SECONDS",
+        section.get("change_interval_seconds", 2.5),
+    ))
+    if not (0.5 <= min_interval <= 3600):
+        raise ValueError("[vision.emotion].min_interval_seconds must be within 0.5..3600 seconds")
+    if not (0.5 <= change_interval <= 3600):
+        raise ValueError("[vision.emotion].change_interval_seconds must be within 0.5..3600 seconds")
+    brain_llm = None
+    if enabled and environ.get("DASHSCOPE_API_KEY"):
+        from annie_adapters.diary_summary import DiarySummarizer
+
+        main_llm = llm.get("main", {})
+        brain_llm = DiarySummarizer(
+            environ["DASHSCOPE_API_KEY"],
+            model=main_llm.get("model", "qwen3.8-flash"),
+            base_url=llm["base_url"],
+            timeout_ms=int(section.get("llm_timeout_ms", 6000)),
+            max_connections=4,
+        )
+    return {
+        "face_emotion_options": {
+            "enabled": enabled,
+            "camera_routing_mode": camera_routing_mode,
+            "inject_into_dialogue": inject_into_dialogue,
+            "vlm_fallback_enabled": vlm_fallback_enabled,
+            "min_interval_seconds": min_interval,
+            "change_interval_seconds": change_interval,
+            "voice_cooldown_seconds": float(section.get("voice_cooldown_seconds", 35.0)),
+            "action_cooldown_seconds": float(section.get("action_cooldown_seconds", 10.0)),
+            "speech_quiet_seconds": float(section.get("speech_quiet_seconds", 15.0)),
+            "d3_min_confidence": float(section.get("d3_min_confidence", 0.45)),
+            "person_min_confidence": float(section.get("person_min_confidence", 0.6)),
+            "use_camera_frame": bool(section.get("use_camera_frame", True)),
+        },
+        "face_emotion_llm": brain_llm,
+    }
+
+
 def main():
     root = Path(__file__).resolve().parents[4]
     parser = argparse.ArgumentParser(description="Annie Harbor — Phase 4 workbench and Runtime")
@@ -500,6 +570,7 @@ def main():
                                 [robot.robot_id for robot in robots],
                                 {robot.robot_id: robot.livekit_room_of
                                  for robot in robots if robot.livekit_room_of}),
+        **face_emotion_options(runtime_defaults["vision"], provider_defaults["llm"], os.environ),
     )
     try:
         runtime.preflight()

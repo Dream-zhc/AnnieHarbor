@@ -407,6 +407,7 @@ export function buildDisplayMessages(
   if(!record)return [];
   const face=record.face_info;
   const dec=record.decision_detail;
+  const present=Boolean(record.person_present);
   const messages:DisplayEventMessage[]=[{
     type:'display.event',
     description:'大脑情绪感知',
@@ -417,18 +418,18 @@ export function buildDisplayMessages(
       room_id:roomId||record.room_id,
       event:'emotion.perceived',
       cycle_id:record.cycle_id,
-      person_present:record.person_present,
-      people_count:record.people_count,
-      subject:record.person_present?(record.display_subject||'面前这位朋友'):null,
-      face_position:face?.position??null,
-      face_action:face?.action_detail||face?.action||null,
-      raw_expression:face?.raw_expression||record.raw_expression||null,
-      emotion:record.emotion,
-      emotion_label:record.emotion_label,
-      emoji:record.emoji,
-      intensity:record.intensity,
-      intensity_label:record.intensity_label,
-      confidence:record.confidence,
+      person_present:present,
+      people_count:present?record.people_count:0,
+      subject:present?(record.display_subject||'面前这位朋友'):null,
+      face_position:present?(face?.position??null):null,
+      face_action:present?(face?.action_detail||face?.action||null):null,
+      raw_expression:present?(face?.raw_expression||record.raw_expression||null):null,
+      emotion:present?record.emotion:null,
+      emotion_label:present?record.emotion_label:'无人画面',
+      emoji:present?record.emoji:'👀',
+      intensity:present?record.intensity:null,
+      intensity_label:present?record.intensity_label:'无',
+      confidence:present?record.confidence:null,
       decision_model:dec?.model??record.decision_model??null,
       decision_emotion:dec?.emotion?.choice??null,
       decision_emotion_label:dec?.emotion?.label??null,

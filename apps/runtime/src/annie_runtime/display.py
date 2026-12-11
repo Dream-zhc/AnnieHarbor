@@ -148,21 +148,22 @@ def build_display_message(kind, event, robot_id, room_id):
             "latency_ms": event.get("latency_ms"),
             "summary": f"做表情 {event.get('choice')}" if accepted else "不做表情"}
     elif kind == "emotion.perceived":
+        present = bool(event.get("person_present"))
         extra = {
             "cycle_id": event.get("cycle_id"),
-            "person_present": bool(event.get("person_present")),
-            "people_count": event.get("people_count"),
+            "person_present": present,
+            "people_count": event.get("people_count") if present else 0,
             "subject": _clip(event.get("display_subject") or "面前这位朋友", 24)
-            if event.get("person_present") else None,
-            "face_position": _clip(event.get("face_position"), 32) or None,
-            "face_action": _clip(event.get("face_action"), 48) or None,
-            "raw_expression": _clip(event.get("raw_expression"), 24) or None,
-            "emotion": event.get("emotion"),
-            "emotion_label": _clip(event.get("emotion_label"), 24),
-            "emoji": _clip(event.get("emoji"), 8),
-            "intensity": event.get("intensity"),
-            "intensity_label": _clip(event.get("intensity_label"), 16),
-            "confidence": event.get("confidence"),
+            if present else None,
+            "face_position": (_clip(event.get("face_position"), 32) or None) if present else None,
+            "face_action": (_clip(event.get("face_action"), 48) or None) if present else None,
+            "raw_expression": (_clip(event.get("raw_expression"), 24) or None) if present else None,
+            "emotion": event.get("emotion") if present else None,
+            "emotion_label": _clip(event.get("emotion_label"), 24) if present else "无人画面",
+            "emoji": _clip(event.get("emoji"), 8) if present else "👀",
+            "intensity": event.get("intensity") if present else None,
+            "intensity_label": _clip(event.get("intensity_label"), 16) if present else "无",
+            "confidence": event.get("confidence") if present else None,
             "decision_model": event.get("decision_model"),
             "decision_emotion": event.get("decision_emotion"),
             "decision_emotion_label": _clip(event.get("decision_emotion_label"), 24) or None,
@@ -170,7 +171,7 @@ def build_display_message(kind, event, robot_id, room_id):
             "has_person_confidence": event.get("has_person_confidence"),
             "decision_top_emotions": list(event.get("decision_top_emotions") or ())[:4],
             "perception_text": _clip(
-                event.get("display_perception_text") or event.get("perception_text"), 200),
+                event.get("display_perception_text") or event.get("perception_text"), 300),
             "source": event.get("source"),
             "has_image": bool(event.get("has_image")),
             "model": event.get("model"),
@@ -184,7 +185,7 @@ def build_display_message(kind, event, robot_id, room_id):
             "cycle_id": event.get("cycle_id"),
             "field": field,
             "delta": _clip(event.get("display_delta") or event.get("delta"), 120),
-            "text": _clip(event.get("display_text") or event.get("text"), 240),
+            "text": _clip(event.get("display_text") or event.get("text"), 320),
             "done": bool(event.get("done")),
             "emotion": event.get("emotion"),
             "emotion_label": _clip(event.get("emotion_label"), 24) or None,
@@ -202,16 +203,16 @@ def build_display_message(kind, event, robot_id, room_id):
             "decision_confidence": event.get("decision_confidence"),
             "decision_output_mode": event.get("decision_output_mode"),
             "perception_text": _clip(
-                event.get("display_perception_text") or event.get("perception_text"), 200),
+                event.get("display_perception_text") or event.get("perception_text"), 300),
             "thinking_text": _clip(
-                event.get("display_thinking_text") or event.get("thinking_text"), 200),
+                event.get("display_thinking_text") or event.get("thinking_text"), 240),
             "output_mode": event.get("output_mode"),
             "output_mode_label": _clip(event.get("output_mode_label"), 24),
             "channels": list(event.get("channels") or ()),
             "output_text": _clip(
-                event.get("display_output_text") or event.get("output_text"), 200),
+                event.get("display_output_text") or event.get("output_text"), 240),
             "reply_tone": _clip(
-                event.get("display_reply_tone") or event.get("reply_tone"), 120) or None,
+                event.get("display_reply_tone") or event.get("reply_tone"), 160) or None,
             "dialogue_injected": bool(event.get("dialogue_injected")),
             "action_script": event.get("action_script"),
             "action_name": _clip(event.get("action_name"), 24) or None,

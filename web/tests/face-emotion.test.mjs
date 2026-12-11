@@ -102,6 +102,9 @@ test('channelBadges, status helpers and buildDisplayMessages produce clean label
   },'annie-a','roomv2');
   assert.equal(msgs.length,1);
   assert.equal(msgs[0].data.person_present,false);
+  assert.equal(msgs[0].data.emotion,null);
+  assert.equal(msgs[0].data.intensity,null);
+  assert.equal(msgs[0].data.emotion_label,'无人画面');
 });
 
 test('faceSummaryChips and decisionMatchSummary surface face info, matched emotion, no-person and errors',()=>{

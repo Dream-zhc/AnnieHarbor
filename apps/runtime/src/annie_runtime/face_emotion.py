@@ -53,7 +53,7 @@ log = logging.getLogger(__name__)
 HISTORY_LIMIT = 30
 TICK_SECONDS = 1.0
 PERIODIC_SCAN_SECONDS = 5.0
-DECISION_TIMEOUT_SECONDS = 3.5
+DECISION_TIMEOUT_SECONDS = 5.0
 LLM_TIMEOUT_SECONDS = 6.0
 SLEEP_QUIET_SECONDS = 30 * 60
 EMOTION_EVENT_TTL_MS = 12_000
@@ -154,8 +154,9 @@ class FaceEmotionService:
             await self.llm.close()
 
     async def _run(self):
+        tick = min(TICK_SECONDS, max(0.25, self.min_interval / 2.0))
         while self.started:
-            await asyncio.sleep(TICK_SECONDS)
+            await asyncio.sleep(tick)
             if not self.started:
                 return
             for robot_id in tuple(self.runtime.robots):
@@ -334,8 +335,7 @@ class FaceEmotionService:
         raw_expr = scene.get("raw_expression") if scene else None
         expr_changed = bool(raw_expr and raw_expr != self.last_raw_expr[robot_id])
         if periodic:
-            periodic_gap = max(self.min_interval, PERIODIC_SCAN_SECONDS)
-            if elapsed < periodic_gap:
+            if elapsed < self.min_interval:
                 return
         else:
             needed = self.change_interval if expr_changed else self.min_interval
@@ -467,10 +467,16 @@ class FaceEmotionService:
                 "age_ms": 0,
             }
         elif live_scene is not None and not live_scene["person_present"]:
-            # Visual observations explicitly report no person: never override or hallucinate.
+            # Visual observations explicitly report no clear foreground person: never call d3/LLM or hallucinate.
+            far_count = int(live_scene.get("far_people_count") or 0)
+            note = (
+                "画面近处没有人（远处看不清的身影已忽略）。"
+                if far_count > 0
+                else "当前画面里没有人。"
+            )
             return self._finish_no_person(
                 robot_id, cycle_id, source=live_scene["source"],
-                note="当前画面里没有人。",
+                note=note,
                 jpeg=jpeg_bytes, frame_age_ms=frame_age_ms,
                 manual=manual, started=started,
                 face_info=self._build_face_info(live_scene),
@@ -512,6 +518,21 @@ class FaceEmotionService:
         allowed, catalog = self._robot_actions(robot_id)
         action_choices = candidate_actions(allowed, catalog)
 
+        # When d3 is offline and we have a real LiveKit camera JPEG + multimodal qwen3.8-flash,
+        # inspect the actual photo directly even when observations_v1 claimed someone is present:
+        # local visualllm can mistake empty chairs/coats/mannequin heads for people, whereas
+        # text-only decision-model-preview cannot see the photo to reject that false positive.
+        if not is_manual_sim and images and not self._d3_ready() and self._vlm_fallback_ready():
+            return await self._analyze_with_vlm_fallback(
+                robot_id, cycle_id, client=client, scene=scene,
+                jpeg_bytes=jpeg_bytes, images=images, frame_age_ms=frame_age_ms,
+                persona_label=persona_label, mood_text=mood_text,
+                busy_talking=busy_talking, sleep_quiet=sleep_quiet,
+                allowed=allowed, catalog=catalog, action_choices=action_choices,
+                fallback_from="d3_offline",
+                manual=manual, force_output=force_output, started=started,
+            )
+
         # Stage 1: Decision model (d3 with camera JPEG when available, else DashScope decision)
         require_image_judge = scene["source"] == "livekit_camera"
         decision_hint, decision_detail = await self._run_decision(
@@ -521,24 +542,30 @@ class FaceEmotionService:
         decision_model = decision_detail.get("model") if decision_hint is not None else None
         decision_ms = decision_detail.get("latency_ms")
 
-        # Hard stop #1: camera-only mode with no d3 answer -> if multimodal qwen3.8-flash fallback is
-        # enabled & ready, read the actual JPEG directly (thinking off); otherwise hard stop without
-        # letting a text-only LLM hallucinate on the literal string "摄像头实时画面".
-        if require_image_judge and decision_hint is None:
-            if self._vlm_fallback_ready() and images:
+        # Hard stop #1: whenever we have a real camera frame (or camera-only source) and the
+        # visual decision model returned no verdict (e.g. ReadTimeout / error), NEVER fall
+        # through to blind text-only Stage-2 LLM (which cannot see the photo and would hallucinate
+        # on stale observations_v1 text).
+        if not is_manual_sim and decision_hint is None and (require_image_judge or images):
+            err = decision_detail.get("error") or "d3_unavailable"
+            is_timeout = err in _TRANSIENT_TIMEOUT_ERRORS
+            if self._vlm_fallback_ready() and images and (manual or not is_timeout):
                 return await self._analyze_with_vlm_fallback(
                     robot_id, cycle_id, client=client, scene=scene,
                     jpeg_bytes=jpeg_bytes, images=images, frame_age_ms=frame_age_ms,
                     persona_label=persona_label, mood_text=mood_text,
                     busy_talking=busy_talking, sleep_quiet=sleep_quiet,
                     allowed=allowed, catalog=catalog, action_choices=action_choices,
-                    fallback_from=decision_detail.get("error") or "d3_not_ready",
+                    fallback_from=err,
                     manual=manual, force_output=force_output, started=started,
                 )
-            err = decision_detail.get("error") or "d3_unavailable"
+            if not manual and is_timeout and self.presence.get(robot_id):
+                # Transient d3 jitter while someone is already active: keep current screen steady
+                # and retry on the next tick instead of flashing errors or hallucinating output.
+                return None
             return self._finish_no_person(
-                robot_id, cycle_id, source="livekit_camera",
-                note=f"视觉决策模型暂未返回（{err}），无法确认画面里是否有人。",
+                robot_id, cycle_id, source=scene["source"],
+                note=f"视觉决策模型暂未返回（{err}），本次跳过识别。",
                 jpeg=jpeg_bytes, frame_age_ms=frame_age_ms, manual=manual, started=started,
                 decision_detail=decision_detail,
                 face_info=self._build_face_info(scene, person_present=False),
@@ -643,10 +670,10 @@ class FaceEmotionService:
         self._emit_stream_init(robot_id, record)
 
         # Stage 2: Main LLM streams plain-language perception -> thinking -> output -> compact plan
-        perceived_emitted = False
+        emitted_perceived_key = None
 
         def on_delta(field, delta, full_text, done):
-            nonlocal perceived_emitted
+            nonlocal emitted_perceived_key
             key = "reply_tone" if field == "tone" else f"{field}_text"
             dkey = "display_reply_tone" if field == "tone" else f"display_{field}_text"
             clean_full = sanitize_text_for_display(full_text, visitor_names)
@@ -659,9 +686,11 @@ class FaceEmotionService:
                 field=field, delta=delta, display_delta=clean_delta,
                 text=full_text, display_text=clean_full, done=done,
             )
-            if field == "perception" and done and not perceived_emitted and full_text.strip():
-                perceived_emitted = True
+            if field == "perception" and done and emitted_perceived_key is None and full_text.strip():
                 record["latency_ms"] = round((self.clock() - started) * 1000, 1)
+                emitted_perceived_key = (
+                    record["emotion"], record["emotion_label"], record["display_perception_text"],
+                )
                 self._emit_perceived(robot_id, record)
 
         plan, llm_detail = await self._run_brain_llm(
@@ -701,6 +730,7 @@ class FaceEmotionService:
             action_cooldown=(now - self.last_action_at[robot_id]) < self.action_cooldown,
             confidence=confidence,
             min_confidence=self.d3_min_confidence,
+            decision_emotion=(decision_hint or {}).get("emotion"),
             force_output=force_output,
         )
 
@@ -742,7 +772,10 @@ class FaceEmotionService:
         self.last_emotion[robot_id] = record["emotion"]
         self._hint_at[robot_id] = self.clock()
         record["dialogue_injected"] = self._notify_dialogue(robot_id)
-        if not perceived_emitted:
+        final_perceived_key = (
+            record["emotion"], record["emotion_label"], record["display_perception_text"],
+        )
+        if emitted_perceived_key != final_perceived_key:
             self._emit_perceived(robot_id, record)
 
         await self._execute_output(robot_id, client, record, force_output=force_output)
@@ -810,7 +843,6 @@ class FaceEmotionService:
         }
         record = None
         record_started = False
-        perceived_emitted = False
         frame_url = None
         visitor_names = scene.get("visitor_names") or []
 
@@ -835,7 +867,7 @@ class FaceEmotionService:
                 "subject": "面前这位朋友",
                 "display_subject": "面前这位朋友",
                 "raw_expression": None,
-                "emotion": "neutral",
+                "emotion": None,
                 "emotion_label": "识别中",
                 "emoji": "👀",
                 "intensity": "moderate",
@@ -883,7 +915,6 @@ class FaceEmotionService:
             self._emit_stream_init(robot_id, record)
 
         def on_delta(field, delta, full_text, done):
-            nonlocal perceived_emitted
             ensure_record_started()
             key = "reply_tone" if field == "tone" else f"{field}_text"
             dkey = "display_reply_tone" if field == "tone" else f"display_{field}_text"
@@ -897,10 +928,6 @@ class FaceEmotionService:
                 field=field, delta=delta, display_delta=clean_delta,
                 text=full_text, display_text=clean_full, done=done,
             )
-            if field == "perception" and done and not perceived_emitted and full_text.strip():
-                perceived_emitted = True
-                record["latency_ms"] = round((self.clock() - started) * 1000, 1)
-                self._emit_perceived(robot_id, record)
 
         parser = BrainPlanStreamParser()
         stream_fn = getattr(self.llm, "stream_complete", None)
@@ -910,7 +937,7 @@ class FaceEmotionService:
             async with asyncio.timeout(LLM_TIMEOUT_SECONDS + 1.5):
                 if callable(stream_fn):
                     llm_detail["streamed"] = True
-                    async for chunk in stream_fn(system, user, max_tokens=280, images=images):
+                    async for chunk in stream_fn(system, user, max_tokens=420, images=images):
                         if llm_detail["ttft_ms"] is None:
                             llm_detail["ttft_ms"] = round((self.clock() - vlm_started) * 1000, 1)
                         for field, delta, full_text, done in parser.feed(chunk):
@@ -919,7 +946,7 @@ class FaceEmotionService:
                         on_delta(field, delta, full_text, done)
                     raw = parser.raw
                 else:
-                    raw = await self.llm.complete(system, user, max_tokens=280, images=images)
+                    raw = await self.llm.complete(system, user, max_tokens=420, images=images)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -961,7 +988,7 @@ class FaceEmotionService:
                 "confidence": conf, "top": [],
             }
             return self._finish_no_person(
-                robot_id, cycle_id, source="livekit_camera",
+                robot_id, cycle_id, source=scene.get("source", "livekit_camera"),
                 note=plan.get("no_person_note") or "画面里没有人。",
                 jpeg=jpeg_bytes, frame_age_ms=frame_age_ms, manual=manual, started=started,
                 decision_detail=decision_detail,
@@ -978,20 +1005,25 @@ class FaceEmotionService:
         pos = plan.get("position") or "镜头画面中"
         face_act = plan.get("face_action")
         raw_expr = plan.get("raw_expression")
+        known_subj = bool(scene.get("subject_known") and scene.get("subject"))
+        subj_label = scene["subject"] if known_subj else "面前这位朋友"
         enriched_scene = {
             **scene,
             "person_present": True,
             "people_count": people_count,
+            "subject": subj_label,
+            "subject_known": known_subj,
             "position": pos,
             "action": face_act,
             "action_detail": face_act,
             "raw_expression": raw_expr,
             "scene_summary": plan["perception_text"],
             "faces": [{
-                "label": "面前这位朋友", "known": False, "identity_confidence": None,
+                "label": subj_label, "known": known_subj,
+                "identity_confidence": scene.get("identity_confidence") if known_subj else None,
                 "gaze": True, "position": pos, "action": face_act,
-                "action_detail": face_act, "holding": None, "raw_expression": raw_expr,
-                "bbox": None,
+                "action_detail": face_act, "holding": scene.get("holding"),
+                "raw_expression": raw_expr, "bbox": None,
             }],
         }
         face_info = self._build_face_info(enriched_scene, person_present=True)
@@ -1085,8 +1117,7 @@ class FaceEmotionService:
         self.last_emotion[robot_id] = record["emotion"]
         self._hint_at[robot_id] = self.clock()
         record["dialogue_injected"] = self._notify_dialogue(robot_id)
-        if not perceived_emitted:
-            self._emit_perceived(robot_id, record)
+        self._emit_perceived(robot_id, record)
 
         await self._execute_output(robot_id, client, record, force_output=force_output)
         record["latency_ms"] = round((self.clock() - started) * 1000, 1)
@@ -1291,7 +1322,7 @@ class FaceEmotionService:
             async with asyncio.timeout(LLM_TIMEOUT_SECONDS):
                 if callable(stream_fn):
                     detail["streamed"] = True
-                    async for chunk in stream_fn(system, user, max_tokens=260):
+                    async for chunk in stream_fn(system, user, max_tokens=380):
                         if detail["ttft_ms"] is None:
                             detail["ttft_ms"] = round((self.clock() - started) * 1000, 1)
                         events = parser.feed(chunk)
@@ -1305,7 +1336,7 @@ class FaceEmotionService:
                         parser.finish()
                     raw = parser.raw
                 else:
-                    raw = await self.llm.complete(system, user, max_tokens=260)
+                    raw = await self.llm.complete(system, user, max_tokens=380)
             detail["latency_ms"] = round((self.clock() - started) * 1000, 1)
             parsed = parse_brain_plan(raw, allowed_actions=allowed, decision_hint=decision_hint)
             if parsed is None:

@@ -347,6 +347,18 @@ def face_emotion_options(vision: dict, llm: dict, environ) -> dict:
         "ANNIE_FACE_EMOTION_VLM_FALLBACK",
         "1" if section.get("vlm_fallback_enabled", True) else "0",
     ) == "1"
+    min_interval = float(environ.get(
+        "ANNIE_FACE_EMOTION_INTERVAL_SECONDS",
+        section.get("min_interval_seconds", 5.0),
+    ))
+    change_interval = float(environ.get(
+        "ANNIE_FACE_EMOTION_CHANGE_INTERVAL_SECONDS",
+        section.get("change_interval_seconds", 2.5),
+    ))
+    if not (0.5 <= min_interval <= 3600):
+        raise ValueError("[vision.emotion].min_interval_seconds must be within 0.5..3600 seconds")
+    if not (0.5 <= change_interval <= 3600):
+        raise ValueError("[vision.emotion].change_interval_seconds must be within 0.5..3600 seconds")
     brain_llm = None
     if enabled and environ.get("DASHSCOPE_API_KEY"):
         from annie_adapters.diary_summary import DiarySummarizer
@@ -365,8 +377,8 @@ def face_emotion_options(vision: dict, llm: dict, environ) -> dict:
             "camera_routing_mode": camera_routing_mode,
             "inject_into_dialogue": inject_into_dialogue,
             "vlm_fallback_enabled": vlm_fallback_enabled,
-            "min_interval_seconds": float(section.get("min_interval_seconds", 5.0)),
-            "change_interval_seconds": float(section.get("change_interval_seconds", 2.5)),
+            "min_interval_seconds": min_interval,
+            "change_interval_seconds": change_interval,
             "voice_cooldown_seconds": float(section.get("voice_cooldown_seconds", 35.0)),
             "action_cooldown_seconds": float(section.get("action_cooldown_seconds", 10.0)),
             "speech_quiet_seconds": float(section.get("speech_quiet_seconds", 15.0)),

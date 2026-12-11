@@ -356,6 +356,18 @@ class BrainPolicyTests(unittest.TestCase):
         self.assertEqual(output["data"]["speech_text"], "忙了一阵了吧，先歇口气喝口水。")
         self.assertEqual(output["data"]["channels"], ["speech", "action"])
 
+        empty_msg = build_display_message("emotion.perceived", {
+            "ts_ms": 1236, "cycle_id": "c0", "person_present": False, "people_count": 0,
+            "emotion": "neutral", "emotion_label": "无人画面", "emoji": "👀",
+            "intensity": "subtle", "intensity_label": "无",
+            "display_perception_text": "当前画面里没有人。",
+            "source": "livekit_camera", "has_image": True,
+        }, "annie-a", "roomv2")
+        self.assertFalse(empty_msg["data"]["person_present"])
+        self.assertIsNone(empty_msg["data"]["emotion"])
+        self.assertIsNone(empty_msg["data"]["intensity"])
+        self.assertEqual(empty_msg["data"]["emotion_label"], "无人画面")
+
 
 class RoomMonitorEmotionSceneTests(unittest.TestCase):
     def test_room_monitor_exposes_raw_and_visualdata_face_expressions(self):
@@ -394,6 +406,78 @@ class RoomMonitorEmotionSceneTests(unittest.TestCase):
         self.assertEqual(scene2["source"], "observations_v1")
         self.assertEqual(scene2["raw_expression"], "疲惫")
         self.assertEqual(scene2["person_action"], "皱眉盯着电脑屏幕")
+
+    def test_emotion_scene_ignores_distant_and_faceless_background_people(self):
+        clock = FakeClock()
+        monitor = RoomMonitor("roomv2", clock=clock)
+        # Real office background payload: far distance, no_face, tiny normalized bboxes.
+        for _ in range(2):
+            clock.now += 1
+            monitor.on_visual({
+                "type": "visualllm",
+                "description": "办公室远景有多人坐着",
+                "observations": {
+                    "version": 1, "people_count": 2, "looking_at": None,
+                    "people": [
+                        {
+                            "subject_id": "far_1", "label": "一位朋友", "known": False,
+                            "identity_state": "no_face", "is_gaze_target": False,
+                            "position": {"side": "right", "distance": "far",
+                                         "text": "在右边，离我比较远",
+                                         "bbox_norm": [0.73, 0.19, 0.77, 0.34]},
+                            "action": "坐着",
+                        },
+                        {
+                            "subject_id": "far_2", "label": "另一位朋友", "known": False,
+                            "identity_state": "no_face", "is_gaze_target": False,
+                            "position": {"side": "center", "distance": "medium",
+                                         "text": "在正前方",
+                                         "bbox_norm": [0.57, 0.41, 0.62, 0.53]},
+                            "action": "玩手机",
+                        },
+                    ],
+                },
+            })
+        scene = monitor.emotion_scene()
+        self.assertFalse(scene["person_present"])
+        self.assertEqual(scene["people_count"], 0)
+        self.assertEqual(scene["far_people_count"], 2)
+        # General visual dialogue context still preserves observations unchanged.
+        self.assertIn("一位朋友", monitor.current_visual(connected=True))
+
+        # Mixed scene: 1 distant background figure + 1 clear foreground person -> keep only the foreground person!
+        for _ in range(2):
+            clock.now += 1
+            monitor.on_visual({
+                "type": "visualllm",
+                "description": "近处有人微笑，远处有人坐着",
+                "observations": {
+                    "version": 1, "people_count": 2, "looking_at": "near_1",
+                    "people": [
+                        {
+                            "subject_id": "far_1", "label": "一位朋友", "known": False,
+                            "identity_state": "no_face", "is_gaze_target": False,
+                            "position": {"side": "right", "distance": "far",
+                                         "text": "在右边，离我比较远",
+                                         "bbox_norm": [0.73, 0.19, 0.77, 0.34]},
+                            "action": "坐着",
+                        },
+                        {
+                            "subject_id": "near_1", "label": "另一位朋友", "known": False,
+                            "identity_state": "unknown", "is_gaze_target": True,
+                            "position": {"side": "center", "distance": "near",
+                                         "text": "在我面前",
+                                         "bbox_norm": [0.32, 0.12, 0.68, 0.88]},
+                            "action": "看着我", "expression": "微笑",
+                        },
+                    ],
+                },
+            })
+        mixed = monitor.emotion_scene()
+        self.assertTrue(mixed["person_present"])
+        self.assertEqual(mixed["people_count"], 1)
+        self.assertEqual(mixed["position"], "在我面前")
+        self.assertEqual(mixed["raw_expression"], "微笑")
 
 
 class FaceEmotionRuntimeTests(unittest.IsolatedAsyncioTestCase):
@@ -626,6 +710,83 @@ class FaceEmotionRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(d3_slow_route.ready)  # transient timeout must not mark d3 down
         finally:
             await runtime2.close()
+
+        # Case 3: observations_v1 + real JPEG when d3 raises ReadTimeout MUST NOT fall through to
+        # blind text-only Stage-2 LLM (which previously hallucinated curious + micro_tilt on timeout).
+        d3_obs_timeout = FakeD3Route(TimeoutDecision(), ready=True)
+        blind_llm = FakeBrainLlm('{"emotion":"curious","perception_text":"编造","thinking_text":"编造"}')
+        rt_obs_timeout = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2", actions=("micro_tilt",))],
+            self.tmp / "fe-obs-timeout.db",
+            d3_route=d3_obs_timeout,
+            camera_frames={"annie-a": frames},
+            action_catalog=Path(__file__).resolve().parents[1] / "config/action_scripts.json",
+            actions_enabled=False,
+            face_emotion_options={"enabled": True},
+            face_emotion_llm=blind_llm,
+        )
+        await rt_obs_timeout.start()
+        try:
+            for _ in range(2):
+                rt_obs_timeout.room_monitors["annie-a"].on_visual({
+                    "type": "visualllm",
+                    "description": "面前有人",
+                    "observations": {
+                        "version": 1, "people_count": 1, "looking_at": "p1",
+                        "people": [{
+                            "subject_id": "p1", "label": "一位朋友", "known": False,
+                            "identity_state": "unknown", "is_gaze_target": True,
+                            "position": {"side": "center", "distance": "near", "text": "在我面前"},
+                            "action": "玩手机",
+                        }],
+                    },
+                })
+            rec_to = await rt_obs_timeout.face_emotion.analyze_now("annie-a", manual=False)
+            self.assertIsNone(rec_to)
+            self.assertFalse(rt_obs_timeout.face_emotion.latest["annie-a"]["person_present"])
+            self.assertEqual(len(blind_llm.calls), 0)
+            self.assertTrue(d3_obs_timeout.ready)
+        finally:
+            await rt_obs_timeout.close()
+
+        # Case 4: distant-only observations_v1 short-circuits before calling d3 or LLM at all!
+        d3_never = FakeDecisionClient({
+            "has_person": {"choice": "yes", "confidence": 0.99},
+            "emotion": {"choice": "curious", "confidence": 0.99},
+        })
+        rt_far = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "fe-far.db",
+            d3_route=FakeD3Route(d3_never, ready=True),
+            camera_frames={"annie-a": frames},
+            face_emotion_options={"enabled": True},
+            face_emotion_llm=blind_llm,
+        )
+        await rt_far.start()
+        try:
+            for _ in range(2):
+                rt_far.room_monitors["annie-a"].on_visual({
+                    "type": "visualllm",
+                    "description": "远处工位坐着6个人",
+                    "observations": {
+                        "version": 1, "people_count": 1, "looking_at": None,
+                        "people": [{
+                            "subject_id": "p_far", "label": "一位朋友", "known": False,
+                            "identity_state": "no_face", "is_gaze_target": False,
+                            "position": {"side": "center", "distance": "far",
+                                         "text": "在正前方，离我比较远",
+                                         "bbox_norm": [0.57, 0.41, 0.62, 0.53]},
+                            "action": "穿黑色长袖上衣，似乎在休息或玩手机",
+                        }],
+                    },
+                })
+            rec_far = await rt_far.face_emotion.analyze_now("annie-a", manual=True)
+            self.assertFalse(rec_far["person_present"])
+            self.assertIn("远处看不清", rec_far["perception_text"])
+            self.assertEqual(len(d3_never.calls), 0)
+            self.assertEqual(len(blind_llm.calls), 0)
+        finally:
+            await rt_far.close()
 
     async def test_streaming_llm_emits_init_deltas_and_anonymized_display_events(self):
         d3_client = FakeDecisionClient({
@@ -977,6 +1138,184 @@ class FaceEmotionRuntimeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await runtime_fail.close()
 
+        # 5. observations_v1 false positive (e.g. empty chair/coat/mannequin) while d3 is offline
+        #    MUST still verify the actual LiveKit JPEG via qwen3.8-flash instead of trusting text-only
+        #    decision-model-preview!
+        text_decision_called = FakeDecisionClient({
+            "has_person": {"choice": "yes", "confidence": 0.9},
+            "emotion": {"choice": "neutral", "confidence": 0.74},
+            "intensity": {"choice": "moderate", "confidence": 0.7},
+            "output_mode": {"choice": "observe", "confidence": 0.7},
+        })
+        vlm_reject_chair = FakeStreamingBrainLlm(
+            ["无人：画面里只有空工位、办公椅和机器人头模，没有真人。\n"],
+            model="qwen3.8-flash",
+            supports_images=True,
+        )
+        runtime_obs_fp = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "vlm_obs_fp.db",
+            d3_route=FakeD3Route(FakeDecisionClient(fail=True), ready=False),
+            decision_client=text_decision_called,
+            camera_frames={"annie-a": frames},
+            face_emotion_options={"enabled": True, "vlm_fallback_enabled": True},
+            face_emotion_llm=vlm_reject_chair,
+        )
+        await runtime_obs_fp.start()
+        try:
+            for _ in range(2):
+                runtime_obs_fp.room_monitors["annie-a"].on_visual({
+                    "type": "visualllm",
+                    "description": "穿黑色外套坐在桌前",
+                    "observations": {
+                        "version": 1, "people_count": 1,
+                        "people": [{
+                            "subject_id": "p1", "label": "一位朋友", "known": False,
+                            "identity_state": "unknown",
+                            "is_gaze_target": False, "position": {"side": "left", "distance": "near", "text": "在左边，离我比较近"},
+                            "action": "穿黑色外套坐在桌前",
+                        }],
+                    },
+                })
+            self.assertTrue(runtime_obs_fp.room_monitors["annie-a"].emotion_scene()["person_present"])
+            rec_fp = await runtime_obs_fp.face_emotion.analyze_now("annie-a", manual=True)
+            self.assertFalse(rec_fp["person_present"])
+            self.assertEqual(rec_fp["emotion_label"], "无人画面")
+            self.assertEqual(rec_fp["decision_detail"]["judge"], "vlm_fallback")
+            self.assertEqual(len(vlm_reject_chair.calls), 1)
+            self.assertEqual(len(text_decision_called.calls), 0)  # skipped text-only decision!
+        finally:
+            await runtime_obs_fp.close()
+
+        # 6. Text-only Stage-2 LLM cannot escalate a confident neutral Stage-1 verdict into speech
+        calm_gated = apply_output_policy(
+            {
+                "emotion": "curious", "emotion_label": "好奇", "intensity": "moderate",
+                "perception_text": "发呆中", "thinking_text": "逗逗他", "output_text": "开口搭话",
+                "output_mode": "speech_and_action", "action_script": "wink_left",
+                "expression": "喜", "sound_cue": None, "speech_intent": "嘿发什么呆呢",
+            },
+            allowed_actions=("wink_left",),
+            catalog={"wink_left": {"name": "左眼 Wink"}},
+            actions_enabled=True,
+            can_voice=True,
+            busy_talking=False,
+            sleep_quiet=False,
+            voice_cooldown=False,
+            action_cooldown=False,
+            confidence=0.74,
+            min_confidence=0.45,
+            decision_emotion="neutral",
+            force_output=False,
+        )
+        self.assertEqual(calm_gated["emotion"], "neutral")
+        self.assertEqual(calm_gated["gate_reason"], "calm_state")
+        self.assertNotIn("speech", calm_gated["channels"])
+
+    async def test_display_perceived_updates_after_vlm_fallback_and_stage2_refinement(self):
+        # 1. VLM fallback streaming must not emit a stale emotion=neutral emotion.perceived;
+        #    final emotion.perceived must carry the real resolved emotion ("happy").
+        vlm_person = FakeStreamingBrainLlm(
+            [
+                "感知：看到面前朋友正开心笑着。\n",
+                "思考：顺着这份好心情微笑回应。\n",
+                "输出：选择【静静陪伴】：温和微笑陪伴。\n",
+                "语气：轻松愉快。\n",
+                '方案：{"has_person":true,"people_count":1,"position":"正前方",'
+                '"face_action":"微笑","raw_expression":"开心","emotion":"happy",'
+                '"emotion_label":"开心微笑","confidence":0.85,"intensity":"moderate",'
+                '"output_mode":"observe","action_script":null,"expression":"喜",'
+                '"sound_cue":null,"speech_intent":null}',
+            ],
+            model="qwen3.8-flash",
+            supports_images=True,
+        )
+        frames = FakeFrames(jpeg=b"\xff\xd8\xff\xe0HAPPY\xff\xd9", room_name="robot-test")
+        vlm_display = []
+
+        class CaptureBox:
+            def observe(self, kind, event):
+                msg = build_display_message(kind, event, "annie-a", "roomv2")
+                if msg is not None:
+                    vlm_display.append(msg["data"])
+
+            async def close(self):
+                pass
+
+        rt1 = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "vlm_disp.db",
+            d3_route=FakeD3Route(FakeDecisionClient(fail=True), ready=False),
+            camera_frames={"annie-a": frames},
+            face_emotion_options={"enabled": True, "vlm_fallback_enabled": True},
+            face_emotion_llm=vlm_person,
+        )
+        rt1.display_outboxes["annie-a"] = CaptureBox()
+        await rt1.start()
+        try:
+            await rt1.face_emotion.analyze_now("annie-a", manual=True)
+            perceived_msgs = [m for m in vlm_display if m["event"] == "emotion.perceived"]
+            delta_msgs = [m for m in vlm_display if m["event"] == "emotion.delta"]
+            self.assertEqual(len(perceived_msgs), 1)
+            self.assertEqual(perceived_msgs[0]["emotion"], "happy")
+            self.assertEqual(perceived_msgs[0]["emotion_label"], "开心微笑")
+            # Streaming deltas before plan resolution never falsely broadcast "neutral"
+            self.assertTrue(delta_msgs)
+            self.assertTrue(all(m["emotion"] != "neutral" for m in delta_msgs))
+        finally:
+            await rt1.close()
+
+        # 2. Normal d3 path: low-confidence Stage-1 neutral refined to Stage-2 curious MUST re-emit
+        #    emotion.perceived with the updated final emotion so reb_display does not stay stuck on neutral.
+        low_conf_d3 = FakeD3Route(FakeDecisionClient({
+            "has_person": {"choice": "yes", "confidence": 0.9},
+            "emotion": {"choice": "neutral", "confidence": 0.17},
+            "intensity": {"choice": "moderate", "confidence": 0.5},
+            "output_mode": {"choice": "observe", "confidence": 0.6},
+        }), ready=True)
+        refine_llm = FakeStreamingBrainLlm(
+            [
+                "感知：面前朋友正探头看着这边，透着好奇。\n",
+                "思考：保持专注，随时准备回应。\n",
+                "输出：选择【静静陪伴】：安静注视。\n",
+                "语气：自然亲切。\n",
+                '方案：{"emotion":"curious","emotion_label":"好奇期待","intensity":"moderate",'
+                '"output_mode":"observe","action_script":null,"expression":"奇",'
+                '"sound_cue":null,"speech_intent":null}',
+            ],
+            model="qwen3.8-flash",
+            supports_images=True,
+        )
+        d3_display = []
+
+        class CaptureBox2:
+            def observe(self, kind, event):
+                msg = build_display_message(kind, event, "annie-a", "roomv2")
+                if msg is not None:
+                    d3_display.append(msg["data"])
+
+            async def close(self):
+                pass
+
+        rt2 = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "d3_refine_disp.db",
+            d3_route=low_conf_d3,
+            camera_frames={"annie-a": frames},
+            face_emotion_options={"enabled": True},
+            face_emotion_llm=refine_llm,
+        )
+        rt2.display_outboxes["annie-a"] = CaptureBox2()
+        await rt2.start()
+        try:
+            await rt2.face_emotion.analyze_now("annie-a", manual=True)
+            perceived_msgs = [m for m in d3_display if m["event"] == "emotion.perceived"]
+            self.assertGreaterEqual(len(perceived_msgs), 2)
+            self.assertEqual(perceived_msgs[-1]["emotion"], "curious")
+            self.assertEqual(perceived_msgs[-1]["emotion_label"], "好奇期待")
+        finally:
+            await rt2.close()
+
 
 class FaceEmotionHttpApiTests(unittest.TestCase):
     def setUp(self):
@@ -1046,3 +1385,68 @@ class FaceEmotionHttpApiTests(unittest.TestCase):
             obs2 = client.get("/api/robots/annie-a/room-observations")
             self.assertEqual(obs2.json()["face_emotion"]["state"], "active")
             self.assertEqual(obs2.json()["face_emotion"]["emotion"], "happy")
+
+    def test_longer_perception_text_and_configurable_scan_interval(self):
+        from annie_runtime.__main__ import face_emotion_options
+
+        long_desc = (
+            "面前这位朋友正微微前倾着身子，眉眼舒展、嘴角自然地往上扬起，眼神亮晶晶地看着我，"
+            "整个人透着一股轻松又带点期待的好心情，像是刚碰到什么顺心的小事，气氛特别放松自在。"
+            "肩颈也没绷着，看着特别愿意聊两句的样子。"
+        )
+        self.assertGreater(len(long_desc), 100)
+        plan = parse_brain_plan(
+            f"感知：{long_desc}\n思考：对方心情不错，保持自然亲切回应。\n"
+            "输出：选择【静静陪伴】：温和微笑陪伴。\n语气：轻松自然。\n"
+            '方案：{"emotion":"happy","emotion_label":"开心微笑","intensity":"moderate","output_mode":"observe"}',
+        )
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["perception_text"], long_desc)
+        msg = build_display_message("emotion.perceived", {
+            "ts_ms": 1, "cycle_id": "c_long", "person_present": True, "people_count": 1,
+            "emotion": "happy", "emotion_label": "开心微笑", "emoji": "😊",
+            "display_perception_text": long_desc,
+        }, "annie-a", "roomv2")
+        self.assertEqual(msg["data"]["perception_text"], long_desc)
+
+        # Config and .env interval overrides work below and above 5s.
+        opts_toml = face_emotion_options(
+            {"emotion": {"enabled": True, "min_interval_seconds": 3.0, "change_interval_seconds": 1.5}},
+            {"base_url": "https://example.invalid"},
+            {},
+        )["face_emotion_options"]
+        self.assertEqual(opts_toml["min_interval_seconds"], 3.0)
+        self.assertEqual(opts_toml["change_interval_seconds"], 1.5)
+
+        opts_env = face_emotion_options(
+            {"emotion": {"enabled": True, "min_interval_seconds": 5.0}},
+            {"base_url": "https://example.invalid"},
+            {"ANNIE_FACE_EMOTION_INTERVAL_SECONDS": "2.0",
+             "ANNIE_FACE_EMOTION_CHANGE_INTERVAL_SECONDS": "1.2"},
+        )["face_emotion_options"]
+        self.assertEqual(opts_env["min_interval_seconds"], 2.0)
+        self.assertEqual(opts_env["change_interval_seconds"], 1.2)
+
+        # Periodic scheduling honors min_interval_seconds=2.0 (no longer clamped to 5.0s!).
+        clock = FakeClock()
+        d3_client = FakeDecisionClient({
+            "has_person": {"choice": "no", "confidence": 0.9},
+            "emotion": {"choice": "none", "confidence": 0.9},
+        })
+        rt = HarborRuntime(
+            [RobotConfig("annie-a", room_id="roomv2")],
+            self.tmp / "interval.db",
+            d3_route=FakeD3Route(d3_client, ready=True),
+            camera_frames={"annie-a": FakeFrames()},
+            face_emotion_options={"enabled": True, "min_interval_seconds": 2.0},
+        )
+        rt.face_emotion.clock = clock
+        rt.face_emotion.last_scan_at["annie-a"] = clock.now
+        spawned = []
+        rt.face_emotion._spawn = lambda coro: (spawned.append(True), coro.close())
+        clock.now += 1.5
+        rt.face_emotion._maybe_schedule("annie-a", periodic=True)
+        self.assertEqual(len(spawned), 0)
+        clock.now += 0.6  # elapsed = 2.1s >= 2.0s
+        rt.face_emotion._maybe_schedule("annie-a", periodic=True)
+        self.assertEqual(len(spawned), 1)

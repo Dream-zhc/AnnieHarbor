@@ -223,17 +223,17 @@ def face_emotion_questions(*, has_image: bool, actions: dict[str, str]) -> dict:
     questions = {
         "has_person": {
             "type": "choice",
-            "instructions": (f"{source_hint}画面里现在能清楚看到真人吗（能看到人脸、头肩或人物身影）？"
-                             "只有空房间、桌椅、墙面、遮挡物或完全看不清人时选 no。"),
+            "instructions": (f"{source_hint}像人眼视力一样，只看机器人前排近处（约2米内、人脸五官和神态清楚可见）的真实活人。"
+                             "中远景工位里的小人影、背影、离镜头远看不清脸、被桌子/显示器遮挡的人、空办公椅、椅背黑色外套、机器人头模/假人头或屏幕人像，一律当没有，选 no。"),
             "criteria": {
-                "yes": "画面里明确能看到至少一个真人（人脸、头肩或清晰人物身影）",
-                "no": "画面里没有人，只是空房间、桌椅背景、遮挡物，或根本看不清人",
+                "yes": "画面前排近处明确有至少一个真实活人，且能清楚看清其人脸五官与神态表情",
+                "no": "近处没有人（只有远处背景小人影/背影/看不清脸、空工位、办公椅外套、机器人头模/假人头或遮挡物）",
             },
         },
         "emotion": {
             "type": "choice",
-            "instructions": (f"{source_hint}判断画面里最主要、正对着或离机器人最近的人此刻流露的情绪表情。"
-                             "画面无人或看不清脸选 none；如果只是普通看电脑、发呆或没明显波动，选 focused 或 neutral，不要把低头专注误判为生气或厌恶。"),
+            "instructions": (f"{source_hint}只判断前排近处、脸部清楚可见且离机器人最近的那个人此刻流露的情绪表情。"
+                             "近处无人、只有远处背景小人或看不清人脸五官一律选 none；如果只是普通看电脑、发呆或没明显波动，选 focused 或 neutral，不要把低头专注误判为生气或厌恶。"),
             "criteria": dict(_EMOTION_CRITERIA),
         },
         "intensity": {
@@ -504,10 +504,10 @@ def emotion_brain_prompt(*, scene_summary: str, subject_label: str, raw_expressi
     system = (
         "你是具身机器人“小安妮”的大脑情绪中枢。用自然、有活人感的大白话实时说出看到的情绪、大脑回应想法以及等会跟对方说话该用的语气，严禁提摄像头/算法/置信度或编造画面外细节。\n"
         "严格按以下 5 行顺序输出，不要代码块、不要额外废话：\n"
-        "感知：<15～45字第一人称大白话，描述你看到对方的表情和情绪>\n"
-        "思考：<15～50字大白话，写大脑为什么选择这样回应>\n"
-        "输出：<12～40字大白话，写最终准备怎么表现/表达>\n"
-        "语气：<12～35字大白话，写等会和对方说话时建议用什么语气、语速和态度（会直接给真实对话参考）>\n"
+        "感知：<50～110字第一人称大白话，细致自然地描述你看到对方的神态、眉眼嘴角、姿态动作和情绪氛围，像真人在细心观察一样，不要干巴巴一句话带过>\n"
+        "思考：<25～65字大白话，写大脑为什么选择这样回应>\n"
+        "输出：<18～50字大白话，写最终准备怎么表现/表达>\n"
+        "语气：<15～40字大白话，写等会和对方说话时建议用什么语气、语速和态度（会直接给真实对话参考）>\n"
         "方案：{\"emotion\":\"...\",\"emotion_label\":\"...\",\"intensity\":\"...\",\"output_mode\":\"...\","
         "\"action_script\":null,\"expression\":\"中\",\"sound_cue\":null,\"speech_intent\":null}\n"
         "约束：\n"
@@ -549,15 +549,15 @@ def emotion_vision_fallback_prompt(*, persona_label: str, mood_text: str, busy_t
     action_lines = ", ".join(f"{k}({v.split('：', 1)[0]})" for k, v in actions.items()) or "无"
     system = (
         "你是具身机器人“小安妮”的大脑视觉情绪中枢。附图是机器人正前方摄像头的实时画面。\n"
-        "第一步：先严格判断图里是否能清楚看到真人（人脸、头肩或清晰人物身影）。"
-        "如果只是空房间、桌椅、墙面、屏幕、遮挡物或根本看不清人，一律判定为无人，严禁脑补有人！\n"
-        "如果【无人】，只输出这一行并立刻结束：\n"
-        "无人：<10～30字说明，例如“画面里只有空工位和背景，没有人。”>\n"
-        "如果【确实有人】，严格按以下 5 行顺序输出（不要代码块、不要提摄像头/算法/置信度）：\n"
-        "感知：<15～45字第一人称大白话，描述你看到最主要那个人的神态表情和情绪>\n"
-        "思考：<15～50字大白话，写大脑为什么选择这样回应>\n"
-        "输出：<12～40字大白话，写最终准备怎么表现/表达>\n"
-        "语气：<12～35字大白话，写等会和对方说话时建议用什么语气、语速和态度>\n"
+        "第一步：必须严格仅凭附图、像人眼视力一样只看前排近处（约2米内、人脸五官和神态清楚可见）的真实活人。\n"
+        "特别注意：远处工位坐着的小人影、背影、离镜头远看不清五官和表情的人、被桌子/显示器遮挡的人、空办公椅、搭在椅背上的黑色外套、机器人头模/假人头、显示器里的人像，全部【当没有真人】，一律判无人，严禁脑补！\n"
+        "如果【近处无人或看不清脸】，只输出这一行并立刻结束：\n"
+        "无人：<10～30字说明，例如“画面近处没有人，远处看不清。”>\n"
+        "如果【确实能看清真人】，严格按以下 5 行顺序输出（不要代码块、不要提摄像头/算法/置信度）：\n"
+        "感知：<50～110字第一人称大白话，细致自然地描述你看到最主要那个人的神态、眉眼嘴角、姿态动作和情绪氛围，像真人在细心观察一样，不要干巴巴一句话带过>\n"
+        "思考：<25～65字大白话，写大脑为什么选择这样回应>\n"
+        "输出：<18～50字大白话，写最终准备怎么表现/表达>\n"
+        "语气：<15～40字大白话，写等会和对方说话时建议用什么语气、语速和态度>\n"
         "方案：{\"has_person\":true,\"people_count\":1,\"position\":\"画面中央/偏左/偏右\","
         "\"face_action\":\"看着前方/低头看手机等\",\"raw_expression\":\"微笑/平静/疑惑等\","
         "\"emotion\":\"...\",\"emotion_label\":\"...\",\"confidence\":0.75,\"intensity\":\"...\","
@@ -602,11 +602,11 @@ def parse_brain_plan(
     parser.feed(raw_text)
     parser.finish()
 
-    tagged_perception = _clean_str(parser.fields["perception"], 100)
-    tagged_thinking = _clean_str(parser.fields["thinking"], 120)
-    tagged_output = _clean_str(parser.fields["output"], 100)
-    tagged_tone = _clean_str(parser.fields["tone"], 80)
-    tagged_no_person = _clean_str(parser.fields["no_person"], 80)
+    tagged_perception = _clean_str(parser.fields["perception"], 200)
+    tagged_thinking = _clean_str(parser.fields["thinking"], 180)
+    tagged_output = _clean_str(parser.fields["output"], 150)
+    tagged_tone = _clean_str(parser.fields["tone"], 120)
+    tagged_no_person = _clean_str(parser.fields["no_person"], 100)
 
     data = None
     json_source = parser.fields["plan"] or raw_text
@@ -646,10 +646,10 @@ def parse_brain_plan(
     if expression not in {"喜", "怒", "哀", "乐", "中"}:
         expression = EXPRESSIONS_BY_EMOTION.get(emotion, "中")
 
-    perception_text = tagged_perception or _clean_str(data.get("perception_text"), 100)
-    thinking_text = tagged_thinking or _clean_str(data.get("thinking_text"), 120)
-    output_text = tagged_output or _clean_str(data.get("output_text"), 100)
-    reply_tone = tagged_tone or _clean_str(data.get("reply_tone"), 80) or default_reply_tone(emotion)
+    perception_text = tagged_perception or _clean_str(data.get("perception_text"), 200)
+    thinking_text = tagged_thinking or _clean_str(data.get("thinking_text"), 180)
+    output_text = tagged_output or _clean_str(data.get("output_text"), 150)
+    reply_tone = tagged_tone or _clean_str(data.get("reply_tone"), 120) or default_reply_tone(emotion)
     if not perception_text or not thinking_text:
         return None
     emotion_label = _clean_str(data.get("emotion_label"), 16) or meta["label"]
@@ -800,10 +800,20 @@ def apply_output_policy(plan: dict, *, allowed_actions: list[str] | tuple[str, .
                         can_voice: bool, busy_talking: bool, sleep_quiet: bool,
                         voice_cooldown: bool, action_cooldown: bool,
                         confidence: float | None = None, min_confidence: float = 0.45,
+                        decision_emotion: str | None = None,
                         force_output: bool = False) -> dict:
     """Apply hard safety, cooldown, quiet-mode and allowlist gates to a brain plan."""
     result = dict(plan)
     emotion = normalize_emotion(result.get("emotion"))
+    # Text-only Stage-2 LLM must not escalate a confident calm/neutral Stage-1 verdict
+    # into a proactive emotion to bypass the calm_state gate.
+    stage1_calm = (
+        decision_emotion in {"neutral", "focused"}
+        and (confidence is None or confidence >= min_confidence)
+    )
+    if not force_output and stage1_calm and emotion not in {"neutral", "focused"}:
+        emotion = decision_emotion
+        result["emotion_label"] = emotion_meta(emotion)["label"]
     result["emotion"] = emotion
     mode = result.get("output_mode") if result.get("output_mode") in OUTPUT_MODES else "observe"
     allowed_set = set(allowed_actions or ())

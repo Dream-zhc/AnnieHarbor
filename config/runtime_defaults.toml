@@ -141,7 +141,11 @@ inject_into_dialogue = true
 # d3 离线/超时且只有纯摄像头帧时，自动回退到主模型（qwen3.8-flash，关闭思考）直接看图判断有人/无人与情绪。
 # .env 的 ANNIE_FACE_EMOTION_VLM_FALLBACK=0/1 覆盖本项。
 vlm_fallback_enabled = true
+# 常规调用决策模型（d3 / 离线看图兜底）的扫描间隔秒数（0.5～3600，默认 5.0 秒一次；调小更灵敏、调大更省算力，重启生效）。
+# .env 的 ANNIE_FACE_EMOTION_INTERVAL_SECONDS 覆盖本项。
 min_interval_seconds = 5.0
+# 视觉端检测到人物表情明显变化时的最快触发间隔秒数（0.5～3600，默认 2.5 秒）。
+# .env 的 ANNIE_FACE_EMOTION_CHANGE_INTERVAL_SECONDS 覆盖本项。
 change_interval_seconds = 2.5
 voice_cooldown_seconds = 35.0
 action_cooldown_seconds = 10.0

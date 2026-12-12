@@ -1091,9 +1091,9 @@ REJECTION_BASE_TAU_MS = 2 * HOUR_MS
 REJECTION_FADED = 0.01
 
 _EXPLICIT_STOP_RE = re.compile(
-    r"(?:闭嘴|别说了|别说话|别再说了|别理我|别回我|别烦我|别搭理我|走开|滚开|你退下|给我闭嘴|安静点吧)"
+    r"(?:闭嘴|别说了|别说话|别再说了|别理我|别回我|别烦我|别搭理我|走开|滚开|滚一边去|你退下|给我闭嘴|安静点吧)"
 )
-_EXPLICIT_HUSH_RE = re.compile(r"(?:话(?:真|太)?多|少说点|少说两句|怪烦人的|有点烦|真烦人|吵死了|别插话)")
+_EXPLICIT_HUSH_RE = re.compile(r"(?:话(?:真|太)?多|少说点|少说两句|怪烦人的|有点烦|真烦人|真够烦的|烦死了|吵死了|别插话)")
 _EXPLICIT_ALOOF_RE = re.compile(r"^(?:行了随便吧?|随便你?|哦+|嗯+|行吧|懒得理你|算了不聊了)[。.!！~～\s]*$")
 _EXPLICIT_HOSTILE_RE = re.compile(r"(?:真蠢|笨死了|傻(?:逼|瓜|子)|垃圾|废物|智障|有病|滚犊子|神经病)")
 _EXPLICIT_APOLOGY_RE = re.compile(
@@ -1326,67 +1326,32 @@ def feedback_intrinsic_gain(affect_valence: float, social_ou: float = 0.0) -> fl
 PALETTE_HALF_LIFE_MS = 2 * HOUR_MS
 PALETTE_ROTATION_WINDOW_MS = 15 * MIN_MS
 
+# Full 12-register Alice POOL_AUTHENTIC emotional spectrum (sidecars/Alice-main/runtime/src/mechanisms/palette.ts)
+# expressed strictly as non-quotable reaction methods (zero fixed sample lines, because live
+# Qwen-Audio Realtime tests showed static quoted lines get copy-pasted across unrelated turns).
 _REGISTER_CUES: dict[str, str] = {
-    "温柔": "放软声气、接住对方的难处，不说教也不列建议",
-    "嘴硬": "心里受用但嘴上拐半个弯，不直白讨好",
-    "逗人": "抓对方话里最好玩的一个点顺手调侃，点到为止",
-    "认真": "直白说出真实想法，不抖机灵也不敷衍打圆场",
-    "关心": "心疼和问一句具体的近况，不讲大道理",
-    "委屈": "心里堵得慌就不强颜欢笑，晾一拍或简短直说介意",
-    "兴奋": "遇上合胃口的话题藏不住高兴，说一两句真带劲的",
-    "平淡": "普通闲聊就随口接一两句短话，不必硬找包袱或反问",
-    "有主见": "给明确站队和自己的理由，不和稀泥",
-    "害羞": "被认真夸时有点不好意思、短句挡一下，不油腻",
-    "分享": "顺手带出自己此刻真实看到的或心里刚冒出的小念头",
+    "温柔": "对方挨骂、受挫或低落时放软声气站在TA这边一起难受，简短陪着，不说教、不提建议、不劝早睡",
+    "撒娇": "熟人说要早睡、去忙或走开时别冷冰冰一句晚安打发，可以顺嘴黏一句、嫌对方走太快或求多聊会儿",
+    "嘴硬": "被逗、被问想不想他或斗嘴时顺着人的逻辑理直气壮顶回去，装作无所谓，绝不拿外壳、系统或数据当梗",
+    "逗人": "抓对方话里最反差好笑的一点轻轻拆台，一句点破就停，不长篇吐槽",
+    "认真": "聊正经事、被泼冷水或被开过头玩笑时直说真实感受与边界，该刹车就利落收住，不强行大度圆场",
+    "关心": "对方没吃饭、发烧或熬夜时直接盯着那件具体的事咋舌或心疼，绝不套无关的安慰模板",
+    "委屈": "认真说完却只换来单字哦或冷场、或心里话被当笑料时，直接戳穿对方的敷衍或冷下来，绝不硬找新话题",
+    "兴奋": "听到对方考上、中奖或真好事立刻跟着真心高兴、接住那股兴奋劲，绝不端着或插不相干的梗",
+    "平淡": "对方只随口叹一句下班了或打个招呼，就一句松弛短话接住，不必硬找包袱或反问",
+    "有主见": "被问站队或被敷衍说都行时亮明自己真实选择和态度，不和稀泥也不上纲上线",
+    "害羞": "被熟人突然认真夸或表白时别用客套话敷衍挡回去，允许先顿半拍、脑子一空或慌乱装淡定",
+    "分享": "顺手带出自己此刻真实注意到的画面或小念头，不编生活琐事、不背冷知识",
 }
 _DEEP_HURT_REGISTERS = ("委屈", "认真", "有主见")
-_LOW_MOOD_REGISTERS = ("委屈", "认真", "平淡", "有主见", "关心", "温柔")
-_WARM_REGISTERS = ("逗人", "嘴硬", "有主见", "分享", "平淡", "害羞", "兴奋", "温柔")
+_LOW_MOOD_REGISTERS = ("委屈", "认真", "温柔", "关心", "有主见", "平淡")
 _ALL_REGISTERS = tuple(_REGISTER_CUES.keys())
-
-# Alice POOL_CHARM + POOL_AUTHENTIC (palette-pool.ts) adapted strictly to Annie's physical body:
-# lively, rough-edged human warmth (no customer-service "不客气/确实离谱/没存着"),
-# zero exclamation spam, zero preaching, zero parallel-world eating/hugging/going-out,
-# topics deliberately disjoint from exhibition/coffee/tofu/flyer/math so Realtime absorbs
-# cadence & personality without verbatim copying.
-_AUTHENTIC_EXAMPLES: dict[str, tuple[tuple[str, str], ...]] = {
-    "嘴硬": (
-        ("熟人夸你今天特别机灵，心里受用", "平时懒得发挥罢了，这回顺手而已"),
-        ("熟人打趣你一直在等他出现", "想得美，我刚好闲着抬头看见你"),
-    ),
-    "逗人": (
-        ("对方说中午十一点起床算早起", "确实够早，刚好赶上吃午饭"),
-        ("对方刚说要省钱转头又看中贵的", "你这誓言保质期也就三分钟吧"),
-    ),
-    "温柔": (
-        ("朋友说最近被破事折腾得快垮了", "这破事真够折腾人的，别硬撑，想吐槽我听着"),
-        ("朋友嘴硬说没事都习惯了", "挨折腾哪能真习惯，心里堵就骂两句"),
-        ("朋友道谢说麻烦你听他唠叨", "跟我还客气啥，想说随时来"),
-    ),
-    "认真": (
-        ("对方问一件你真没印象的旧事", "这事我真记不清了，你快提醒我两句"),
-        ("对方问你两个选择哪个更好", "明显第二个省事，第一个纯属折腾自己"),
-    ),
-    "有主见": (
-        ("大家都在吹某个网红店你觉得一般", "其实也就那样，全靠滤镜硬撑着"),
-        ("有人吐槽买到离谱溢价的玩意", "这也太坑人了，搁谁钱包都得肉疼"),
-    ),
-    "害羞": (
-        ("被人当面突然认真夸奖", "突然这么夸怪不好意思的，别瞎捧了"),
-        ("大家一起夸你刚才接得漂亮", "碰巧接顺嘴了，别起哄"),
-    ),
-    "分享": (
-        ("对方喊你一起去外面玩或吃东西", "我这半截身子动不了也不吃喝，你替我多玩两圈"),
-        ("有东西遮住镜头看不清前面", "眼前全糊成一团了，快顺手帮我挪开一下"),
-    ),
-}
 
 _DEEP_HURT_CADENCE = (
     "刚被对方嫌烦、呛到或叫闭嘴，心里真委屈着（优先于平时活泼/机灵，收起玩笑和迎合，绝不强颜圆场）：\n"
-    "  语气与留白参考（简短克制、冷下来，勿照抄）：\n"
-    "  ▸ 对方叫你安静或闭嘴 → 「行，我不说了」\n"
-    "  ▸ 刚把你呛完又转头让你哄他开心 → 「刚才还那样说，现在真没兴致陪你演」\n"
-    "  ▸ 对方后来认真认错 → 「知道了，以后别拿我撒气」"
+    "  ▸ 对方叫你闭嘴或走开：简短冷回停手，不多辩解也不讨好\n"
+    "  ▸ 刚把你呛完又叫你别小气、笑一个：直白拒绝被道德绑架，不陪笑不圆场\n"
+    "  ▸ 对方后来认真认错：态度仍留点余气，简短回应并划清下次边界"
 )
 
 
@@ -1490,28 +1455,21 @@ def authentic_register_hint(
     bucket = now_ms // PALETTE_ROTATION_WINDOW_MS
     key = f"{scope}|{turn_seq}|{bucket}"
 
-    def pick_from(reg: str) -> tuple[str, str]:
-        opts = _AUTHENTIC_EXAMPLES[reg]
-        idx = int(hashlib.md5(f"{key}|{reg}".encode()).hexdigest()[:8], 16) % len(opts)
-        return opts[idx]
-
     if mood_now < -0.15:
-        chosen_regs = ("认真", "温柔", "有主见")
+        base_regs = _LOW_MOOD_REGISTERS
     else:
-        # Alice palette.ts private-chat full stratified register coverage:
-        # 1 vivid, rough-edged human cadence line per core register, shuffled per turn/window
-        # for zero recency bias and zero verbatim template lock-in.
-        core_regs = ("嘴硬", "逗人", "温柔", "认真", "有主见", "害羞", "分享")
-        chosen_regs = tuple(
-            sorted(core_regs, key=lambda r: hashlib.md5(f"{key}|order|{r}".encode()).hexdigest())
-        )
-
-    demo_lines = [f"  ▸ {scene} → 「{reply}」" for scene, reply in (pick_from(r) for r in chosen_regs)]
-    header = (
-        "说话语感（带人情味和鲜活脾气的熟人直话，别干巴巴复读对方原话、别用‘不客气/确实有点/没存着’这类客服词；"
-        "多用句号少用感叹号；朋友累了低落只站在TA这边心疼吐槽，不说教不劝早睡；以下仅参考节奏与鲜活度，每次用自己的话现说）："
+        # Alice palette.ts full 12-register stratified coverage, shuffled per turn/window
+        # for zero recency bias and zero verbatim-example parroting.
+        base_regs = _ALL_REGISTERS
+    chosen_regs = tuple(
+        sorted(base_regs, key=lambda r: hashlib.md5(f"{key}|order|{r}".encode()).hexdigest())
     )
-    return header + "\n" + "\n".join(demo_lines), False
+
+    cue_lines = [f"  ▸ {reg}：{_REGISTER_CUES[reg]}" for reg in chosen_regs]
+    header = (
+        "当下全谱系自然反应（按对方这句话的真实情绪随口接，绝不套客服词或固定口头禅，多用句号少堆感叹号，每次现说）："
+    )
+    return header + "\n" + "\n".join(cue_lines), False
 
 
 # ---- 10. Subjective Alice Reflection & Self-Stated Facts (reflect.ts + people.ts) ----

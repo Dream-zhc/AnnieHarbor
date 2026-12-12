@@ -534,3 +534,26 @@ def test_inner_life_service_instant_hurt_lock_and_4turn_alice_reflection(tmp_pat
             await svc.close()
 
     asyncio.run(run())
+
+
+def test_annie_register_palette_has_all_twelve_registers_and_zero_sticky_catchphrases():
+    from pathlib import Path
+    from annie_brain.persona import load_personas
+
+    profiles = load_personas(Path(__file__).resolve().parents[1] / "config" / "personas.toml")
+    annie = profiles["annie"]
+    for sticky in ("这题我会", "我跟你讲个冷知识", "最爱冷知识", "妙啊", "更离谱的想法", "行吧", "好家伙"):
+        assert sticky not in annie["quirks"] and sticky not in annie["style"]
+
+    normal_line, deep_hurt = authentic_register_hint(PaletteMood(), scope="c1", now_ms=MORNING, turn_seq=1)
+    assert deep_hurt is False and normal_line
+    for reg in ("温柔", "撒娇", "嘴硬", "逗人", "认真", "关心", "委屈", "兴奋", "平淡", "有主见", "害羞", "分享"):
+        assert f"▸ {reg}：" in normal_line
+    # Zero verbatim quotable sentences that Realtime audio models copy-paste across turns.
+    assert "「" not in normal_line and "怪不好意思的" not in normal_line and "想吐槽我听着" not in normal_line
+
+    # Explicit brush-off and rude dismissal trigger immediate synchronous signals.
+    rude = detect_turn_tone_signals("你嘴怎么这么欠啊，真够烦的，滚一边去")
+    assert rude.stop is True and rude.hush is True and rude.tone == "hostile"
+    aloof = detect_turn_tone_signals("哦")
+    assert aloof.aloof is True and aloof.tone == "cold"

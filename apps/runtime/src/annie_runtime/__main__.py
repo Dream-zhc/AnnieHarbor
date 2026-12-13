@@ -248,6 +248,41 @@ def inner_life_options(inner_life: dict, llm: dict, environ) -> dict:
     }
 
 
+def lookup_options(lookup_cfg: dict, llm: dict, root: Path, environ) -> dict:
+    """HarborRuntime kwargs for exhibition knowledge cards and bounded dual-speed web search."""
+    enabled = environ.get(
+        "ANNIE_LOOKUP_ENABLED", "1" if lookup_cfg.get("enabled", True) else "0",
+    ) == "1"
+    web_enabled = enabled and environ.get(
+        "ANNIE_WEB_SEARCH_ENABLED", "1" if lookup_cfg.get("web_search_enabled", True) else "0",
+    ) == "1"
+    web_search = None
+    if web_enabled and environ.get("DASHSCOPE_API_KEY"):
+        from annie_adapters.web_search import DashScopeWebSearch
+
+        search_cfg = llm.get("search", {})
+        model = environ.get("ANNIE_SEARCH_MODEL", "").strip() or search_cfg.get("model", "qwen-flash")
+        fallback = search_cfg.get("fallback_model", "qwen-plus")
+        web_search = DashScopeWebSearch(
+            environ["DASHSCOPE_API_KEY"],
+            model=model,
+            fallback_model=fallback,
+            base_url=llm["base_url"],
+            timeout_ms=int(search_cfg.get("timeout_ms", 12000)),
+        )
+    return {
+        "lookup_enabled": enabled,
+        "lookup_cards_path": root / "config" / "knowledge_cards.toml",
+        "lookup_web_search": web_search,
+        "lookup_web_search_enabled": web_search is not None,
+        "lookup_fast_window_ms": int(lookup_cfg.get("fast_window_ms", 1200)),
+        "lookup_max_steps": int(lookup_cfg.get("max_steps", 2)),
+        "lookup_max_seconds": float(lookup_cfg.get("max_seconds", 18.0)),
+        "lookup_max_running": int(lookup_cfg.get("max_running", 2)),
+        "lookup_result_ttl_ms": int(lookup_cfg.get("result_ttl_ms", 60000)),
+    }
+
+
 def memory_options(memory: dict, provider: dict, llm: dict, environ) -> dict:
     """HarborRuntime kwargs for long-term memory: runtime_defaults [memory] and .env.
 
@@ -491,6 +526,8 @@ def main():
         motion_options=motions,
         **inner_life_options(runtime_defaults.get("inner_life", {}),
                              provider_defaults["llm"], os.environ),
+        **lookup_options(runtime_defaults.get("lookup", {}),
+                         provider_defaults["llm"], root, os.environ),
         **vision_intent_options(runtime_defaults["vision"], os.environ,
                                 [robot.robot_id for robot in robots]),
     )

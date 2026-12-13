@@ -152,3 +152,14 @@ enabled = true
 # 四川话 / 湖南话，连续两句普通话就改回来；北方官话、闽语不跟。话里的方言词和用户明确要求优先。
 # 真人方言录音测完准确率前先关着；.env 的 ANNIE_DIALECT_FOLLOW_ENABLED=0/1 覆盖。
 enabled = false
+
+[lookup]
+# 展厅知识卡本地检索（0ms，不调云端）+ 联网双速后台查证（快窗口 1.2s 内直答，超时先应一句后台查完主动回报）。
+# .env 的 ANNIE_LOOKUP_ENABLED / ANNIE_WEB_SEARCH_ENABLED（0/1）可覆盖。
+enabled = true
+web_search_enabled = true
+fast_window_ms = 1200
+max_steps = 2
+max_seconds = 18.0
+max_running = 2
+result_ttl_ms = 60000

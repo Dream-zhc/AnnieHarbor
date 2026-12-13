@@ -1236,6 +1236,9 @@ class InnerLifeService:
         events = getattr(self.runtime, "events", None)
         if events is not None and events.pending.get(robot_id):
             return "external_event_pending"
+        lookup = getattr(self.runtime, "lookup", None)
+        if lookup is not None and lookup.has_active(robot_id):
+            return "lookup_in_progress"
         quiet = time.monotonic() - client._last_conversation_activity_t
         if quiet * 1000 < QUIET_BEFORE_MS:
             return "conversation_recent"
@@ -1281,7 +1284,7 @@ class InnerLifeService:
                         "key": f"curiosity:{daily.day_key}:{idx}",
                         "weight": 0.58, "drive": "curiosity", "raw_pressure": 0.85, "kappa": 1.0,
                         "curiosity_index": idx,
-                        "intent": f"自己正琢磨着关于「{item.topic}」的一件小事：{item.hook}",
+                        "intent": f"自己正琢磨着关于「{item.topic}」的一件小事：{item.hook}，想顺口抛给眼前的人问一句对方怎么看",
                     })
                     break
         moment = moment_now(now)

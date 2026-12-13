@@ -628,6 +628,7 @@ class RealtimeRobot:
         self.reminders = None  # explicit user reminder tool; no idle Graph in chat path
         self.actions = None  # physical dispatch only if operator explicitly enables it
         self.weather = None
+        self.lookup = None
         self.faces = None  # face registration on the robot's vision service, if configured
         self._forget_asked = None  # (name, monotonic, turn_id) she asked to confirm forgetting
         self.speaker_volume = None  # board speaker volume over reb_voice, if a Room has one
@@ -4380,6 +4381,22 @@ class RealtimeRobot:
                         "\n当前未配置实时天气查询工具。用户问天气时须直接说明不能查询实时天气，"
                         "不可凭猜测报告气温、天气或调侃系统故障。"
                     )
+                if self.lookup is not None:
+                    web_note = (
+                        "以及实时新闻、比分、股价、新品、热点或你不确定的外部事实时"
+                        if self.lookup.web_search_enabled else
+                        "（此时只能查本地展台资料，查不了外部实时网讯；问到外部实时新闻/股价/比分时直说现在没联网查不到，绝不提系统或功能开关）时"
+                    )
+                    tail += (
+                        f"\n用户问到展台介绍、展品、互动玩法、性格/语言支持，{web_note}，必须调用look_up再回答，不要靠猜或编造。"
+                        "query只写要查的客观主题词，绝不带进用户的私人信息；天气仍用get_weather，个人长期记忆仍用recall_memory。"
+                        "工具返回status=found时，完全按你当前人格平时的口吻现说核实后的事实，资料长时只挑最抓人的两三点两三句说完"
+                        "（别像说明书从头念到尾，不念网址、不提知识卡/工具/系统、别用“查到了”这类播报套话），"
+                        "若返回了follow_up方向可按当前性格顺嘴主动问对方一句很短的真问题（绝不像客服推销）。"
+                        "工具返回status=searching_in_background时，先按你当前性格随口应一句简短口语"
+                        "（每次换不同说法，绝不提“后台”“系统”或背固定套话），可顺手接话继续聊，绝不瞎猜答案；"
+                        "查完后系统会发来现场情况，那时再主动把结果告诉对方。"
+                    )
                 if self.reminders is not None:
                     tail += (
                         "\n当前用户明确要求未来提醒时，必须先调用create_reminder创建真实任务，"
@@ -4425,6 +4442,7 @@ class RealtimeRobot:
                     ),
                     expressions=physical and not auto_motion,
                     weather=self.weather is not None,
+                    lookup=self.lookup is not None,
                     reminders=self.reminders is not None,
                     language_preferences=True,
                     voice_selection=bool(self.voices),
@@ -6345,7 +6363,7 @@ class RealtimeRobot:
         self.call_count += 1
         try:
             if self.call_count > (4 if (self.actions and self.actions.enabled or
-                                      self.weather) else 2):
+                                      self.weather or self.lookup) else 2):
                 raise ValueError("tool call budget exceeded")
             if not isinstance(arguments, str) or len(arguments) > 4096:
                 raise ValueError("invalid arguments size")
@@ -6358,14 +6376,14 @@ class RealtimeRobot:
             if self.turn_id == self.external_turn_id and name in {
                 "perform_action", "set_expression", "preview_action",
                 "forget_memory", "correct_memory", "recall_memory", "create_reminder",
-                "get_weather", "select_persona_style", "enter_sleep", "update_chat_preference",
+                "get_weather", "look_up", "select_persona_style", "enter_sleep", "update_chat_preference",
                 "recall_overheard", "remember_face", "forget_face", "set_speaker_volume",
                 "look_closely",
             }:
                 raise ValueError("external_event_no_motion" if name in {
                     "perform_action", "set_expression", "preview_action"
                 } else "external_event_no_reminder" if name == "create_reminder"
-                else "external_event_no_tools" if name in {"get_weather", "set_speaker_volume",
+                else "external_event_no_tools" if name in {"get_weather", "look_up", "set_speaker_volume",
                                                             "look_closely"}
                 else "external_event_no_persona" if name in {"select_persona_style",
                                                              "update_chat_preference"}
@@ -6457,6 +6475,25 @@ class RealtimeRobot:
                 )
                 result = {"status": task["status"], "task_id": task["task_id"],
                           "due_ms": task["due_ms"], "text": task["text"]}
+            elif name == "look_up" and self.lookup is not None:
+                if not {"query"} <= set(args) <= {"query", "intent"}:
+                    raise ValueError("expected query and optional intent")
+                if not isinstance(args["query"], str) or not 1 <= len(args["query"].strip()) <= 120:
+                    raise ValueError("query must be 1..120 characters")
+                intent = args.get("intent", "auto")
+                if not isinstance(intent, str) or intent not in {"auto", "exhibition", "realtime_web"}:
+                    raise ValueError("invalid lookup intent")
+                if self.turn_identity != self.robot.session_state():
+                    raise ValueError("stale lookup request")
+                current = self.robot.turn_cache.get(self.turn_id) or {}
+                utterance = str(current.get("user_text") or self.transcript or "")
+                result = await self.lookup.lookup(
+                    self.robot.config.robot_id,
+                    args["query"].strip(),
+                    intent=intent,
+                    expected_identity=self.turn_identity,
+                    context_note=utterance[:140],
+                )
             elif name == "get_weather" and self.weather is not None:
                 if not set(args) <= {"city"}:
                     raise ValueError("expected only city")

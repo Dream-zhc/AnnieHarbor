@@ -8,6 +8,7 @@ import {MicrophoneControls,RoomSpeakerPanel} from './audio-panels';
 import {LatencyTag} from './latency-hud';
 import {RoleLanguagePreference,SpeechExpressionPanel} from './speech-expression';
 import {InnerLifePanel} from './inner-life';
+import {KnowledgePanel} from './knowledge-panel';
 import {PreflightTrigger} from './preflight-panel';
 import {realtimeModelChip} from './preflight-state';
 import {ActionPanel} from './action-panel';
@@ -1304,6 +1305,7 @@ export function Workbench(){
               command={playbackCommand} onActive={setAuditionActive}
               available={!!speech&&speech.state!=='not_configured'} voiceMode={voiceMode}/>
           </details>
+          <KnowledgePanel key={'knowledge:'+robotId} robotId={robotId}/>
         </aside>
       </div>
     </main>

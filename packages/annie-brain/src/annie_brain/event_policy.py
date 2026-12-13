@@ -241,6 +241,13 @@ class EventPolicy:
                 decision, reason = "dropped", "untrusted_inner_thought"
             else:
                 decision, prompt = "need_response", text[:800]
+        elif not reason and event.kind == "lookup.ready":
+            # Background lookup finished (annie_runtime.lookup): proactive report + follow-up ask.
+            text = event.payload.get("prompt")
+            if not transport.startswith("lookup:") or not isinstance(text, str) or not text.strip():
+                decision, reason = "dropped", "untrusted_lookup_ready"
+            else:
+                decision, prompt = "need_response", text[:900]
         elif not reason:
             reason = "context_only"
 
@@ -270,10 +277,10 @@ class EventPolicy:
             "observed_ms": when, "expires_at_ms": when + ttl,
             "prompt": prompt, "status": "observed", "summary": fact["summary"],
             "stimulus": stimulus,
-            # After a greeting or a face result the person usually answers:
-            # listen like after a reply.
+            # After a greeting, face result, proactive thought or lookup report the person
+            # usually answers: listen like after a reply.
             "listen_after": decision == "need_response" and event.kind in {
-                "vision.known_arrival", "vision.face_registered", "inner.thought"},
+                "vision.known_arrival", "vision.face_registered", "inner.thought", "lookup.ready"},
             # A greeting or her own remark must not cut into someone else's
             # conversation; a face result answers the person waiting for it.
             "wait_for_quiet": decision == "need_response" and event.kind in {

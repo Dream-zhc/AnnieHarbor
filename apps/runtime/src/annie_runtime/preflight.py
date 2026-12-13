@@ -245,6 +245,27 @@ def build_preflight_report(runtime) -> dict:
     else:
         global_checks.append(_check("inner_life", "内心与活人感", "warn", "已配置但尚未启动"))
 
+    lookup = getattr(runtime, "lookup", None)
+    if lookup is None:
+        global_checks.append(_check("lookup", "知识卡与联网查证", "off", "未开启"))
+    elif lookup.started:
+        enabled_cards = len(lookup.index.cards)
+        if lookup.web_search_enabled:
+            model = getattr(lookup.web_search, "model", "qwen-flash")
+            global_checks.append(_check(
+                "lookup", "知识卡与联网查证", "ok",
+                f"已加载 {enabled_cards} 张展厅卡 · 联网查证就绪（{model}，{lookup.fast_window_ms}ms 快窗）",
+                {"cards_enabled": enabled_cards, "web_search": True, "model": model},
+            ))
+        else:
+            global_checks.append(_check(
+                "lookup", "知识卡与联网查证", "ok",
+                f"已加载 {enabled_cards} 张展厅卡（仅本地检索，未开联网）",
+                {"cards_enabled": enabled_cards, "web_search": False},
+            ))
+    else:
+        global_checks.append(_check("lookup", "知识卡与联网查证", "warn", "已配置但尚未启动"))
+
     robots = [_robot_checks(runtime, health, item) for item in health.get("robots") or []]
     all_checks = [*global_checks, *(check for robot in robots for check in robot["checks"])]
     counts = {name: sum(item["status"] == name for item in all_checks) for name in ("ok", "warn", "fail", "off")}

@@ -28,6 +28,7 @@ test('deliveryLabel distinguishes local card, fast window, async proactive repor
   assert.equal(deliveryLabel({ ...base, state: 'completed', delivery: 'sync_card' }).label, '本地卡直答');
   assert.equal(deliveryLabel({ ...base, state: 'completed', delivery: 'sync_web' }).label, '快窗直答');
   assert.equal(deliveryLabel({ ...base, state: 'completed', delivery: 'async_proactive', proactive_status: 'waiting' }).label, '查完主动回报');
+  assert.equal(deliveryLabel({ ...base, state: 'completed', delivery: 'async_proactive', proactive_status: 'submitted_unknown' }).label, '已主动回报');
   assert.equal(deliveryLabel({ ...base, state: 'completed', delivery: 'async_proactive', proactive_status: 'stale_session' }).label, '已过期/切会话');
   assert.equal(deliveryLabel({ ...base, state: 'running', delivery: 'pending' }).label, '后台查证中');
 });

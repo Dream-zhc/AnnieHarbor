@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -44,10 +45,31 @@ MAX_JOB_AGE_SECONDS = 120.0
 HISTORY_LIMIT = 24
 
 
+_MARKET_QUERY_RE = re.compile(
+    r"(上证|深证|创业板|科创板|沪深|恒生|A股|股市|大盘|收盘|开盘|金交所|黄金金价|现货黄金|今日金价|股票)",
+    re.IGNORECASE,
+)
+
+
 def _beijing_today(now_ms: int) -> str:
     dt = datetime.fromtimestamp(now_ms / 1000, BEIJING)
     weekday = "一二三四五六日"[dt.weekday()]
     return f"{dt.year}年{dt.month}月{dt.day}日 星期{weekday}"
+
+
+def _weekend_market_hint(query: str, now_ms: int) -> str:
+    """Zero-cost local calendar hint when a visitor asks about live stock/gold markets on weekends."""
+    dt = datetime.fromtimestamp(now_ms / 1000, BEIJING)
+    if dt.weekday() < 5:
+        return ""
+    if not _MARKET_QUERY_RE.search(str(query or "")):
+        return ""
+    day_label = "周六" if dt.weekday() == 5 else "周日"
+    friday = dt - timedelta(days=dt.weekday() - 4)
+    return (
+        f"注意：今天是{dt.year}年{dt.month}月{dt.day}日（{day_label}），A股与国内金交所周末休市，没有当日新收盘价；"
+        f"最近一个交易日是{friday.year}年{friday.month}月{friday.day}日（周五），绝不可把周六当交易日。"
+    )
 
 
 def _norm_query(text: str) -> str:
@@ -176,15 +198,25 @@ class LookupService:
     def has_active(self, robot_id: str) -> bool:
         return any(job["robot_id"] == robot_id and job["state"] == "running" for job in self.active.values())
 
+    @staticmethod
+    def _serialize_job(item: dict) -> dict:
+        out = {k: v for k, v in item.items() if not k.startswith("_")}
+        event_row = item.get("_event_row")
+        if isinstance(event_row, dict) and event_row.get("status"):
+            out["proactive_status"] = event_row.get("status")
+            if event_row.get("turn_id"):
+                out["proactive_turn_id"] = event_row.get("turn_id")
+        return out
+
     def snapshot(self, robot_id: str) -> dict:
         identity = self.runtime.session_state(robot_id) if robot_id in self.runtime.robots else {}
         recent = [
-            {k: v for k, v in item.items() if not k.startswith("_")}
+            self._serialize_job(item)
             for item in self.history.get(robot_id, ())
             if not identity or all(item.get("identity", {}).get(k) == identity.get(k) for k in IDENTITY_KEYS)
         ]
         running = [
-            {k: v for k, v in job.items() if not k.startswith("_")}
+            self._serialize_job(job)
             for job in self.active.values()
             if job["robot_id"] == robot_id and job["state"] == "running"
         ]
@@ -242,6 +274,8 @@ class LookupService:
 
         started_mono = self.monotonic()
         now_ms = self.clock()
+        calendar_hint = _weekend_market_hint(clean_q, now_ms)
+        merged_note = "；".join(p for p in (calendar_hint, context_note[:160]) if p)[:240]
         local = self.index.search(clean_q, limit=3)
 
         # Fast synchronous path 1: high-confidence local exhibition knowledge card (~2ms, 0 cloud calls).
@@ -250,7 +284,7 @@ class LookupService:
                 "query": clean_q,
                 "intent": intent,
                 "today_text": _beijing_today(now_ms),
-                "context_note": context_note[:160],
+                "context_note": merged_note,
                 "cards_hits": local["hits"],
                 "cards_strong_hit": True,
                 "allow_web_search": False,
@@ -270,10 +304,13 @@ class LookupService:
                 "delivery": "sync_card",
                 "origin": result["origin"],
                 "status": result["status"],
+                "as_of": result.get("as_of", ""),
                 "fact": result["fact"],
                 "sources": result["sources"],
                 "follow_up": result["follow_up"],
                 "card_ids": result["card_ids"],
+                "injection_scrubbed": False,
+                "rejected_urls": [],
                 "elapsed_ms": elapsed_ms,
                 "created_ms": now_ms,
                 "completed_ms": self.clock(),
@@ -311,7 +348,7 @@ class LookupService:
                     "card_ids": [top["card_id"]],
                     "elapsed_ms": max(1, round((self.monotonic() - started_mono) * 1000)),
                 }
-            return {
+            offline_payload = {
                 "status": "unavailable",
                 "origin": "none",
                 "delivery": "sync_none",
@@ -320,7 +357,16 @@ class LookupService:
                 "sources": [],
                 "follow_up": "",
                 "reason": "web_search_disabled",
+                "note": (
+                    f"{calendar_hint} 眼下未联网，先自然点明周末休市及最近交易日日期，再坦白现在没联网查不到收盘数字；"
+                    "绝不空口承诺连上网会自动补查，严禁说「去财经网站/股票软件看看」这类推走用户的话，也别提系统或开关。"
+                    if calendar_hint
+                    else "眼下未联网，直说现在没联网查不到最新消息，绝不空口承诺会自动补查，严禁说「去某某网站/软件看看」把人推走，也别提系统或开关。"
+                ),
             }
+            if calendar_hint:
+                offline_payload["calendar_note"] = calendar_hint
+            return offline_payload
 
         # Reuse an identical in-flight lookup for the same session.
         norm_q = _norm_query(clean_q)
@@ -360,10 +406,13 @@ class LookupService:
             "delivery": "pending",
             "origin": "web_search",
             "status": "running",
+            "as_of": _beijing_today(now_ms),
             "fact": "",
             "sources": [],
             "follow_up": "",
             "card_ids": [],
+            "injection_scrubbed": False,
+            "rejected_urls": [],
             "started_mono": started_mono,
             "created_ms": now_ms,
             "completed_ms": None,
@@ -373,6 +422,7 @@ class LookupService:
             "proactive_status": None,
             "turn_counter_at_start": self._robot_turn_counter(robot_id),
             "_done_event": asyncio.Event(),
+            "_event_row": None,
             "_result": None,
             "_task": None,
         }
@@ -381,7 +431,7 @@ class LookupService:
         self._publish(robot_id, "lookup.started", task_id=task_id, query=clean_q, intent=intent)
 
         bg_task = asyncio.create_task(
-            self._run_background_job(job, local, context_note),
+            self._run_background_job(job, local, merged_note),
             name=f"lookup:{robot_id}:{task_id}",
         )
         job["_task"] = bg_task
@@ -474,6 +524,7 @@ class LookupService:
             query=job["query"],
             elapsed_seconds=elapsed_s,
             topic_shifted=topic_shifted,
+            persona_id=str(job["identity"].get("persona_id") or ""),
         )
         now_ms = self.clock()
         row = events.route(
@@ -487,6 +538,7 @@ class LookupService:
             ),
             f"lookup:{robot_id}",
         )
+        job["_event_row"] = row
         job["proactive_status"] = row.get("status")
         self._publish(
             robot_id, "lookup.proactive_queued",
@@ -503,7 +555,7 @@ class LookupService:
                 "query": job["query"],
                 "intent": job["intent"],
                 "today_text": _beijing_today(job["created_ms"]),
-                "context_note": context_note[:160],
+                "context_note": context_note[:240],
                 "cards_hits": local["hits"],
                 "cards_strong_hit": False,
                 "allow_web_search": True,
@@ -523,10 +575,13 @@ class LookupService:
                 "status": "error",
                 "origin": "web_search",
                 "query": job["query"],
+                "as_of": _beijing_today(job["created_ms"]),
                 "fact": "",
                 "sources": [],
                 "follow_up": "",
                 "card_ids": [],
+                "injection_scrubbed": False,
+                "rejected_urls": [],
                 "steps": 0,
                 "search_calls": 0,
                 "reason": type(exc).__name__,
@@ -537,10 +592,13 @@ class LookupService:
         job["completed_ms"] = self.clock()
         job["origin"] = result.get("origin", "web_search")
         job["status"] = result.get("status", "not_found")
+        job["as_of"] = result.get("as_of", job.get("as_of", ""))
         job["fact"] = result.get("fact", "")
         job["sources"] = result.get("sources", [])
         job["follow_up"] = result.get("follow_up", "")
         job["card_ids"] = result.get("card_ids", [])
+        job["injection_scrubbed"] = bool(result.get("injection_scrubbed"))
+        job["rejected_urls"] = list(result.get("rejected_urls") or [])
         job["_result"] = result
         job["state"] = "completed"
         self.active.pop(task_id, None)

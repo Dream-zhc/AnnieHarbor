@@ -67,8 +67,16 @@ export function deliveryLabel(item: LookupRecord): { label: string; tone: 'card'
   if (item.delivery === 'sync_card') return { label: '本地卡直答', tone: 'card' };
   if (item.delivery === 'sync_web') return { label: '快窗直答', tone: 'fast' };
   if (item.delivery === 'async_proactive') {
-    if (item.proactive_status === 'stale_session' || item.proactive_status === 'expired') {
+    if (
+      item.proactive_status === 'stale_session' ||
+      item.proactive_status === 'expired' ||
+      item.proactive_status === 'dropped' ||
+      item.proactive_status === 'failed'
+    ) {
       return { label: '已过期/切会话', tone: 'warn' };
+    }
+    if (item.proactive_status === 'submitted_unknown' || item.proactive_status === 'submitted') {
+      return { label: '已主动回报', tone: 'async' };
     }
     return { label: '查完主动回报', tone: 'async' };
   }

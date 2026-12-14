@@ -1,0 +1,26 @@
+{
+  "room_root": "ws://192.168.1.47:8090/robot",
+  "tts_channel": "reb_tts",
+  "publish_channel": "reb_sam",
+  "robots": [
+    {"robot_id": "annie-a", "room": "roomv2", "enabled": true},
+    {"robot_id": "annie-b", "room": "roomv3", "enabled": true},
+    {"robot_id": "annie-test", "room": "facetest", "enabled": false}
+  ],
+  "engine": "a2f",
+  "a2f": {
+    "emotion": {},
+    "a2e": {"enabled": true, "window_s": 0.7, "skip": 5},
+    "chunk": {"min_s": 0.1, "max_s": 0.4, "lookahead_s": 0.0}
+  },
+  "lam": {
+    "model_path": "models/LAM_audio2exp/pretrained_models/lam_audio2exp_streaming.tar",
+    "device": "auto",
+    "identity": 0,
+    "blinks": true,
+    "chunk": {"min_s": 0.3, "max_s": 1.0, "lookahead_s": 0.2},
+    "retarget": {"jaw_from_lower_down": 0.55, "jaw_from_shrug_upper": 0.15, "lower_down": 0.45,
+                 "shrug_upper": 0.2, "upper_up": 0.7}
+  },
+  "health_interval_s": 2
+}

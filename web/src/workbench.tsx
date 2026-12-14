@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {lazy,Suspense,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {Bot} from 'lucide-react';
 import {DeveloperDrawer,State} from './developer-drawer';
 import {gsap} from 'gsap';
@@ -24,6 +24,9 @@ import {VoiceSettings} from './voice-settings';
 import {AnnieStatePod} from './annie-state-pod';
 import {isPodStatusEvent} from './annie-pod-refresh';
 import {isVisionEvent,turnVision,visionBadge,type TurnVision} from './vision-badge';
+
+// three.js 白模和 GLTF 加载器只在打开“表情预览”时才下载。
+const FacePreview=lazy(()=>import('./face-preview').then(module=>({default:module.FacePreview})));
 
 type RoomRoute={robot_id:string;room_id:string;mic_url:string;connected:boolean;accepted:number;frames_received:number;last_error:string|null;urls:Record<string,string>};
 type Conversation={chat_id:string;persona_id:string;persona_revision?:number;turn_count?:number;updated_ms?:number};
@@ -253,6 +256,8 @@ export function Workbench(){
   const [historyOpen,setHistoryOpen]=useState(false);
   const [memoryOpen,setMemoryOpen]=useState(false);
   const [actionOpen,setActionOpen]=useState(false);
+  const [faceOpen,setFaceOpen]=useState(false);
+  const faceFiles=useRef<{files:File[];model:File|null}>({files:[],model:null});
   const [eventsOpen,setEventsOpen]=useState(false);
   const [preferenceOpen,setPreferenceOpen]=useState(false);
   const [micActive,setMicActive]=useState(false);
@@ -942,10 +947,14 @@ export function Workbench(){
 
     <main className="workspace cockpit-workspace">
       <div className={'chat-layout cockpit-layout '+(historyOpen?'history-open':'history-closed')}>
-        <AnnieStatePod key={robotId+'\u0000'+(session?.generation??'none')}
+        {faceOpen?<Suspense fallback={<div role="status">加载表情预览…</div>}><FacePreview key={'face:'+robotId+'\u0000'+(route?.room_id??'')}
+          roomId={route?.room_id} urls={route?.urls} selection={faceFiles}
+          idlePatrolDefault={health?.face_preview?.idle_patrol??true}
+          onInterrupt={()=>void cancelCurrent()} onClose={()=>setFaceOpen(false)}/></Suspense>
+        :<AnnieStatePod key={robotId+'\u0000'+(session?.generation??'none')}
           robotId={robotId} generation={session?.generation}
           roomId={selectedRobot?.room_id??route?.room_id} micActive={micActive}
-          statusRevision={podStatusRevision}/>
+          statusRevision={podStatusRevision}/>}
         <div className="cockpit-stage">
           <aside className="chat-sidebar">
             <div className="sidebar-top">
@@ -1052,6 +1061,8 @@ export function Workbench(){
               </label>
               <RoleLanguagePreference robotId={robotId} session={session}/>
               {!styleApplied&&session&&<span role="status" className="quality-note">性格待生效</span>}
+              <button className="quiet-button" type="button" aria-pressed={faceOpen}
+                onClick={()=>setFaceOpen(o=>!o)} title="在白模或本地 MMD 模型上查看实时嘴型和表情">{faceOpen?'收起表情预览':'表情预览'}</button>
               <button className="quiet-button" type="button" onClick={()=>setHistoryOpen(o=>!o)}>{historyOpen?'收起会话':'会话列表'}</button>
             </div>
           </div>

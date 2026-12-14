@@ -1,0 +1,5 @@
+numpy>=1.24,<2.3
+scipy>=1.11,<1.17
+transformers>=4.36,<5
+websockets>=15,<16
+huggingface_hub>=0.24

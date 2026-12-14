@@ -152,3 +152,9 @@ enabled = true
 # 四川话 / 湖南话，连续两句普通话就改回来；北方官话、闽语不跟。话里的方言词和用户明确要求优先。
 # 真人方言录音测完准确率前先关着；.env 的 ANNIE_DIALECT_FOLLOW_ENABLED=0/1 覆盖。
 enabled = false
+
+[face_preview]
+# 表情预览（实验分支 test/audio2face）：待机时脖子与眼神的丝滑巡视开关。
+# 说话或收到云端 action_trigger 时自动平滑让出控制权，说完或打断后渐隐回待机巡视。
+# .env 的 ANNIE_FACE_IDLE_PATROL_ENABLED=0/1 覆盖本项；工作台面板也支持当页临时切换。
+idle_patrol = true

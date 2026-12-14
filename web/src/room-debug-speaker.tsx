@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {decodeRoomTts,type RoomTtsPacket} from './room-tts-pcm';
 import {acquireAudioContext,loadAudioWorklet,releaseAudioContext} from './shared-audio-context';
+import {updateAudition} from './audition-cursor';
 import {browserInstanceId} from './audio-devices';
 
 type Speaker={
@@ -75,6 +76,7 @@ export function RoomDebugSpeaker({url,voiceUrl,roomId,available,command,onBuffer
   }
   function stop(update=true){
     const s=active.current;active.current=null;
+    if(s&&roomId)updateAudition(roomId,null,performance.now());
     if(s){
       if(s.timer!==null)window.clearTimeout(s.timer);
       if(s.heartbeat!==null)window.clearInterval(s.heartbeat);
@@ -157,6 +159,7 @@ export function RoomDebugSpeaker({url,voiceUrl,roomId,available,command,onBuffer
         if(active.current!==current||event.data.stream!==current.stream)return;
         const message=event.data;
         if(message.type==='buffer'){
+          updateAudition(roomId,message,performance.now());
           setBufferMs(Math.round(message.bufferMs));onBuffer?.(Math.round(message.bufferMs));setUnderruns(message.underruns);
           // AudioWorklet buffer reports are local UI telemetry, not Room heartbeats.
           // Lifecycle receipts carry the actual sample cursor when needed.

@@ -1,0 +1,177 @@
+// 本地 MMD 预览与白模共用播放游标、动作层和渲染循环，按当前音频采样点直接更新形态。
+import * as THREE from 'three';
+import {applyShapes,findTexture,type PmxData} from './face-mmd-data.ts';
+import {availableModelActions,MMD_PACK_MORPHS,ModelMorphController,writeMmdMorphs} from './face-mmd-rig.ts';
+import {bindCanvasCamera,type CameraPreset,FaceCamera} from './face-camera.ts';
+import type {FaceView} from './face-scene';
+
+async function readModel(model:File,signal:AbortSignal):Promise<PmxData>{
+  signal.throwIfAborted();
+  if(model.size>64*1024*1024)throw Error('请选择小于 64 MB 的 PMX 文件');
+  const worker=new Worker(new URL('./face-mmd-worker.ts',import.meta.url),{type:'module'});
+  let abort:(()=>void)|undefined,timer:number|undefined;
+  try{
+    return await new Promise<PmxData>((resolve,reject)=>{
+      abort=()=>reject(signal.reason);
+      signal.addEventListener('abort',abort,{once:true});
+      timer=window.setTimeout(()=>reject(Error('PMX 解析超时，请检查模型文件')),15000);
+      worker.onmessage=({data})=>data.packed?resolve(data.packed):reject(Error('PMX 解析失败：'+data.error));
+      worker.onerror=()=>reject(Error('无法加载 PMX 解析器，请刷新后重试'));
+      worker.postMessage({model,enabled:MMD_PACK_MORPHS});
+    });
+  }finally{
+    worker.terminate();
+    window.clearTimeout(timer);
+    if(abort)signal.removeEventListener('abort',abort);
+  }
+}
+
+async function textureFromFile(file:File){
+  // These textures are mostly 2048². A 1024² mip chain is enough for a 400 px portrait.
+  let image:ImageBitmap;
+  try{
+    image=await createImageBitmap(file,{resizeWidth:1024,resizeQuality:'high',premultiplyAlpha:'none',colorSpaceConversion:'none'});
+  }catch{throw Error('贴图读取失败：'+file.name+'，请重新选择模型文件夹');}
+  const map=new THREE.Texture(image);
+  map.flipY=false;
+  map.colorSpace=THREE.SRGBColorSpace;
+  map.wrapS=map.wrapT=THREE.RepeatWrapping;
+  map.needsUpdate=true;
+  map.addEventListener('dispose',()=>image.close());
+  return map;
+}
+
+export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File[],model:File,
+  signal:AbortSignal=new AbortController().signal,initialPreset:CameraPreset='closeup',
+  onPreset?:(preset:CameraPreset)=>void):Promise<FaceView>{
+  const data=await readModel(model,signal);
+  const textures=new Map<string,THREE.Texture>(),materials:THREE.Material[]=[];
+  const geometry=new THREE.BufferGeometry();
+  let renderer:THREE.WebGLRenderer|undefined,skeleton:THREE.Skeleton|undefined,unbind:(()=>void)|undefined;
+  const dispose=()=>{
+    unbind?.();
+    for(const map of textures.values())map.dispose();
+    for(const material of materials)material.dispose();
+    skeleton?.dispose();geometry.dispose();renderer?.dispose();
+  };
+  try{
+    // Decode just the referenced maps and share them between material groups. A model
+    // switch cancels subsequent batches; already-started decodes are closed on exit.
+    const paths=[...new Set(data.materials.map(m=>m.texture).filter((path):path is string=>!!path))];
+    if(paths.length>48)throw Error('PMX 引用的贴图过多');
+    const images=paths.map(path=>findTexture(files,model,path));
+    for(let i=0;i<paths.length;i+=3){
+      signal.throwIfAborted();
+      const batch=await Promise.allSettled(images.slice(i,i+3).map(textureFromFile));
+      batch.forEach((result,j)=>{if(result.status==='fulfilled')textures.set(paths[i+j],result.value);});
+      for(const result of batch)if(result.status==='rejected')throw result.reason;
+    }
+    signal.throwIfAborted();
+    const position=new THREE.BufferAttribute(data.position,3).setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position',position);
+    geometry.setAttribute('normal',new THREE.BufferAttribute(data.normal,3));
+    geometry.setAttribute('uv',new THREE.BufferAttribute(data.uv,2));
+    geometry.setAttribute('skinIndex',new THREE.BufferAttribute(data.skinIndex,4));
+    geometry.setAttribute('skinWeight',new THREE.BufferAttribute(data.skinWeight,4));
+    geometry.setIndex(new THREE.BufferAttribute(data.indices,1));
+    let first=0;
+    for(const part of data.materials){
+      const [r,g,b,opacity]=part.diffuse;
+      const transparent=opacity<1||/(?:face\+|eyehi|_hi|bqb|5xing)\.png$/i.test(part.texture??'');
+      const material=new THREE.MeshLambertMaterial({
+        map:part.texture?textures.get(part.texture):null,color:new THREE.Color(r,g,b),
+        side:part.doubleSided?THREE.DoubleSide:THREE.FrontSide,
+        transparent,opacity,depthWrite:!transparent,alphaTest:transparent?0.01:0.25,forceSinglePass:true,
+      });
+      geometry.addGroup(first,part.count,materials.length);
+      materials.push(material);
+      first+=part.count;
+    }
+
+    const mesh=new THREE.SkinnedMesh(geometry,materials);
+    const body=new THREE.Bone(),neck=new THREE.Bone(),head=new THREE.Bone();
+    neck.position.fromArray(data.neck);
+    head.position.fromArray(data.head).sub(neck.position);
+    mesh.add(body);body.add(neck);neck.add(head);
+    skeleton=new THREE.Skeleton([body,neck,head]);
+    mesh.bind(skeleton);
+    mesh.frustumCulled=false;
+    const scene=new THREE.Scene();
+    const key=new THREE.DirectionalLight(0xfff8f5,1.1),rim=new THREE.DirectionalLight(0xb8d4ff,1.9);
+    key.position.set(-0.6,1,2);rim.position.set(1,1,-1.5);
+    scene.add(mesh,new THREE.HemisphereLight(0xffffff,0xe1cbcf,2.45),key,rim);
+
+    const unit=head.position.y;
+    const top=Math.max(data.bounds.maxY,data.head[1]+2.4*unit);
+    const bottom=data.bounds.minY;
+    const totalHeight=Math.max(unit*4,top-bottom);
+    const hasBody=totalHeight>unit*6;
+    const closeupHalf=unit*2.05,closeupY=data.head[1]+0.48*unit;
+    const halfBottom=top-totalHeight*0.52;
+    const halfHalf=(top-halfBottom)*0.54,halfY=(top+halfBottom)*0.5;
+    const fullHalf=totalHeight*0.54,fullY=(top+bottom)*0.5;
+    const camera=new THREE.PerspectiveCamera(26,1,0.2,260);
+    const rigCam=new FaceCamera({
+      closeupHalf,closeupY,halfHalf,halfY,fullHalf,fullY,
+      minHalf:unit*0.85,maxHalf:fullHalf*1.35,
+      centerX:data.head[0],centerZ:data.head[2],hasBody,
+    },initialPreset);
+    const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false;
+    unbind=bindCanvasCamera(canvas,rigCam,onPreset);
+    let lastRender=performance.now();
+    const applyCamera=(dt:number)=>{
+      rigCam.step(dt,reduced);
+      const eye=rigCam.eye(camera.fov,camera.aspect||1);
+      camera.position.set(eye.x,eye.y,eye.z);
+      camera.lookAt(rigCam.current.targetX,rigCam.current.targetY,rigCam.current.targetZ);
+    };
+    const view=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
+    renderer=view;
+    view.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+    const names=data.shapes.map(s=>s.name),levels=new Float32Array(names.length);
+    const modelActions=availableModelActions(names);
+    const morphs=new ModelMorphController();
+    const rest=data.position.slice(0,data.animatedSize);
+    let width=0,height=0;
+    applyCamera(0);
+    return {
+      mapped:names.length,
+      hasBody,
+      modelActions,
+      setPreset(preset){rigCam.setPreset(preset);},
+      resetView(){rigCam.reset();},
+      triggerModelAction(id){return morphs.trigger(id,performance.now()/1000);},
+      clearModelActions(){morphs.clear();},
+      activeModelActions(){return morphs.activeIds(performance.now()/1000);},
+      update(weights,pose){
+        writeMmdMorphs(names,weights,levels);
+        morphs.apply(names,weights,levels,performance.now()/1000);
+        applyShapes(data.position,rest,data.shapes,levels);
+        position.clearUpdateRanges();
+        position.addUpdateRange(0,rest.length);
+        position.needsUpdate=true;
+        // Share the rotation over the two real joints, with limits for overlapping commands.
+        const pitch=THREE.MathUtils.clamp(pose.pitch,-0.33,0.33);
+        const yaw=THREE.MathUtils.clamp(pose.yaw,-0.55,0.55);
+        const roll=THREE.MathUtils.clamp(-pose.roll,-0.3,0.3);
+        neck.rotation.set(pitch*0.3,yaw*0.3,roll*0.3,'YXZ');
+        head.rotation.set(pitch*0.7,yaw*0.7,roll*0.7,'YXZ');
+      },
+      render(){
+        const now=performance.now(),dt=(now-lastRender)/1000;lastRender=now;
+        applyCamera(dt);
+        view.render(scene,camera);
+      },
+      resize(w,h){
+        const x=Math.max(1,Math.round(w)),y=Math.max(1,Math.round(h));
+        if(width===x&&height===y)return;
+        width=x;height=y;
+        camera.aspect=x/y;
+        camera.updateProjectionMatrix();
+        applyCamera(0);
+        view.setSize(x,y,false);view.render(scene,camera);
+      },
+      dispose,
+    };
+  }catch(error){dispose();throw error;}
+}

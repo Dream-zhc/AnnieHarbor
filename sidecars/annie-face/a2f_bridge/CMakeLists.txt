@@ -1,0 +1,17 @@
+# Builds a2f-bridge.exe against the audio2x shared library of NVIDIA's Audio2Face-3D SDK
+# (_build/release/audio2x-sdk after `build.bat audio2x release`). install_a2f_win.ps1 runs this.
+cmake_minimum_required(VERSION 3.20)
+project(annie_a2f_bridge LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(A2X_SDK_DIR "" CACHE PATH "the SDK's _build/release/audio2x-sdk")
+if(NOT EXISTS "${A2X_SDK_DIR}/include/audio2face/audio2face.h")
+  message(FATAL_ERROR "A2X_SDK_DIR must point at _build/release/audio2x-sdk")
+endif()
+add_executable(a2f-bridge main.cpp)
+target_include_directories(a2f-bridge PRIVATE "${A2X_SDK_DIR}/include")
+if(WIN32)
+  target_link_libraries(a2f-bridge PRIVATE "${A2X_SDK_DIR}/lib/audio2x.lib")
+else()
+  target_link_libraries(a2f-bridge PRIVATE "${A2X_SDK_DIR}/lib/libaudio2x.so")
+endif()

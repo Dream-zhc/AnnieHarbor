@@ -900,6 +900,7 @@ class HarborRuntime:
         recording_dir: Path | None = None,
         voice_mimic_enabled: bool = False,
         dialect_follow_enabled: bool = False,
+        face_idle_patrol_enabled: bool = True,
         recording_keep_days: int = 7,
         tts_mixed_mode_enabled: bool = False,
         acoustic_url: str | None = None,
@@ -1059,6 +1060,7 @@ class HarborRuntime:
             for c in configs
         }
         self.dialect_follow_enabled = bool(dialect_follow_enabled)
+        self.face_idle_patrol_enabled = bool(face_idle_patrol_enabled)
         if recording_dir is not None:
             from annie_runtime.audio_archive import AudioArchive
 
@@ -2914,6 +2916,7 @@ class HarborRuntime:
             },
             # Mouth alignment runs as the standalone Windows tts_viseme service.
             "viseme": visemes,
+            "face_preview": {"idle_patrol": self.face_idle_patrol_enabled},
             "capabilities": {
                 "brain": "fake",
                 "room": room_capability,

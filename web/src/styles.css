@@ -6335,3 +6335,21 @@ input[type="checkbox"]:checked::before {
   flex: 1;
   border-top: 1px dashed rgba(56, 189, 248, 0.4);
 }
+
+/* 预览和打断控件在工作区顶部。窄屏让顶栏按实际行数占位，避免按钮溢出到工作区。 */
+@media (max-width: 1024px) {
+  .cockpit-topbar { flex: 0 0 auto; height: auto; flex-wrap: wrap; gap: 6px; padding: 6px 12px; }
+  .cockpit-brand { min-width: 0; }
+  .top-robot-switch { order: 0; margin: 0; width: auto; }
+  .topbar-right { flex-wrap: wrap; gap: 5px; }
+  .topbar-right > * { white-space: nowrap; }
+  .topbar-right .action-pill { padding: 4px 8px; }
+  .room-observations { overflow-x: auto; white-space: nowrap; }
+  .cockpit-workspace { min-height: 0; }
+}
+@media (max-width: 640px) {
+  .stage-header { flex-wrap: wrap; padding: 8px; gap: 6px; }
+  .stage-header-tools { justify-content: flex-start; }
+  .stage-status-cluster { flex-wrap: wrap; }
+  .cockpit-stage { min-height: 620px; }
+}

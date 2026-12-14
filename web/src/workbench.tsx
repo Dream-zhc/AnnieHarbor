@@ -949,7 +949,9 @@ export function Workbench(){
       <div className={'chat-layout cockpit-layout '+(historyOpen?'history-open':'history-closed')}>
         {faceOpen?<Suspense fallback={<div role="status">加载表情预览…</div>}><FacePreview key={'face:'+robotId+'\u0000'+(route?.room_id??'')}
           roomId={route?.room_id} urls={route?.urls} selection={faceFiles}
-          idlePatrolDefault={health?.face_preview?.idle_patrol??true}
+          faceConfig={health?.face_preview}
+          cloudEmotion={speech?.mixed_last_run?.tag??(speech?.speech_style?.emotion&&speech.speech_style.emotion!=='neutral'?speech.speech_style.emotion:null)}
+          userSpeaking={asrStage==='speech'||Boolean(previewTranscript)}
           onInterrupt={()=>void cancelCurrent()} onClose={()=>setFaceOpen(false)}/></Suspense>
         :<AnnieStatePod key={robotId+'\u0000'+(session?.generation??'none')}
           robotId={robotId} generation={session?.generation}

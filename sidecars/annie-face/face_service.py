@@ -18,6 +18,7 @@ import functools
 import json
 import logging
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -67,9 +68,79 @@ A2F_RETARGET = {"mouthStretch": 0.4, "mouthShrugUpper": 0.4, "mouthRollLower": 0
                 "browDown": 0.45, "noseSneer": 0.55, "mouthSmile": 0.8}
 A2F_JAW = {"gain": 1.6, "max": 0.85}
 A2F_SEAL = {"from": 0.25, "span": 0.15, "jaw_below": 0.4}
-A2F_A2E = {"enabled": True, "window_s": 1.0, "skip": 2}  # Audio2Emotion: 1 s windows, inference every 3rd frame
+A2F_A2E = {"enabled": True, "window_s": 1.0, "skip": 2, "semantic_blend": 0.78}  # Audio2Emotion + cloud semantic blend
 EMOTIONS = ("amazement", "anger", "cheekiness", "disgust", "fear", "grief", "joy", "outofbreath", "pain",
             "sadness")  # Audio2Face-3D's explicit emotions, in its order
+# Cloud semantic emotions (from Annie speech_style / speech_expression / text cues) -> A2F 10-dim weights.
+SEMANTIC_EMOTIONS = {
+    "excited": {"joy": 0.92, "amazement": 0.24},
+    "warm": {"joy": 0.58},
+    "playful": {"cheekiness": 0.84, "joy": 0.44},
+    "mischievously": {"cheekiness": 0.92, "joy": 0.38},
+    "sarcastic": {"cheekiness": 0.74, "disgust": 0.16},
+    "curious": {"amazement": 0.68, "joy": 0.18},
+    "amazed": {"amazement": 0.96, "joy": 0.20},
+    "sad": {"sadness": 0.90, "grief": 0.35},
+    "empathetic": {"sadness": 0.66, "grief": 0.20},
+    "serious": {"anger": 0.24, "sadness": 0.16},
+    "calm": {"joy": 0.16},
+    "whispers": {"joy": 0.16, "cheekiness": 0.14},
+    "angry": {"anger": 0.96, "disgust": 0.20},
+    "scornful": {"disgust": 0.78, "anger": 0.32, "cheekiness": 0.26},
+    "shy": {"joy": 0.42, "fear": 0.14},
+    "tired": {"sadness": 0.48, "outofbreath": 0.25},
+    "bored": {"sadness": 0.36, "disgust": 0.14},
+    "reluctantly": {"sadness": 0.45, "fear": 0.14},
+    "喜": {"joy": 0.88},
+    "乐": {"joy": 0.95, "cheekiness": 0.28},
+    "怒": {"anger": 0.96, "disgust": 0.20},
+    "哀": {"sadness": 0.92, "grief": 0.36},
+    "中": {},
+}
+SEMANTIC_SOUND_BOOSTS = {
+    "laughing": {"joy": 0.95, "cheekiness": 0.30},
+    "giggles": {"joy": 0.82, "cheekiness": 0.40},
+    "snorts": {"cheekiness": 0.55},
+    "sighing": {"sadness": 0.62, "outofbreath": 0.32},
+    "gasp": {"amazement": 0.90, "fear": 0.22},
+}
+SOUND_DEFAULT_EMOTION = {
+    "laughing": "excited",
+    "giggles": "playful",
+    "snorts": "mischievously",
+    "sighing": "sad",
+    "gasp": "amazed",
+}
+POSITIVE_SEMANTICS = frozenset({"excited", "warm", "playful", "mischievously", "curious", "amazed", "calm", "shy", "喜", "乐"})
+ANGRY_SEMANTICS = frozenset({"angry", "scornful", "怒"})
+SAD_SEMANTICS = frozenset({"sad", "empathetic", "哀"})
+AMAZED_SEMANTICS = frozenset({"amazed", "curious"})
+_EMPATHY_RE = re.compile(r"别生气|不要生气|别太生气|消消气|别气[了嘛啦呀]|别难过|别太难过|别难受|别伤心|确实难受|挺难受|好难受|心疼|抱抱|受委屈|委屈你|辛苦了|抱歉|对不起|别担心|别哭|没关系的|安慰你")
+_ANGRY_RE = re.compile(r"气死|好气|真气人|生气了|我生气|太气|讨厌死|太过分|不许这样|烦死了|可恶|气呼呼|气鼓鼓|凶你|哼[，,！!]|不理你了|别惹我")
+_SAD_RE = re.compile(r"叹口气|叹了口气|唉[，,！!]|好难过|真难过|好伤心|真伤心|伤心了|好遗憾|太可惜|真可惜|好失落|失落|好孤单|想哭|呜呜|好委屈|不开心|不高兴|闷闷的")
+_AMAZED_RE = re.compile(r"天哪|天啊|哇塞|哇[！!]|居然|竟然|没想到|真的假的|太厉害|不可思议|好惊|吓我一跳|不会吧")
+_SHY_RE = re.compile(r"害羞|不好意思|脸红|夸得我|别这么夸|羞死|怪不好意思")
+_MISCHIEF_RE = re.compile(r"坏笑|斗嘴|捉弄|嘿嘿|哼哼|偷笑|逗你|小秘密|捉迷藏|略略略")
+_EXCITED_RE = re.compile(r"太好[啦了]|太棒[啦了]|好棒|好开心|真开心|精神了|哈哈|嘻嘻|开心死|太赞了|真不错|好耶|好喜欢|真好玩|太好玩")
+_CURIOUS_RE = re.compile(r"咦|诶[？?]|好奇怪|怎么回事|真的吗[？?]|为什么呀|这是什?么|这是啥|啥情况|好奇")
+_TIRED_RE = re.compile(r"好困|困死了|打哈欠|好累啊|累死了|没精神|犯困")
+_BORED_RE = re.compile(r"好无聊|真无聊|无聊死了|没意思|一点也不好玩")
+_WARM_RE = re.compile(r"陪你聊|陪着你|好好休息|照顾好自己|别饿着|暖心|贴心|有我在|放心吧")
+_PLAYFUL_RE = re.compile(r"那当然|小菜一碟|我可厉害|夸夸我|得意|猜猜看")
+# Strip A-not-A questions ("开不开心", "好不好玩") and explicit negations/double-negations ("我没有生气了",
+# "我并没有不开心", "别害羞") before emotion matching so neutral questions/denials never misfire.
+_A_NOT_A_RE = re.compile(r"开不开心|高不高兴|喜不喜欢|好不好玩|生不生气|难不难过|伤不伤心|惊不惊讶|害不害羞|无不无聊")
+_DOUBLE_NEG_POS_RE = re.compile(
+    r"(?:并没有|才没有|没有|可没|没|并不是|不是|哪有|怎么会|不算)(?:真)?(?:一点也不|不太|不)(?:太)?(?:开心|高兴|好玩|喜欢|精神|厉害|棒|不错)"
+)
+_NEGATED_NEG_RE = re.compile(
+    r"(?:并没有|才没有|没有|可没|没|并不是|不是|不会|才不|绝不|并不|一点也不|怎么会|哪有|不算|不太|不|别|不要|不用|没(?:什么|啥)好|谈不上|算不上)"
+    r"(?:真)?(?:生气了?|气死|气人|气呼呼|气鼓鼓|讨厌死?|烦死了?|伤心了?|难过|委屈|遗憾|失落|孤单|惊讶|吃惊|震惊|惊|无聊|困死了?|好困|累死了?|好累|坏笑|害羞|不好意思|脸红)"
+)
+_NEGATED_POS_RE = re.compile(
+    r"(?:一点也不|不太|不)(?:太)?(?:开心|高兴|好玩|喜欢|精神|厉害|棒|不错)"
+)
+_CLAUSE_RE = re.compile(r"[^。！？!?；;\n]+[。！？!?；;\n]*")
 log = logging.getLogger("face")
 
 
@@ -110,8 +181,9 @@ def load_config(path=None):
                 raise ValueError(f"a2f.retarget 的 {name} 不是 ARKit 表情基，或倍数不在 0～3")
         a2e = settings["a2e"] = {**A2F_A2E, **settings.get("a2e", {})}
         if (not isinstance(a2e["enabled"], bool) or type(a2e["skip"]) is not int
-                or not 0.5 <= float(a2e["window_s"]) <= 3.75 or not 0 <= a2e["skip"] <= 30):
-            raise ValueError("a2f.a2e.enabled 要用布尔值，window_s 在 0.5～3.75 秒，skip 为 0～30 的整数")
+                or not 0.5 <= float(a2e["window_s"]) <= 3.75 or not 0 <= a2e["skip"] <= 30
+                or not 0.0 <= float(a2e["semantic_blend"]) <= 1.0):
+            raise ValueError("a2f.a2e.enabled 要用布尔值，window_s 在 0.5～3.75 秒，skip 为 0～30，semantic_blend 在 0～1")
         jaw = settings["jaw"] = {**A2F_JAW, **settings.get("jaw", {})}
         seal = settings["seal"] = {**A2F_SEAL, **settings.get("seal", {})}
         if not (0 < jaw["gain"] <= 3 and 0 < jaw["max"] <= 1 and 0 <= seal["from"] < 1 and seal["span"] > 0
@@ -120,12 +192,141 @@ def load_config(path=None):
     return config
 
 
-def a2f_mapping(frames, settings):
+def semantic_emotion_vector(emotion, sound_tags=(), base=None):
+    """Maps cloud semantic emotion + paralinguistic sound tags into Audio2Face's 10-dim vector."""
+    vec = np.zeros(len(EMOTIONS), np.float32) if base is None else np.asarray(base, np.float32).copy()
+    profile = SEMANTIC_EMOTIONS.get(emotion) if isinstance(emotion, str) else None
+    if profile:
+        vec.fill(0.0)
+        for name, level in profile.items():
+            vec[EMOTIONS.index(name)] = max(vec[EMOTIONS.index(name)], float(level))
+    for tag in sound_tags or ():
+        for name, level in SEMANTIC_SOUND_BOOSTS.get(tag, {}).items():
+            vec[EMOTIONS.index(name)] = max(vec[EMOTIONS.index(name)], float(level))
+    return np.clip(vec, 0.0, 1.0)
+
+
+def _match_clause_semantic(clause):
+    """Negation-aware Chinese emotion matcher for one clause."""
+    if not clause:
+        return None
+    if _EMPATHY_RE.search(clause):
+        return "empathetic"
+    cleaned = _A_NOT_A_RE.sub("", clause)
+    cleaned = _DOUBLE_NEG_POS_RE.sub("", cleaned)
+    cleaned = _NEGATED_NEG_RE.sub("", cleaned)
+    if _BORED_RE.search(cleaned):
+        return "bored"
+    if _NEGATED_POS_RE.search(cleaned):
+        return "sad"
+    if _ANGRY_RE.search(cleaned):
+        return "angry"
+    if _SAD_RE.search(cleaned):
+        return "sad"
+    if _SHY_RE.search(cleaned):
+        return "shy"
+    if _AMAZED_RE.search(cleaned):
+        return "amazed"
+    if _MISCHIEF_RE.search(cleaned):
+        return "mischievously"
+    if _EXCITED_RE.search(cleaned):
+        return "excited"
+    if _TIRED_RE.search(cleaned):
+        return "tired"
+    if _CURIOUS_RE.search(cleaned):
+        return "curious"
+    if _PLAYFUL_RE.search(cleaned):
+        return "playful"
+    if _WARM_RE.search(cleaned):
+        return "warm"
+    return None
+
+
+def infer_text_semantic(text, explicit_emotion=None, sound_tags=()):
+    """Zero-latency, negation-aware Chinese cue fallback/refinement when reb_tts omits or flattens emotion."""
+    text = text.strip() if isinstance(text, str) else ""
+    clauses = [c.strip() for c in _CLAUSE_RE.findall(text) if len(c.strip()) >= 2] if text else []
+    # Main brain maps distressed/angry-user replies to 'serious' for TTS tone safety;
+    # when Annie's actual words are comforting/empathizing, express empathetic concern on the face.
+    if explicit_emotion == "serious":
+        if text and _EMPATHY_RE.search(text):
+            return "empathetic"
+        if text and _ANGRY_RE.search(_NEGATED_NEG_RE.sub("", _A_NOT_A_RE.sub("", text))):
+            return "angry"
+        return "serious"
+    if explicit_emotion and explicit_emotion not in ("neutral", "中"):
+        return explicit_emotion
+    for tag in reversed(sound_tags or ()):
+        mapped = SOUND_DEFAULT_EMOTION.get(tag)
+        if mapped:
+            return mapped
+    if not text:
+        return None
+    # Check the latest active sentence first so multi-sentence replies can shift mood mid-turn.
+    for clause in reversed(clauses):
+        found = _match_clause_semantic(clause)
+        if found:
+            return found
+    return _match_clause_semantic(text)
+
+
+def tts_semantic(message):
+    """Extracts cloud (emotion, sound_tags) from a reb_tts packet, with Chinese text cue refinement."""
+    if not isinstance(message, dict) or message.get("type") != "tts":
+        return None, ()
+    data = message.get("data") if isinstance(message.get("data"), dict) else {}
+    raw_emotion = data.get("emotion")
+    explicit = raw_emotion.strip() if isinstance(raw_emotion, str) and raw_emotion.strip() in SEMANTIC_EMOTIONS else None
+    raw_sounds = data.get("sound_tags")
+    sounds = tuple(
+        tag for tag in (raw_sounds if isinstance(raw_sounds, list) else ())
+        if isinstance(tag, str) and tag in SEMANTIC_SOUND_BOOSTS
+    )
+    text = data.get("text") if isinstance(data.get("text"), str) else ""
+    emotion = infer_text_semantic(text, explicit, sounds)
+    return emotion, sounds
+
+
+def a2f_mapping(frames, settings, semantic_emotion=None):
     """Audio2Face-3D (Claire) weights -> a generic ARKit head. The lips count as sealed when Claire
     presses or rolls them over an almost closed jaw (her b/p/m): mouthClose then follows jawOpen, which
     closes the mouth on an ARKit head. The jaw itself opens wider (gain) but stops short of the limit."""
-    out = frames * multipliers({k: v for k, v in settings["retarget"].items()
-                                if k not in ("jawOpen", "mouthClose")})
+    retarget = {k: v for k, v in settings["retarget"].items() if k not in ("jawOpen", "mouthClose")}
+    if semantic_emotion in ANGRY_SEMANTICS:
+        retarget["browDown"] = max(float(retarget.get("browDown", 0.45)), 1.25)
+        retarget["noseSneer"] = max(float(retarget.get("noseSneer", 0.55)), 1.0)
+        retarget["mouthSmile"] = min(float(retarget.get("mouthSmile", 0.8)), 0.25)
+    elif semantic_emotion in AMAZED_SEMANTICS:
+        retarget["eyeWide"] = max(float(retarget.get("eyeWide", 0.5)), 1.15 if semantic_emotion == "amazed" else 0.85)
+    elif semantic_emotion in SAD_SEMANTICS:
+        retarget["mouthSmile"] = min(float(retarget.get("mouthSmile", 0.8)), 0.35)
+    out = frames * multipliers(retarget)
+    # Speech activity gate (0 on silent/zero frames, 1 during normal speech) keeps leading silence neutral.
+    active = np.clip((frames.max(axis=1) - 0.02) / 0.08, 0.0, 1.0) if len(frames) else np.zeros(0, np.float32)
+    if semantic_emotion in ANGRY_SEMANTICS:
+        for side in ("Left", "Right"):
+            out[:, INDEX["browDown" + side]] = np.maximum(out[:, INDEX["browDown" + side]], 0.46 * active)
+            out[:, INDEX["mouthFrown" + side]] = np.maximum(out[:, INDEX["mouthFrown" + side]], 0.22 * active)
+    elif semantic_emotion in SAD_SEMANTICS:
+        inner_floor = 0.38 if semantic_emotion in ("sad", "哀") else 0.28
+        frown_floor = 0.18 if semantic_emotion in ("sad", "哀") else 0.10
+        out[:, INDEX["browInnerUp"]] = np.maximum(out[:, INDEX["browInnerUp"]] * 1.35, inner_floor * active)
+        for side in ("Left", "Right"):
+            out[:, INDEX["browDown" + side]] *= 0.25
+            out[:, INDEX["mouthFrown" + side]] = np.maximum(out[:, INDEX["mouthFrown" + side]], frown_floor * active)
+    elif semantic_emotion in AMAZED_SEMANTICS:
+        brow_floor = 0.32 if semantic_emotion == "amazed" else 0.18
+        out[:, INDEX["browInnerUp"]] = np.maximum(out[:, INDEX["browInnerUp"]] * 1.35, brow_floor * active)
+        for side in ("Left", "Right"):
+            out[:, INDEX["browOuterUp" + side]] = np.maximum(out[:, INDEX["browOuterUp" + side]] * 1.3, brow_floor * active)
+            out[:, INDEX["browDown" + side]] *= 0.18
+    elif semantic_emotion in POSITIVE_SEMANTICS:
+        smile_floor = 0.22 if semantic_emotion in ("excited", "playful", "mischievously", "喜", "乐") else 0.12
+        for side in ("Left", "Right"):
+            out[:, INDEX["browDown" + side]] *= 0.15
+            out[:, INDEX["noseSneer" + side]] *= 0.35
+            out[:, INDEX["mouthSmile" + side]] = np.maximum(out[:, INDEX["mouthSmile" + side]] * 1.12, smile_floor * active)
+            out[:, INDEX["cheekSquint" + side]] = np.maximum(out[:, INDEX["cheekSquint" + side]] * 1.15, 0.14 * active)
     for side in ("Left", "Right"):
         out[:, INDEX["browDown" + side]] *= 1 - 0.65 * np.clip(out[:, INDEX["mouthSmile" + side]], 0, 1)
     jaw = frames[:, INDEX["jawOpen"]]
@@ -228,6 +429,9 @@ class Stream:
         self.started_at = now
         self.audio = 0
         self.first_signal = None  # absolute sample; some TTS replies begin with over a second of zeros
+        self.semantic_emotion = None
+        self.semantic_sounds = ()
+        self.segment_id = None
         self.frames = 0
         self.first_latency_ms = None
         self.infer_ms = []
@@ -315,6 +519,20 @@ class FaceService:
             self.started_streams += 1
         if stream.closed:
             return out
+        data = message.get("data") if isinstance(message.get("data"), dict) else {}
+        segment_id = data.get("turn_id") if isinstance(data.get("turn_id"), str) and data.get("turn_id") else None
+        sem_emotion, sem_sounds = tts_semantic(message)
+        if segment_id is not None and stream.segment_id is not None and segment_id != stream.segment_id:
+            # Mixed-TTS moved to a new sentence segment: replace stale emotion / sound tags cleanly.
+            stream.semantic_emotion = sem_emotion
+            stream.semantic_sounds = sem_sounds
+        else:
+            if sem_emotion is not None:
+                stream.semantic_emotion = sem_emotion
+            if sem_sounds:
+                stream.semantic_sounds = sem_sounds
+        if segment_id is not None:
+            stream.segment_id = segment_id
         if pcm is not None:
             dropped = stream.add(start, pcm, now)
             if dropped:
@@ -380,7 +598,8 @@ class FaceService:
             return room, stream, start, audio, look, last, ready
         return None
 
-    def frames_message(self, room, stream, start, frames, last, latency_ms, infer_ms):
+    def frames_message(self, room, stream, start, frames, last, latency_ms, infer_ms,
+                       semantic_emotion=None, semantic_sounds=None):
         message = {"type": "face_frames", "robot_id": self.robots[room]["robot_id"],
                    "conversation_id": stream.key[0], "stream_epoch": stream.key[1], "seq": stream.seq,
                    "start_sample": start, "sample_rate": TTS_RATE, "fps": FPS, "frame_count": len(frames),
@@ -396,10 +615,17 @@ class FaceService:
                 frames[:quiet] = 0
             if quiet < len(frames):
                 message.update(self.engine.emotion_fields(self.tracks[room], start - stream.anchor, len(frames), quiet))
+        em = stream.semantic_emotion if semantic_emotion is None else semantic_emotion
+        snd = stream.semantic_sounds if semantic_sounds is None else semantic_sounds
+        if em:
+            message["semantic_emotion"] = em
+        if snd:
+            message["semantic_sound"] = list(snd)
         message["weights"] = encode_frames(frames)
         return message
 
-    def finish(self, job, frames, state, infer_ms, now=None, offset=None):
+    def finish(self, job, frames, state, infer_ms, now=None, offset=None,
+               semantic_emotion=None, semantic_sounds=None):
         """The message for a finished job, or None if its stream was stopped meanwhile (or, with a
         streaming engine, no frame is ready yet). `offset`: where the frames start, in samples after
         the stream's anchor; a streaming engine answers with the frames it has, not the chunk's."""
@@ -424,7 +650,8 @@ class FaceService:
             stream.first_latency_ms = round((now - stream.started_at) * 1000)
         self.chunks += 1
         self.last_latency_ms, self.last_infer_ms = latency, infer_ms
-        message = self.frames_message(room, stream, start, frames, last, latency, infer_ms)
+        message = self.frames_message(room, stream, start, frames, last, latency, infer_ms,
+                                      semantic_emotion=semantic_emotion, semantic_sounds=semantic_sounds)
         if last:
             stream.closed = True
             self.summary(room, stream, "final")
@@ -449,10 +676,18 @@ class FaceService:
             stream.busy = True
             if stream.state is None:
                 stream.anchor = job[2]
+            job_emotion = stream.semantic_emotion
+            job_sounds = stream.semantic_sounds
             streaming = getattr(self.engine, "streaming", False)
-            call = (functools.partial(self.engine.infer, job[3], job[4], stream.state, last=job[5],
-                                      track=self.tracks[room])
-                    if streaming else functools.partial(self.engine.infer, job[3], job[4], stream.state))
+            if streaming and getattr(self.engine, "accepts_semantic", False):
+                call = functools.partial(self.engine.infer, job[3], job[4], stream.state, last=job[5],
+                                         track=self.tracks[room], semantic_emotion=job_emotion,
+                                         semantic_sounds=job_sounds)
+            elif streaming:
+                call = functools.partial(self.engine.infer, job[3], job[4], stream.state, last=job[5],
+                                         track=self.tracks[room])
+            else:
+                call = functools.partial(self.engine.infer, job[3], job[4], stream.state)
             started = time.perf_counter()
             try:
                 if streaming or len(job[3]):
@@ -466,7 +701,8 @@ class FaceService:
                 log.warning("infer failed robot=%s error=%s", self.robots[room]["robot_id"], exc)
                 continue
             message = self.finish(job, frames, state, round((time.perf_counter() - started) * 1000),
-                                  offset=offset[0] if offset else None)
+                                  offset=offset[0] if offset else None,
+                                  semantic_emotion=job_emotion or "", semantic_sounds=job_sounds)
             if message:
                 await self.publish(room, message)
             self.wake.set()
@@ -640,6 +876,7 @@ class A2fEngine:
     frames come with the next chunk (or the end); each robot's replies run on its own track."""
 
     streaming = True
+    accepts_semantic = True
 
     def __init__(self, config):
         paths = json.loads((HERE / "a2f" / "paths.json").read_text(encoding="utf-8-sig"))
@@ -651,7 +888,8 @@ class A2fEngine:
         if a2e["enabled"] and not self.a2e:
             log.warning("a2f.a2e is on but Audio2Emotion is not installed (install_a2f_win.ps1); emotion stays fixed")
         self.a2e_args = [f"a2e={self.a2e}", f"a2e_window={int(float(a2e['window_s']) * A2F_RATE)}",
-                         f"a2e_skip={int(a2e['skip'])}"] if self.a2e else []
+                         f"a2e_skip={int(a2e['skip'])}",
+                         f"a2e_semantic_blend={float(a2e.get('semantic_blend', 0.68)):.2f}"] if self.a2e else []
         self.heard = {}  # track -> recent (16 kHz timestamp, emotion vector) pairs
         self.env = dict(os.environ, PATH=os.pathsep.join([*paths["path"], os.environ.get("PATH", "")]))
         self.tracks = len(config["robots"])
@@ -668,6 +906,7 @@ class A2fEngine:
         self.device = "cuda"
         self.proc = None
         self.generation = 0
+        self.track_emotions = {}
         started = time.perf_counter()
         self.start()
         # The first inference builds CUDA state: do it now, not on her first reply.
@@ -695,9 +934,11 @@ class A2fEngine:
         if header["weights"] != len(self.order) or header["sample_rate"] != A2F_RATE:
             raise RuntimeError(f"a2f-bridge 的输出不是 52 个表情基 / 16 kHz：{header}")
         self.with_emotion = bool(header.get("a2e"))
+        self.track_emotions = {}
         for track in range(self.tracks):
             self._send(b"M", track, self.base_emotion)
             self._until(b"K", track)
+            self.track_emotions[track] = self.base_emotion.copy()
 
     @staticmethod
     def _stderr(proc):
@@ -776,17 +1017,32 @@ class A2fEngine:
                     current = value
         return fields
 
-    def infer(self, audio, lookahead, state, last=False, track=0):
+    def infer(self, audio, lookahead, state, last=False, track=0, semantic_emotion=None, semantic_sounds=()):
         """Pushes the chunk (24 kHz) and returns (frames, state, offset): the frames ready now, in our
         layout, and where they start, in 24 kHz samples after the first chunk of this state."""
         if self.proc is None or self.proc.poll() is not None:
             log.warning("a2f-bridge restarting (exit code %s)", self.proc and self.proc.poll())
             self.start()
+        base = getattr(self, "base_emotion", np.zeros(len(EMOTIONS), np.float32))
+        target_emotion = semantic_emotion_vector(semantic_emotion, semantic_sounds, base)
+        prev_emotion = getattr(self, "track_emotions", {}).get(track, base)
         if state is None or state["generation"] != self.generation:
+            if not np.allclose(target_emotion, prev_emotion):
+                self._send(b"M", track, target_emotion)
+                self._until(b"K", track)
+                if not hasattr(self, "track_emotions"):
+                    self.track_emotions = {}
+                self.track_emotions[track] = target_emotion.copy()
             self._send(b"R", track)
             self._until(b"K", track)
             self.heard.pop(track, None)
             state = {"generation": self.generation, "resampler": Resampler(), "next": 0}
+        elif not np.allclose(target_emotion, prev_emotion):
+            self._send(b"M", track, target_emotion)
+            self._until(b"K", track)
+            if not hasattr(self, "track_emotions"):
+                self.track_emotions = {}
+            self.track_emotions[track] = target_emotion.copy()
         pcm = state["resampler"].push(audio, last)
         got = []
         if len(pcm):
@@ -808,7 +1064,8 @@ class A2fEngine:
             previous = rows.get(index, previous)
             frames.append(previous if previous is not None else np.zeros(len(self.order), np.float32))
         state["next"] = max(rows) + 1
-        out = a2f_mapping(np.asarray(frames, np.float32)[:, self.order], self.settings)
+        out = a2f_mapping(np.asarray(frames, np.float32)[:, self.order], self.settings,
+                          semantic_emotion=semantic_emotion)
         return out.astype(np.float32), state, first * HOP
 
 

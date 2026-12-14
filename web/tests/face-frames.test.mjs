@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,decodeFaceFrames,decodeFaceStop,FaceTimeline,PlaybackClock,
-  streamKey,emotionText} from '../src/face-frames.ts';
+  streamKey,emotionText,semanticEmotionText} from '../src/face-frames.ts';
 
 const frames=(count,fill)=>Buffer.from(Array.from({length:count*ARKIT_COUNT},(_,i)=>fill(Math.floor(i/ARKIT_COUNT),i%ARKIT_COUNT))).toString('base64');
 const message=(seq,start,count,fill=()=>0,extra={})=>({type:'face_frames',robot_id:'annie-a',conversation_id:'turn-a',
@@ -150,4 +150,28 @@ test('local audition follows consumed samples through rebuffering and stops on c
   assert.equal(auditionCursor('roomv2',stream,1510).samples,560*24);
   updateAudition('roomv2',null,1600);
   assert.equal(auditionCursor('roomv2',stream,1610),null);
+});
+
+test('face_frames carry cloud semantic emotion and sound tags aligned to the playing frame and clear on stop',()=>{
+  const timeline=new FaceTimeline(),out=new Float32Array(52);
+  const c1=decodeFaceFrames(message(1,0,4,undefined,{semantic_emotion:'excited',semantic_sound:['laughing']}));
+  const c2=decodeFaceFrames(message(2,3200,4,undefined,{semantic_emotion:'sad',semantic_sound:['sighing']}));
+  assert.equal(c1.semanticEmotion,'excited');
+  assert.deepEqual(c1.semanticSound,['laughing']);
+  assert.equal(semanticEmotionText(c1.semanticEmotion,c1.semanticSound),'开心兴奋 · 笑声');
+  assert.equal(semanticEmotionText('neutral',[]),'');
+  assert.equal(semanticEmotionText('中',[]),'');
+
+  timeline.add(c1,0);
+  timeline.add(c2,1);
+  assert.equal(timeline.sample(800,out),'active');
+  assert.equal(timeline.semanticEmotion,'excited');
+  assert.deepEqual(timeline.semanticSound,['laughing']);
+  assert.equal(timeline.sample(4000,out),'active');
+  assert.equal(timeline.semanticEmotion,'sad');
+  assert.deepEqual(timeline.semanticSound,['sighing']);
+
+  timeline.stop(c1.key,4800);
+  assert.equal(timeline.semanticEmotion,null);
+  assert.deepEqual(timeline.semanticSound,[]);
 });

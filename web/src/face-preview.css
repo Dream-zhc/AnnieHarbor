@@ -114,13 +114,13 @@
 }
 .face-preview-gain input { flex: 1; }
 .face-preview-gain output { min-width: 34px; text-align: right; color: var(--text-main); }
-.face-servos {
+.face-servos, .face-alive {
   border: 1px solid var(--border-card);
   border-radius: 10px;
   padding: 6px 8px;
   background: rgba(255, 255, 255, 0.02);
 }
-.face-servos summary {
+.face-servos summary, .face-alive summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -130,7 +130,32 @@
   font-size: 11px;
   list-style: none;
 }
-.face-servos summary::-webkit-details-marker { display: none; }
+.face-servos summary::-webkit-details-marker, .face-alive summary::-webkit-details-marker { display: none; }
+.face-alive-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+.face-alive-grid strong { color: var(--text-main); font-weight: 500; }
+.face-alive-sim {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.face-sim-btn {
+  border: 1px solid var(--border-card);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-sub);
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.face-sim-btn:hover:not(:disabled) { color: var(--text-main); border-color: rgba(124, 92, 255, 0.55); }
 .face-servo-summary {
   color: var(--text-sub);
   font-variant-numeric: tabular-nums;

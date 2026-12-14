@@ -101,3 +101,84 @@ test('model-native morph actions expose available PMX morphs, toggle effects and
   }
   assert.equal(out[2],0);
 });
+
+test('semantic 3-tier mood drives split brow/eye morphs with onset pulses, rare clean stickers and blink safety',()=>{
+  const shapes=['あ','まばたき','笑い目+左','笑い目+右','にこり','照れ','涙','びっくり左','びっくり右','瞳小','怒り左','怒り右','困る左','困る右'];
+  const ctrl=new ModelMorphController();
+  const weights=new Float32Array(ARKIT_COUNT),out=new Float32Array(shapes.length);
+
+  // 1. Routine excited + laughing pulses 笑い目+ / にこり above baseline, relaxes after pulse, and never shows blush sticker.
+  ctrl.setMood('excited',['laughing'],0);
+  let peakSmileEye=0;
+  for(let i=1;i<=120;i++){
+    out.fill(0);
+    ctrl.apply(shapes,weights,out,i/60);
+    peakSmileEye=Math.max(peakSmileEye,out[2]);
+  }
+  assert.equal(out[0],0,'mouth vowel is never touched by mood');
+  assert.ok(peakSmileEye>0.8,'laughing pulse reaches vivid smile-eye peak');
+  assert.ok(out[2]<0.55&&out[2]>0.32,'settles back to subtle excited baseline after pulse');
+  assert.equal(out[5],0,'routine excited does not pop blush sticker');
+
+  // 2. Angry uses split 怒り左/右 clearly and never shows blush or tears.
+  ctrl.setMood('angry',[],2.2);
+  for(let i=1;i<=30;i++){
+    out.fill(0);
+    ctrl.apply(shapes,weights,out,2.2+i/60);
+  }
+  assert.ok(out[10]>0.8&&out[11]>0.8,'angry onset drives strong split anger brows');
+  assert.equal(out[5],0);assert.equal(out[6],0);
+
+  // 3. Amazed + gasp fires wide eyes & small pupil, suppressed cleanly on blink.
+  ctrl.setMood('amazed',['gasp'],3.0);
+  for(let i=1;i<=25;i++){
+    out.fill(0);
+    ctrl.apply(shapes,weights,out,3.0+i/60);
+  }
+  assert.ok(out[7]>0.6&&out[9]>0.35);
+  weights[ARKIT_INDEX.eyeBlinkLeft]=weights[ARKIT_INDEX.eyeBlinkRight]=0.95;
+  out.fill(0);
+  ctrl.apply(shapes,weights,out,3.5);
+  assert.ok(out[7]<0.05&&out[9]<0.05,'blink suppresses wide/small-pupil overlay');
+
+  // 4. Shy pops clean binary blush sticker (1.0, never half-clipped); sustained sad (>1.4 s) unlocks tears.
+  weights[ARKIT_INDEX.eyeBlinkLeft]=weights[ARKIT_INDEX.eyeBlinkRight]=0;
+  ctrl.setMood('shy',[],4.0);
+  out.fill(0);
+  ctrl.apply(shapes,weights,out,4.1);
+  assert.equal(out[5],1,'shy pops clean binary blush sticker');
+
+  // Brief empathetic never shows tears; sustained sad (>1.4 s) pops clean binary tears.
+  ctrl.setMood('empathetic',[],7.0);
+  for(let i=1;i<=60;i++){out.fill(0);ctrl.apply(shapes,weights,out,7.0+i/60);}
+  assert.ok(out[12]>0.5,'empathetic shows worried brow');
+  assert.equal(out[6],0,'empathetic never flashes tears');
+  ctrl.setMood('sad',[],9.0);
+  for(let i=1;i<=100;i++){out.fill(0);ctrl.apply(shapes,weights,out,9.0+i/60);}
+  assert.equal(out[6],1,'sustained sad (>1.4 s) unlocks clean tear sticker');
+
+  // Clearing mood fades baseline and clears stickers cleanly.
+  ctrl.setMood(null,[],12.0);
+  for(let i=1;i<=150;i++){out.fill(0);ctrl.apply(shapes,weights,out,12.0+i/60);}
+  assert.ok(out.every(v=>v===0),'clearing mood fades all morphs back to zero');
+});
+
+test('interrupting mid-angry-pulse fast-releases scowl and angry clears lingering shy blush',()=>{
+  const shapes=['あ','まばたき','怒り左','怒り右','照れ'];
+  const ctrl=new ModelMorphController();
+  const weights=new Float32Array(ARKIT_COUNT),out=new Float32Array(shapes.length);
+
+  // Shy blush pops cleanly, then switching to angry clears blush immediately.
+  ctrl.setMood('shy',[],0);
+  out.fill(0);ctrl.apply(shapes,weights,out,0.05);
+  assert.equal(out[4],1);
+  ctrl.setMood('angry',[],0.2);
+  for(let i=1;i<=15;i++){out.fill(0);ctrl.apply(shapes,weights,out,0.2+i/60);}
+  assert.equal(out[4],0,'angry clears lingering shy blush');
+  assert.ok(out[2]>0.7,'angry onset pulse is strong');
+
+  // Interrupt at t=0.45 s: lingering angry pulse must fast-release within 0.35 s (not hang 1.4 s).
+  ctrl.setMood(null,[],0.45);
+  for(let i=1;i<=30;i++){out.fill(0);ctrl.apply(shapes,weights,out,0.45+i/60);}
+  assert.ok(out[2]<0.15,`angry brow fast-releases on interrupt (got ${out[2].toFixed(3)})`);
+});

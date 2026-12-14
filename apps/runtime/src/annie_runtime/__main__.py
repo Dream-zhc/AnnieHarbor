@@ -442,6 +442,12 @@ def main():
         face_idle_patrol_enabled=os.environ.get(
             "ANNIE_FACE_IDLE_PATROL_ENABLED",
             "1" if runtime_defaults.get("face_preview", {}).get("idle_patrol", True) else "0") == "1",
+        face_perception_enabled=os.environ.get(
+            "ANNIE_FACE_PERCEPTION_ENABLED",
+            "1" if runtime_defaults.get("face_preview", {}).get("perception_alive", True) else "0") == "1",
+        face_semantic_emotion_enabled=os.environ.get(
+            "ANNIE_FACE_SEMANTIC_EMOTION_ENABLED",
+            "1" if runtime_defaults.get("face_preview", {}).get("semantic_emotion", True) else "0") == "1",
         tts_mixed_mode_enabled=os.environ.get("ANNIE_TTS_MIXED_MODE_ENABLED", "0") == "1",
         tts_voice=(
             provider_defaults["tts"]["qwen_audio"]["voice"]

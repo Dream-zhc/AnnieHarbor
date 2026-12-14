@@ -13,7 +13,7 @@ from hashlib import sha256
 from annie_adapters.tts import TTS_LANGUAGE_HINTS, QwenTtsSocket, command, task_id, validate_model
 from annie_core.speech_style import SpeechStyle
 
-from annie_runtime.speech_expression import sounds_as_tags, without_sounds
+from annie_runtime.speech_expression import extract_marks, sounds_as_tags, without_sounds
 
 logger = logging.getLogger(__name__)
 FRAME_BYTES = 960  # 20ms, 24kHz, S16LE, mono; not the 16kHz MIC_AUDIO format.
@@ -150,6 +150,8 @@ class SpeechOutput:
         self.style_provider = style_provider
         self.mixed_enabled = mixed_enabled
         self.speech_style = None
+        self.active_emotion = None
+        self.active_sound_tags = ()
         self.run_to_first_pcm_ms = None
         self.first_chars = first_chars
         self.min_chars = min_chars
@@ -407,6 +409,8 @@ class SpeechOutput:
         self.turn_id = turn_id
         self.identity = dict(identity)
         self.speech_style = None
+        self.active_emotion = None
+        self.active_sound_tags = ()
         self.run_to_first_pcm_ms = None
         self.cancelled = False
         self.last_stop_reason = None
@@ -735,6 +739,8 @@ class SpeechOutput:
         self.turn_id = None
         self.identity = None
         self.speech_style = None
+        self.active_emotion = None
+        self.active_sound_tags = ()
         self.run_to_first_pcm_ms = None
         self.pending = ""
         self._mixed_reset()
@@ -856,6 +862,10 @@ class SpeechOutput:
                 "stream_epoch": self.stream_epoch, "start_sample": start_sample,
                 "end_sample": start_sample + len(pcm) // 2,
                 "audio_total_samples": start_sample + len(pcm) // 2,
+                **({"emotion": self.active_emotion}
+                   if not stop and self.active_emotion and self.active_emotion != "neutral" else {}),
+                **({"sound_tags": list(self.active_sound_tags)}
+                   if not stop and self.active_sound_tags else {}),
                 **({"stream_final": True} if stream_final else {}),
                 **({"stop": True} if stop else {}),
                 **({"reason": reason} if reason else {}),
@@ -977,6 +987,10 @@ class SpeechOutput:
                     # May prepare up to 1.28s of PCM ahead, but the Room's sole
                     # output cursor cannot advance until the first task drains.
                     await first
+                    self.active_emotion = use_tag or (
+                        use_style.emotion if use_style and use_style.emotion != "neutral" else None
+                    )
+                    self.active_sound_tags = ()
                     started = time.perf_counter()
                     while self._current(turn_id, identity):
                         item = await frames.get()
@@ -1114,6 +1128,8 @@ class SpeechOutput:
             if style is not None and not isinstance(style, SpeechStyle):
                 raise ValueError("TTS style_provider must return SpeechStyle or None")
             self.speech_style = style
+            self.active_emotion = style.emotion if style and style.emotion != "neutral" else None
+            self.active_sound_tags = ()
             if style is not None:
                 self._emit("tts.style.locked", speech_style=asdict(style))
                 if style.language != "yue" and style.language not in TTS_LANGUAGE_HINTS:
@@ -1188,6 +1204,13 @@ class SpeechOutput:
                                 self._mixed_first_sent.set()
                             return
                         if text:
+                            em_tags, snd_tags = extract_marks(text)
+                            if em_tags:
+                                self.active_emotion = em_tags[-1]
+                            if snd_tags:
+                                # Keep sound tags attached across the segment's PCM packets (submit runs ahead of receive).
+                                merged = tuple(dict.fromkeys((*self.active_sound_tags, *snd_tags)))[-3:]
+                                self.active_sound_tags = merged
                             await socket.send(command("continue-task", task,
                                                       text=sounds_as_tags(text)))
                             text = without_sounds(text)

@@ -154,7 +154,10 @@ enabled = true
 enabled = false
 
 [face_preview]
-# 表情预览（实验分支 test/audio2face）：待机时脖子与眼神的丝滑巡视开关。
-# 说话或收到云端 action_trigger 时自动平滑让出控制权，说完或打断后渐隐回待机巡视。
-# .env 的 ANNIE_FACE_IDLE_PATROL_ENABLED=0/1 覆盖本项；工作台面板也支持当页临时切换。
+# 表情预览（实验分支 test/audio2face）：待机活人感、感知反射与云端语义情绪联动开关。
+# idle_patrol：无人说话时的脖子/眼神待机巡视与偶发生活化小动作（.env: ANNIE_FACE_IDLE_PATROL_ENABLED=0/1）
+# perception_alive：借鉴 reachy_alive 的感知层（视觉注视、倾听、触摸/靠近/气味反射；.env: ANNIE_FACE_PERCEPTION_ENABLED=0/1）
+# semantic_emotion：云端语义情绪联动 Audio2Face 与模型眉眼/脸红形态（.env: ANNIE_FACE_SEMANTIC_EMOTION_ENABLED=0/1）
 idle_patrol = true
+perception_alive = true
+semantic_emotion = true

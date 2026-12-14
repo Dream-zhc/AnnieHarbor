@@ -146,13 +146,148 @@ export function writeMmdMorphs(names:readonly string[],weights:ArrayLike<number>
 const ACTION_BY_ID=new Map(MMD_MODEL_ACTIONS.map(action=>[action.id,action]));
 const TIMED_ATTACK=0.16,TIMED_HOLD=1.9,TIMED_RELEASE=0.44;
 const TIMED_DURATION=TIMED_ATTACK+TIMED_HOLD+TIMED_RELEASE;
+const BLINK_SENSITIVE_MORPHS=new Set([
+  '星目','星目2','はぁと','はぁと2','瞳小','恐ろしい子！','ハイライト消し',
+  'びっくり','びっくり左','びっくり右','笑い目+左','笑い目+右','笑い目',
+]);
+// MMD sticker planes (照れ/涙/星目) sit deep inside the skull at weight=0 and emerge cleanly near 1.0.
+// Never hold them at 0.2~0.5 where they stay invisible or clip awkwardly through the cheek mesh.
+const STICKER_MORPHS=new Set(['照れ','照れ2','涙','星目','星目2']);
 
-/** Drives model-native PMX morph buttons: timed one-shots + smooth on/off toggles. */
+/** Tier 1 — Subtle sustained brow/eye posture using split morphs (zero vertex double-stacking with ARKit).
+ *  Routine baseline never attaches skull-hidden stickers (照れ/涙); those are gated in Tier 3. */
+export const SEMANTIC_MMD_PROFILES:Record<string,Record<string,number>>={
+  excited:{にこり２左:0.38,にこり２右:0.38,'笑い目+左':0.40,'笑い目+右':0.40},
+  warm:{たれ目:0.34,にこり２左:0.28,にこり２右:0.28},
+  playful:{キリッ:0.34,にこり２左:0.34,にこり２右:0.34},
+  mischievously:{キリッ:0.42,にこり２左:0.38,にこり２右:0.38},
+  sarcastic:{キリッ:0.36,じと目左:0.30,じと目右:0.30},
+  curious:{上左:0.36,上右:0.36,びっくり左:0.24,びっくり右:0.24},
+  amazed:{びっくり左:0.52,びっくり右:0.52,上左:0.52,上右:0.52},
+  sad:{困る左:0.68,困る右:0.68,悲しい目左:0.56,悲しい目右:0.56,たれ目:0.36},
+  empathetic:{困る左:0.56,困る右:0.56,たれ目:0.48,悲しい目左:0.28,悲しい目右:0.28},
+  serious:{真面目左:0.50,真面目右:0.50,キリッ:0.32},
+  calm:{たれ目:0.24,にこり２左:0.18,にこり２右:0.18},
+  whispers:{たれ目:0.28},
+  angry:{怒り左:0.74,怒り右:0.74,キリッ:0.48,下:0.26},
+  scornful:{じと目左:0.54,じと目右:0.54,怒り左:0.40,怒り右:0.40},
+  tired:{じと目左:0.40,じと目右:0.40,困る左:0.24,困る右:0.24},
+  bored:{じと目左:0.46,じと目右:0.46},
+  reluctantly:{困る左:0.36,困る右:0.36,じと目左:0.22,じと目右:0.22},
+  shy:{たれ目:0.38,困る左:0.22,困る右:0.22},
+  喜:{にこり２左:0.36,にこり２右:0.36,'笑い目+左':0.36,'笑い目+右':0.36},
+  乐:{にこり２左:0.42,にこり２右:0.42,'笑い目+左':0.46,'笑い目+右':0.46},
+  怒:{怒り左:0.78,怒り右:0.78,キリッ:0.52,下:0.28},
+  哀:{困る左:0.72,困る右:0.72,悲しい目左:0.60,悲しい目右:0.60,たれ目:0.38},
+};
+
+/** Tier 2 — Envelope-shaped phrasal accent pulses fired on mood onset, sound tags, or rare vocal peaks. */
+type MoodPulseSpec={morphs:Record<string,number>;hold:number};
+export const MOOD_ACCENT_PULSES:Record<string,MoodPulseSpec>={
+  angry:{morphs:{怒り左:0.96,怒り右:0.96,キリッ:0.74,じと目左:0.28,じと目右:0.28},hold:0.95},
+  怒:{morphs:{怒り左:0.96,怒り右:0.96,キリッ:0.74,じと目左:0.28,じと目右:0.28},hold:0.95},
+  scornful:{morphs:{じと目左:0.78,じと目右:0.78,怒り左:0.60,怒り右:0.60},hold:0.85},
+  empathetic:{morphs:{困る左:0.80,困る右:0.80,たれ目:0.66,悲しい目左:0.46,悲しい目右:0.46},hold:0.90},
+  sad:{morphs:{困る左:0.90,困る右:0.90,悲しい目左:0.78,悲しい目右:0.78},hold:0.95},
+  哀:{morphs:{困る左:0.90,困る右:0.90,悲しい目左:0.78,悲しい目右:0.78},hold:0.95},
+  excited:{morphs:{'笑い目+左':0.78,'笑い目+右':0.78,にこり:0.54},hold:0.75},
+  喜:{morphs:{'笑い目+左':0.74,'笑い目+右':0.74,にこり:0.50},hold:0.75},
+  乐:{morphs:{'笑い目+左':0.84,'笑い目+右':0.84,にこり:0.58},hold:0.80},
+  amazed:{morphs:{びっくり左:0.80,びっくり右:0.80,上左:0.76,上右:0.76,瞳小:0.44},hold:0.70},
+  mischievously:{morphs:{キリッ:0.68,にこり２左:0.58,にこり２右:0.58},hold:0.75},
+  playful:{morphs:{'笑い目+左':0.62,'笑い目+右':0.62,キリッ:0.52},hold:0.70},
+};
+
+export const SOUND_MMD_BOOSTS:Record<string,Record<string,number>>={
+  laughing:{'笑い目+左':0.88,'笑い目+右':0.88,にこり:0.64},
+  giggles:{'笑い目+左':0.74,'笑い目+右':0.74,にこり２左:0.56,にこり２右:0.56},
+  sighing:{困る左:0.76,困る右:0.76,たれ目:0.60,悲しい目左:0.40,悲しい目右:0.40},
+  gasp:{びっくり左:0.82,びっくり右:0.82,上左:0.78,上右:0.78,瞳小:0.46},
+};
+
+type ActivePulse={morphs:Record<string,number>;start:number;attack:number;hold:number;release:number};
+const PULSE_ATTACK=0.16,PULSE_RELEASE=0.46;
+const MOOD_PULSE_COOLDOWN_S=3.4;
+const PEAK_PULSE_COOLDOWN_S=4.2;
+const BLUSH_COOLDOWN_S=8.0;
+const TEAR_HOLD_DELAY_S=1.4;
+const TEAR_COOLDOWN_S=12.0;
+
+/** Drives model-native PMX morph buttons plus 3-tier organic semantic mood rhythm (base + phrasal pulses + rare stickers). */
 export class ModelMorphController{
   private timed=new Map<string,number>();
   private toggled=new Set<string>();
   private toggleLevel=new Map<string,number>();
+  private moodTarget=new Map<string,number>();
+  private moodLevel=new Map<string,number>();
+  private pulses:ActivePulse[]=[];
+  private currentEmotion:string|null=null;
+  private currentSounds=new Set<string>();
+  private moodSince=0;
+  private lastMoodPulse=new Map<string,number>();
+  private lastPeakPulse=-Infinity;
+  private blushUntil=-Infinity;
+  private lastBlushAt=-Infinity;
+  private tearUntil=-Infinity;
+  private lastTearAt=-Infinity;
   private last=0;
+
+  setMood(emotion:string|null,sounds:readonly string[]=[],now?:number){
+    const t=now??this.last;
+    const prevEmotion=this.currentEmotion;
+    this.currentEmotion=emotion;
+    this.moodTarget.clear();
+    const profile=emotion?SEMANTIC_MMD_PROFILES[emotion]:undefined;
+    if(profile){
+      for(const [name,val] of Object.entries(profile)){
+        this.moodTarget.set(name,val);
+        if(!this.moodLevel.has(name))this.moodLevel.set(name,0);
+      }
+    }
+    if(emotion!==prevEmotion){
+      this.moodSince=t;
+      if(emotion){
+        const pulse=MOOD_ACCENT_PULSES[emotion];
+        const lastAt=this.lastMoodPulse.get(emotion)??-Infinity;
+        if(pulse&&t-lastAt>=MOOD_PULSE_COOLDOWN_S){
+          this.pulses.push({morphs:pulse.morphs,start:t,attack:PULSE_ATTACK,hold:pulse.hold,release:PULSE_RELEASE});
+          this.lastMoodPulse.set(emotion,t);
+        }
+      }else if(this.pulses.length){
+        // On interrupt or speech end, smoothly fast-release lingering pulses (~0.18 s) instead of holding scowls.
+        for(const p of this.pulses){
+          const elapsed=t-p.start;
+          const releaseEnd=p.attack+p.hold+p.release;
+          if(elapsed<releaseEnd-0.18){
+            p.hold=Math.max(0,elapsed-p.attack);
+            p.release=Math.min(p.release,0.18);
+          }
+        }
+      }
+    }
+    // Tier 3 blush: only on explicit shy (with 2.2 s gentle linger) or newly arrived giggles (cooldown-gated).
+    if(emotion==='shy'){
+      this.blushUntil=Math.max(this.blushUntil,t+2.2);
+      this.lastBlushAt=t;
+    }else if(emotion==='angry'||emotion==='怒'||emotion==='scornful'||emotion==='sad'||emotion==='哀'){
+      this.blushUntil=-Infinity;
+    }
+    const nextSounds=new Set(sounds);
+    for(const tag of nextSounds){
+      if(!this.currentSounds.has(tag)){
+        const boost=SOUND_MMD_BOOSTS[tag];
+        if(boost){
+          this.pulses.push({morphs:boost,start:t,attack:0.14,hold:0.90,release:0.46});
+        }
+        if(tag==='giggles'&&t-this.lastBlushAt>=BLUSH_COOLDOWN_S){
+          this.blushUntil=Math.max(this.blushUntil,t+1.8);
+          this.lastBlushAt=t;
+        }
+      }
+    }
+    this.currentSounds=nextSounds;
+    if(this.pulses.length>6)this.pulses.splice(0,this.pulses.length-6);
+  }
 
   trigger(id:string,now:number):boolean{
     const action=ACTION_BY_ID.get(id);
@@ -170,6 +305,9 @@ export class ModelMorphController{
   clear(){
     this.timed.clear();
     this.toggled.clear();
+    this.pulses=[];
+    this.blushUntil=-Infinity;
+    this.tearUntil=-Infinity;
   }
 
   activeIds(now:number):string[]{
@@ -190,12 +328,15 @@ export class ModelMorphController{
     );
     const eyeVisible=1-blink;
     const overlay=new Map<string,number>();
-    const add=(action:ModelMorphAction,level:number)=>{
-      const scaled=action.hideOnBlink?level*eyeVisible:level;
+    const put=(morph:string,level:number,hideOnBlink=false)=>{
+      let scaled=hideOnBlink||BLINK_SENSITIVE_MORPHS.has(morph)?level*eyeVisible:level;
+      // Sticker planes buried inside the skull must pop cleanly (0 or 1), never hover half-clipped.
+      if(STICKER_MORPHS.has(morph))scaled=scaled>=0.5?1:0;
       if(scaled<=1e-4)return;
-      for(const morph of action.morphs){
-        overlay.set(morph,Math.max(overlay.get(morph)??0,scaled));
-      }
+      overlay.set(morph,Math.max(overlay.get(morph)??0,scaled));
+    };
+    const add=(action:ModelMorphAction,level:number)=>{
+      for(const morph of action.morphs)put(morph,level,Boolean(action.hideOnBlink));
     };
     for(const [id,start] of [...this.timed.entries()]){
       const elapsed=now-start;
@@ -211,6 +352,45 @@ export class ModelMorphController{
       this.toggleLevel.set(id,next);
       const action=ACTION_BY_ID.get(id);
       if(action)add(action,next);
+    }
+    // Tier 1: smooth baseline semantic posture
+    const moodAlpha=1-Math.exp(-dt/0.26);
+    for(const [morph,level] of [...this.moodLevel.entries()]){
+      const target=this.moodTarget.get(morph)??0;
+      const next=Math.abs(target-level)<1e-3?target:level+(target-level)*moodAlpha;
+      if(next===0&&target===0){this.moodLevel.delete(morph);continue;}
+      this.moodLevel.set(morph,next);
+      put(morph,next);
+    }
+    // Tier 2: occasional vocal stress emphasis during long emotional replies
+    const open=unit((weights[ARKIT_INDEX.jawOpen]??0)-(weights[ARKIT_INDEX.mouthClose]??0));
+    if(this.currentEmotion&&open>0.48&&now-this.lastPeakPulse>=PEAK_PULSE_COOLDOWN_S){
+      const spec=MOOD_ACCENT_PULSES[this.currentEmotion];
+      if(spec){
+        this.pulses.push({morphs:spec.morphs,start:now,attack:0.14,hold:0.42,release:0.40});
+        this.lastPeakPulse=now;
+      }
+    }
+    this.pulses=this.pulses.filter(p=>now-p.start<=p.attack+p.hold+p.release);
+    for(const p of this.pulses){
+      const k=envelope(now-p.start,p.attack,p.hold,p.release);
+      if(k<=1e-4)continue;
+      for(const [morph,peak] of Object.entries(p.morphs))put(morph,peak*k);
+    }
+    // Tier 3: rare, geometrically clean sticker accents (照れ for shy/giggles, 涙 only for sustained sad)
+    if(this.currentEmotion==='shy'){
+      this.blushUntil=Math.max(this.blushUntil,now+1.8);
+    }
+    if(now<=this.blushUntil){
+      put('照れ',1);
+    }
+    if((this.currentEmotion==='sad'||this.currentEmotion==='哀')
+      &&now-this.moodSince>=TEAR_HOLD_DELAY_S&&now-this.lastTearAt>=TEAR_COOLDOWN_S){
+      this.tearUntil=now+3.2;
+      this.lastTearAt=now;
+    }
+    if(now<=this.tearUntil&&(this.currentEmotion==='sad'||this.currentEmotion==='哀')){
+      put('涙',1);
     }
     if(!overlay.size)return;
     for(let i=0;i<names.length;i++){

@@ -3392,7 +3392,7 @@ class RealtimeRobot:
 
     # ---- Decision model: spontaneous facial expressions ---------------------------
     def _maybe_auto_expression(self, *, final=False):
-        if (not self.auto_expression_enabled or not self._has_decision() or self.actions is None
+        if (not self.auto_expression_enabled or self.actions is None
                 or not self.actions.enabled or self.speech is None or not self.turn_id
                 or self._auto_expression_turn == self.turn_id
                 or self.turn_id == self.external_turn_id):
@@ -3403,10 +3403,11 @@ class RealtimeRobot:
         cached = self.robot.turn_cache.get(self.turn_id) or {}
         user_text = str(cached.get("user_text") or self.transcript or "")
         # A requested action needs no model and ignores cooldown/preferences;
-        # "做个动作" lets the model pick among all enabled actions. Both start
-        # with the first spoken word; a spontaneous face waits for a sentence.
+        # "做个动作"/"展示一下" lets the model pick among enabled actions (or safe fallback if model is down).
         asked = self._asked_motion(user_text)
         generic = asked is None and bool(GENERIC_MOTION.search(user_text))
+        if asked is None and not generic and not self._has_decision():
+            return
         end = next((i for i, char in enumerate(text) if char in "。！？!?；;\n～~…"), None)
         if not (asked or generic or final) and end is None and len(text) < 14:
             return
@@ -3439,30 +3440,51 @@ class RealtimeRobot:
             answer, script = {"choice": asked, "confidence": None, "source": "explicit"}, asked
         else:
             kind, client, model = self._decision_model()
+            fallback_script = None
+            if generic:
+                reply_mentioned = (self._asked_motion(first) if self.actions is not None
+                                   else explicit_motion(first, allowed))
+                if reply_mentioned in allowed:
+                    fallback_script = reply_mentioned
+                else:
+                    fallback_script = next(
+                        (s for s in ("smirk", "fast_double_blink", "agree_micro_nod", "tilt_head_left")
+                         if s in allowed),
+                        allowed[0] if allowed else None,
+                    )
             if client is None:  # only d3 is configured and it is down
                 self.publish("action.auto_failed", turn_id=turn_id, error="unavailable")
-                return
-            # d3 picks a face far more often: 19 of 76 replayed replies at 0.55, 12 at 0.7.
-            threshold = self.d3.expression_threshold if kind == "d3" else self.expression_threshold
-            self.decision_stats["expression_checks"] += 1
-            try:
-                question = (motion_question({script: self.actions.catalog[script]["description"]
-                                             for script in allowed})
-                            if generic else expression_question(allowed))
-                answers = await client.ask(
-                    {"用户": user_text[:300], "机器人回复开头": first[:120]}, {"face": question})
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                self.decision_stats["failures"] += 1
-                if kind == "d3":
-                    self.d3.failed(error_kind(exc))
-                self.publish("action.auto_failed", turn_id=turn_id, error=error_kind(exc),
-                             model=model)
-                return
-            answer = answers["face"]
-            script = (answer.get("choice") if generic and answer.get("choice") in allowed
-                      else expression_choice(answer, threshold=threshold))
+                if not fallback_script:
+                    return
+                answer, script = {"choice": fallback_script, "confidence": None, "source": "generic_fallback"}, fallback_script
+            else:
+                # d3 picks a face far more often: 19 of 76 replayed replies at 0.55, 12 at 0.7.
+                threshold = self.d3.expression_threshold if kind == "d3" else self.expression_threshold
+                self.decision_stats["expression_checks"] += 1
+                try:
+                    descriptions = (
+                        {script: self.actions.catalog.get(script, {}).get("description", script)
+                         for script in allowed}
+                        if self.actions is not None else {script: script for script in allowed}
+                    )
+                    question = motion_question(descriptions) if generic else expression_question(allowed)
+                    answers = await client.ask(
+                        {"用户": user_text[:300], "机器人回复开头": first[:120]}, {"face": question})
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self.decision_stats["failures"] += 1
+                    if kind == "d3":
+                        self.d3.failed(error_kind(exc))
+                    self.publish("action.auto_failed", turn_id=turn_id, error=error_kind(exc),
+                                 model=model)
+                    if not fallback_script:
+                        return
+                    answer, script = {"choice": fallback_script, "confidence": None, "source": "generic_fallback"}, fallback_script
+                else:
+                    answer = answers["face"]
+                    script = (answer.get("choice") if generic and answer.get("choice") in allowed
+                              else expression_choice(answer, threshold=threshold))
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         source = answer.get("source", "decision_model")
         self.publish("action.auto_decided", turn_id=turn_id, choice=answer.get("choice"),

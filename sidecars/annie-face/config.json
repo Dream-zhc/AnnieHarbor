@@ -10,7 +10,7 @@
   "engine": "a2f",
   "a2f": {
     "emotion": {},
-    "a2e": {"enabled": true, "window_s": 0.7, "skip": 5},
+    "a2e": {"enabled": true, "window_s": 0.7, "skip": 5, "semantic_blend": 0.78},
     "chunk": {"min_s": 0.1, "max_s": 0.4, "lookahead_s": 0.0}
   },
   "lam": {

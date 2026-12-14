@@ -24,6 +24,8 @@ export type FaceChunk={
   latencyMs:number|null;inferMs:number|null;engine:string|null;
   emotionChanges:[number,Record<string,number>|null][];
   emotion:Record<string,number>|null;  // what Audio2Emotion hears in her voice, e.g. {joy:0.62}
+  semanticEmotion:string|null;         // cloud semantic emotion from reb_tts, e.g. 'excited'
+  semanticSound:string[];              // paralinguistic sound tags, e.g. ['laughing']
 };
 export type FaceStop={key:string;atSample:number|null;reason:string};
 
@@ -57,10 +59,14 @@ export function decodeFaceFrames(message:unknown,robotId?:string):FaceChunk|null
         &&change[0]<Number(count))emotionChanges.push([change[0],decodeEmotion(change[1])]);
     }
   }
+  const semanticEmotion=typeof m.semantic_emotion==='string'&&m.semantic_emotion.trim()?m.semantic_emotion.trim():null;
+  const semanticSound=Array.isArray(m.semantic_sound)
+    ?m.semantic_sound.filter((item):item is string=>typeof item==='string'&&item.trim().length>0):[];
   return {key:streamKey(m.conversation_id,Number(epoch)),emotionChanges,conversationId:m.conversation_id,epoch:Number(epoch),
     seq:Number(seq),startSample:Number(start),samplesPerFrame:TTS_RATE/30,count:Number(count),weights,
     final:m.final===true,latencyMs:number(m.latency_ms),inferMs:number(m.infer_ms),
-    engine:typeof m.engine==='string'?m.engine:null,emotion:decodeEmotion(m.emotion)};
+    engine:typeof m.engine==='string'?m.engine:null,emotion:decodeEmotion(m.emotion),
+    semanticEmotion,semanticSound};
 }
 
 function decodeEmotion(value:unknown):Record<string,number>|null{
@@ -83,9 +89,28 @@ export function decodeFaceStop(message:unknown,robotId?:string):FaceStop|null{
 // Audio2Face-3D 的 10 种情绪（Audio2Emotion 从她的声音里听出来）
 const EMOTION_LABELS:Record<string,string>={amazement:'惊奇',anger:'生气',cheekiness:'调皮',disgust:'嫌弃',
   fear:'害怕',grief:'悲痛',joy:'开心',outofbreath:'喘气',pain:'痛苦',sadness:'难过'};
+// 云端语义情绪与副语言标签（来自主脑 speech_style / speech_expression / 感知反射）
+const SEMANTIC_LABELS:Record<string,string>={
+  excited:'开心兴奋',warm:'温柔关切',playful:'俏皮',mischievously:'坏笑调皮',sarcastic:'打趣调侃',
+  curious:'好奇',amazed:'惊喜',sad:'低落难过',empathetic:'共情安慰',serious:'认真稳重',
+  calm:'平稳安抚',whispers:'轻声',angry:'生气',scornful:'嫌弃',tired:'疲惫',bored:'无聊',
+  reluctantly:'勉强',shy:'害羞',喜:'喜悦',乐:'开心',怒:'生气',哀:'难过',中:'中性',
+};
+const SOUND_LABELS:Record<string,string>={
+  laughing:'笑声',giggles:'轻笑',snorts:'轻哼',sighing:'叹气',gasp:'吸气惊讶',
+};
 /** 「开心 62 · 惊奇 15」：最强的两种。 */
 export const emotionText=(emotion:Record<string,number>|null)=>emotion?Object.entries(emotion)
   .sort((a,b)=>b[1]-a[1]).slice(0,2).map(([name,level])=>`${EMOTION_LABELS[name]??name} ${Math.round(level*100)}`).join(' · '):'';
+export const semanticEmotionText=(emotion:string|null,sounds:readonly string[]=[])=>{
+  const parts:string[]=[];
+  if(emotion&&emotion!=='neutral'&&emotion!=='中')parts.push(SEMANTIC_LABELS[emotion]??emotion);
+  for(const tag of sounds){
+    const label=SOUND_LABELS[tag];
+    if(label&&!parts.includes(label))parts.push(label);
+  }
+  return parts.join(' · ');
+};
 
 export type TimelineSample='empty'|'before'|'active'|'after';
 
@@ -103,6 +128,8 @@ export class FaceTimeline{
   lastInferMs:number|null=null;
   engine:string|null=null;
   emotion:Record<string,number>|null=null;
+  semanticEmotion:string|null=null;
+  semanticSound:string[]=[];
 
   private retired=new Set<string>();
 
@@ -116,6 +143,7 @@ export class FaceTimeline{
     else if(this.key&&key!==this.key)this.retire(this.key);
     this.key=key;this.chunks=[];this.final=false;this.stoppedAt=null;this.firstArrival=null;
     this.firstStart=null;this.frames=0;this.late=0;this.lastLatencyMs=null;this.lastInferMs=null;this.emotion=null;
+    this.semanticEmotion=null;this.semanticSound=[];
   }
 
   /** `cursor`: the stream's played sample when the chunk arrived (null = unknown). */
@@ -143,6 +171,8 @@ export class FaceTimeline{
     // at_sample is a publication boundary, potentially seconds ahead of the actual speaker.
     this.stoppedAt=atSample??0;
     this.emotion=null;
+    this.semanticEmotion=null;
+    this.semanticSound=[];
   }
 
   get endSample(){
@@ -162,6 +192,8 @@ export class FaceTimeline{
       if(position<0||position>=chunk.count)continue;
       const frame=Math.floor(position),t=position-frame;
       this.emotion=chunk.emotion;
+      this.semanticEmotion=chunk.semanticEmotion;
+      this.semanticSound=chunk.semanticSound;
       for(const [at,value] of chunk.emotionChanges){
         if(at>frame)break;
         this.emotion=value;

@@ -299,7 +299,12 @@ def expression_choice(answer, *, threshold=0.55):
 _EXPRESSION_NAMES = (("surprise", r"惊讶|吃惊|震惊|惊(?=[。！？!?，,…]|$)"),
                      ("smirk", r"坏笑|奸笑|邪笑"), ("proud", r"得意|嘚瑟|骄傲"),
                      ("skeptical", r"怀疑|狐疑|半信半疑|疑惑|困惑"), ("shy", r"害羞|脸红"))
-_EXPRESSION_REQUEST = re.compile(r"表情|做个|做一个|来个|来一个|演一下|装一下|给我看")
+_EXPRESSION_ASK = re.compile(r"表情|做个|做一个|来个|来一个|演一下|装一下|给我看|展示(?:一下|个)?")
+_EXPRESSION_REQUEST = re.compile(
+    r"表情|做个|做一个|来个|来一个|演一下|装一下|给我看|展示(?:一下|个)?"
+    r"|(?:惊讶|吃惊|震惊|坏笑|奸笑|邪笑|得意|嘚瑟|骄傲|怀疑|狐疑|害羞|脸红)"
+    r"(?:一下|一个(?=[。！？!?，,…吧呀啊呢嘛呗看给]|$))"
+)
 
 
 def _look(side, toward=None):
@@ -315,15 +320,24 @@ def _look(side, toward=None):
 _MOTION_NAMES = (
     ("agree_micro_nod", r"点(?:个|一下|下)?头"),
     ("shake_head", r"摇(?:个|一下|下)?头"),
-    ("look_left", _look(r"左(?:边|手边|侧)", toward="左")),
-    ("look_right", _look(r"右(?:边|手边|侧)", toward="右")),
-    ("look_up", _look(r"(?:上面|上边|头顶|天花板)", toward="上") + r"|抬头看"),
+    ("look_left", _look(r"左(?:边|手边|侧)", toward="左") + r"|(?:往|向|朝)左(?:边|侧)?转(?:个|一下|下)?头"),
+    ("look_right", _look(r"右(?:边|手边|侧)", toward="右") + r"|(?:往|向|朝)右(?:边|侧)?转(?:个|一下|下)?头"),
+    ("look_up", _look(r"(?:上面|上边|头顶|天花板)", toward="上") + r"|抬头(?:看|一下)"),
+    ("wink_right", r"右眼\s*(?:眨|一下|wink|温克)|眨(?:个|一下|下)?右眼|wink.*右"),
+    ("wink_left", r"左眼\s*(?:眨|一下|wink|温克)|眨(?:个|一下|下)?左眼|眨(?:一下|下)?(?:一只|单)眼|抛(?:个|一下)?媚眼|(?:给|来|眨|抛)(?:我)?(?:个|一下)?\s*wink"),
     ("fast_double_blink", r"眨(?:眨|两下|一下|个)?双?眼|眨两下"),
+    ("yawn_stretch", r"打(?:个|一下|下|了个)?哈欠"),
+    ("sigh_droop", r"叹(?:口|个|一下|了口)?气"),
+    ("micro_tilt", r"(?:向|往)?右歪(?:个|一下|歪)?头"),
+    ("tilt_head_left", r"(?:向|往)?左歪(?:个|一下|歪)?头|歪(?:个|一下|歪)头"),
+    ("sniff_forward", r"(?:用鼻子)?(?:闻一闻|闻一下|嗅一嗅|嗅一下)"),
 )
+_SELF_NARRATIVE = re.compile(r"^\s*我(?!.*(?:让你|要你|叫你|看你|请你|[，,。！？!?\s]你|陪我|给我|帮我|来个|做个|做一个|演一下|展示))")
+_SELF_GUARDED_SCRIPTS = frozenset({"yawn_stretch", "sigh_droop", "sniff_forward"})
 LOOK_SCRIPTS = ("look_left", "look_right", "look_up")
 # "转头看看" names no side; "旋转头了吗" is a question, not a request.
 _HEAD_TURN = re.compile(r"(?:转|扭|回|侧)(?:个|一下|下)?(?:头|身)(?:去|过去|过来)?看|[转扭]过去看")
-GENERIC_MOTION = re.compile(r"做个动作|做一个动作|来个动作|动一下|动一动|表演一下")
+GENERIC_MOTION = re.compile(r"做个动作|做一个动作|来个动作|动一下|动一动|表演一下|展示一下|展示个动作|秀一下")
 _NEGATED = re.compile(r"别|不要|不用|不许|停")
 _ASK_ACTION = re.compile(r"做|作|来个|来一个|来一下|整个|摆个|表演")
 _NAME_NOISE = re.compile(r"[（(][^）)]*[）)]|[\s·・_\-]+")
@@ -341,7 +355,8 @@ def explicit_motion(user_text, allowed, *, names=None):
     if face in allowed:
         return face
     script = next((script for script, pattern in _MOTION_NAMES
-                   if script in allowed and re.search(pattern, text)), None)
+                   if script in allowed and re.search(pattern, text, re.IGNORECASE)
+                   and not (script in _SELF_GUARDED_SCRIPTS and _SELF_NARRATIVE.search(text))), None)
     if script is None and names:
         script = named_motion(text, {key: name for key, name in names.items() if key in allowed})
     return script
@@ -469,6 +484,8 @@ def motion_question(descriptions):
 def explicit_expression(user_text):
     text = str(user_text or "")
     if not _EXPRESSION_REQUEST.search(text) or re.search(r"别|不要|不用|不许", text):
+        return None
+    if not _EXPRESSION_ASK.search(text) and _SELF_NARRATIVE.search(text):
         return None
     return next((script for script, names in _EXPRESSION_NAMES if re.search(names, text)), None)
 

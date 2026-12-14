@@ -901,6 +901,8 @@ class HarborRuntime:
         voice_mimic_enabled: bool = False,
         dialect_follow_enabled: bool = False,
         face_idle_patrol_enabled: bool = True,
+        face_perception_enabled: bool = True,
+        face_semantic_emotion_enabled: bool = True,
         recording_keep_days: int = 7,
         tts_mixed_mode_enabled: bool = False,
         acoustic_url: str | None = None,
@@ -1061,6 +1063,8 @@ class HarborRuntime:
         }
         self.dialect_follow_enabled = bool(dialect_follow_enabled)
         self.face_idle_patrol_enabled = bool(face_idle_patrol_enabled)
+        self.face_perception_enabled = bool(face_perception_enabled)
+        self.face_semantic_emotion_enabled = bool(face_semantic_emotion_enabled)
         if recording_dir is not None:
             from annie_runtime.audio_archive import AudioArchive
 
@@ -2916,7 +2920,11 @@ class HarborRuntime:
             },
             # Mouth alignment runs as the standalone Windows tts_viseme service.
             "viseme": visemes,
-            "face_preview": {"idle_patrol": self.face_idle_patrol_enabled},
+            "face_preview": {
+                "idle_patrol": self.face_idle_patrol_enabled,
+                "perception_alive": self.face_perception_enabled,
+                "semantic_emotion": self.face_semantic_emotion_enabled,
+            },
             "capabilities": {
                 "brain": "fake",
                 "room": room_capability,

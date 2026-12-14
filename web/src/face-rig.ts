@@ -3,10 +3,17 @@
 import {ARKIT_COUNT,ARKIT_INDEX,type ArkitName} from './face-frames.ts';
 
 export type HeadPose={pitch:number;yaw:number;roll:number};  // 弧度：低头 / 向她自己的左边转 / 向她左肩歪
-export type ControlMode='manual'|'cloud'|'speaking'|'patrol'|'idle';
+export type ControlMode='manual'|'cloud'|'speaking'|'reflex'|'social_gaze'|'patrol'|'idle';
 export type TriggerSource='manual'|'cloud'|'auto';
 export const CONTROL_MODE_LABELS:Record<ControlMode,string>={
-  manual:'手动指令',cloud:'云端动作',speaking:'说话驱动',patrol:'待机巡视',idle:'安静待机',
+  manual:'手动指令',cloud:'云端动作',speaking:'说话驱动',
+  reflex:'感知反射',social_gaze:'社交注视',patrol:'待机巡视',idle:'安静待机',
+};
+export type ExternalAliveDirective={
+  layer:ControlMode;
+  gazeTarget:{yaw:number;pitch:number;roll:number}|null;
+  triggerClip:string|null;
+  energy?:number;
 };
 type Weights=Partial<Record<ArkitName,number>>;
 type Pose={weights:Weights;head?:Partial<HeadPose>};
@@ -104,6 +111,26 @@ const CLIPS:Record<string,Clip>={
     return {weights:{browInnerUp:0.3*k,...both('browOuterUp',0.25*k)},head:{pitch:0.07*k}};
   }},
   brow_flash:held(0.6,{browInnerUp:0.55,...both('browOuterUp',0.5),...both('eyeWide',0.15)},{},0.12,0.3),
+  // 语义情绪起势微姿态（只动眉眼与轻度头颈，绝不改动说话嘴型）
+  mood_angry:held(1.5,{...both('browDown',0.55),...both('noseSneer',0.35),...both('eyeSquint',0.3)},{pitch:0.09,roll:-0.06},0.16,0.42),
+  mood_empathy:held(1.8,{browInnerUp:0.55,...both('eyeLookDown',0.12)},{pitch:0.08,roll:0.13},0.22,0.5),
+  mood_sad:held(2.0,{browInnerUp:0.65,...both('eyeLookDown',0.22)},{pitch:0.13,roll:0.09},0.25,0.55),
+  mood_excited:held(1.3,{...both('cheekSquint',0.45),...both('browOuterUp',0.35)},{pitch:-0.07,roll:0.06},0.14,0.38),
+  mood_mischief:held(1.5,{browDownLeft:0.22,browOuterUpRight:0.48,...both('cheekSquint',0.35)},{roll:0.11,yaw:-0.08},0.18,0.42),
+  mood_amazed:held(1.3,{browInnerUp:0.7,...both('browOuterUp',0.65),...both('eyeWide',0.55)},{pitch:-0.09},0.12,0.4),
+  mood_sigh:held(1.7,{browInnerUp:0.5,...both('eyeLookDown',0.25)},{pitch:0.14},0.25,0.55),
+};
+
+export const EMOTION_ONSET_CLIPS:Record<string,string>={
+  angry:'mood_angry',怒:'mood_angry',scornful:'mood_angry',
+  empathetic:'mood_empathy',
+  sad:'mood_sad',哀:'mood_sad',
+  excited:'mood_excited',喜:'mood_excited',乐:'mood_excited',
+  mischievously:'mood_mischief',playful:'mood_mischief',
+  amazed:'mood_amazed',
+};
+export const SOUND_ONSET_CLIPS:Record<string,string>={
+  laughing:'mood_excited',giggles:'mood_excited',sighing:'mood_sigh',gasp:'mood_amazed',snorts:'mood_mischief',
 };
 
 /** Panel buttons, in display order (all universal face & neck clips). */
@@ -196,9 +223,9 @@ export class ExpressionLayer{
   clear(){this.active=[];}
 
   /** `speaking`: speech frames are driving the face; `gain` makes her own beats as exaggerated as the
-   * speech. Frames that blink by themselves (LAM-A2E) keep their blinks; frames that never do
-   * (Audio2Face-3D) get hers, or she would stare for the whole reply. */
-  apply(base:Float32Array,now:number,speaking:boolean,out:Float32Array,gain=1):HeadPose{
+   * speech. Optional `directive` connects the reachy_alive perception & idle arbiter cleanly. */
+  apply(base:Float32Array,now:number,speaking:boolean,out:Float32Array,gain=1,
+    directive?:ExternalAliveDirective):HeadPose{
     const dt=Math.max(0,now-this.last);
     out.set(base);
     if(speaking)this.beats(base[ARKIT_INDEX.jawOpen]-base[ARKIT_INDEX.mouthClose],now,dt,gain);
@@ -208,15 +235,31 @@ export class ExpressionLayer{
       this.trigger(this.random()<0.15?'double_blink':'blink',now,0.9+this.random()*0.1,'auto');
       this.nextBlink=now+2.5+this.random()*2.5;
     }
+    if(directive?.triggerClip&&!speaking){
+      this.trigger(directive.triggerClip,now,Math.min(1.15,gain),'auto');
+    }
     this.active=this.active.filter(item=>now-item.start<=item.clip.duration);
     const hasManual=this.active.some(item=>item.source==='manual');
     const hasCloud=this.active.some(item=>item.source==='cloud');
-    const patrolling=this.idlePatrol&&!speaking&&!hasManual&&!hasCloud;
-    this.lastMode=hasManual?'manual':hasCloud?'cloud':speaking?'speaking':patrolling?'patrol':'idle';
+    const directedTarget=!speaking&&!hasManual&&!hasCloud&&directive?.gazeTarget?directive.gazeTarget:null;
+    const directedLayer=directedTarget&&(directive?.layer==='reflex'||directive?.layer==='social_gaze')
+      ?directive.layer:null;
+    const patrolling=!directedLayer&&this.idlePatrol&&!speaking&&!hasManual&&!hasCloud;
+    this.lastMode=hasManual?'manual':hasCloud?'cloud':speaking?'speaking':directedLayer??(patrolling?'patrol':'idle');
 
-    // Idle neck & eye patrol: eye leads by ~140 ms, neck follows smoothly via damped spring.
-    let patrolPitch=0,patrolYaw=0,patrolRoll=0;
-    if(patrolling){
+    // Idle neck & eye patrol or reachy_alive social gaze / reflex tracking.
+    let basePitch=0,baseYaw=0,baseRoll=0;
+    if(directedTarget){
+      baseYaw=directedTarget.yaw;
+      basePitch=directedTarget.pitch;
+      baseRoll=directedTarget.roll;
+      // Eyes lead smoothly toward the tracked face/reflex target, relaxing as the neck aligns.
+      const residualYaw=baseYaw-this.headSpring.yaw.pos;
+      const residualPitch=basePitch-this.headSpring.pitch.pos;
+      this.gaze.tx=Math.max(-0.42,Math.min(0.42,residualYaw*1.25+baseYaw*0.16));
+      this.gaze.ty=Math.max(-0.28,Math.min(0.28,-residualPitch*1.25-basePitch*0.14));
+      this.nextGaze=now+1.4;
+    }else if(patrolling){
       if(now>=this.nextPatrol){
         const center=this.random()<0.3;
         this.patrolGoal=center
@@ -230,9 +273,9 @@ export class ExpressionLayer{
         this.nextGaze=this.nextPatrol;
       }
       if(now-this.patrolStart>=0.14){
-        patrolPitch=this.patrolGoal.pitch;
-        patrolYaw=this.patrolGoal.yaw;
-        patrolRoll=this.patrolGoal.roll;
+        basePitch=this.patrolGoal.pitch;
+        baseYaw=this.patrolGoal.yaw;
+        baseRoll=this.patrolGoal.roll;
         // As the neck catches up, eyes relax smoothly toward a small residual offset.
         const residualYaw=this.patrolGoal.yaw-this.headSpring.yaw.pos;
         const residualPitch=this.patrolGoal.pitch-this.headSpring.pitch.pos;
@@ -249,10 +292,11 @@ export class ExpressionLayer{
     this.last=now;
     this.gaze.x+=(this.gaze.tx-this.gaze.x)*follow;this.gaze.y+=(this.gaze.ty-this.gaze.y)*follow;
     addGaze(out,this.gaze.x,this.gaze.y);
+    const breathScale=0.85+0.3*(directive?.energy??0.85);
     const goal:HeadPose={
-      pitch:Math.sin(now*0.53)*0.015+Math.sin(now*1.31)*0.006+patrolPitch,
-      yaw:Math.sin(now*0.37+1.1)*0.025+patrolYaw,
-      roll:Math.sin(now*0.29+2.3)*0.012+patrolRoll,
+      pitch:(Math.sin(now*0.53)*0.015+Math.sin(now*1.31)*0.006)*breathScale+basePitch,
+      yaw:Math.sin(now*0.37+1.1)*0.025*breathScale+baseYaw,
+      roll:Math.sin(now*0.29+2.3)*0.012*breathScale+baseRoll,
     };
     for(const item of this.active){
       const pose=item.clip.pose(now-item.start);
@@ -268,14 +312,18 @@ export class ExpressionLayer{
       goal.roll+=(pose.head?.roll??0)*item.gain;
     }
     for(let i=0;i<ARKIT_COUNT;i++)out[i]=Math.min(1,Math.max(0,out[i]));
-    // Critically-damped 2nd-order spring guarantees smooth servo-safe handoff between patrol & cloud.
-    const omega=patrolling?3.2:9.5;
+    // Critically-damped 2nd-order spring guarantees smooth, servo-safe handoff across all priority layers.
+    const omega=patrolling?2.4:directedLayer==='social_gaze'?3.6:6.2;
+    const maxSpeed=patrolling?0.75:directedLayer==='social_gaze'?1.25:2.0;
     return {
-      pitch:stepSpring(this.headSpring.pitch,goal.pitch,omega,dt),
-      yaw:stepSpring(this.headSpring.yaw,goal.yaw,omega,dt),
-      roll:stepSpring(this.headSpring.roll,goal.roll,omega,dt),
+      pitch:stepSpring(this.headSpring.pitch,goal.pitch,omega,dt,maxSpeed),
+      yaw:stepSpring(this.headSpring.yaw,goal.yaw,omega,dt,maxSpeed),
+      roll:stepSpring(this.headSpring.roll,goal.roll,omega,dt,maxSpeed),
     };
   }
+
+  hasManualActive(now:number){return this.active.some(item=>item.source==='manual'&&now-item.start<=item.clip.duration);}
+  hasCloudActive(now:number){return this.active.some(item=>item.source==='cloud'&&now-item.start<=item.clip.duration);}
 
   get activeNames(){return this.active.map(item=>item.name);}
 

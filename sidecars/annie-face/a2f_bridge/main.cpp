@@ -4,7 +4,7 @@
 // It reads 16 kHz audio on stdin and writes the 52 ARKit weights of every frame on stdout, as soon as
 // the model has heard enough audio for that frame. Arguments are key=value:
 //   model=<Audio2Face model.json>  tracks=2  fps=30  diffusion=0  identity=0  gpu_solver=0
-//   a2e=<Audio2Emotion model.json>  a2e_window=16000  a2e_skip=2      (Audio2Emotion is optional)
+//   a2e=<Audio2Emotion model.json>  a2e_window=16000  a2e_skip=2  a2e_semantic_blend=0.68
 // Binary messages, little endian:
 //   stdin   'A' u32 track, u32 n, f32[n]    more audio of the track's reply
 //           'E' u32 track                    the reply's audio is complete: send its last frames
@@ -82,10 +82,11 @@ struct Bridge {
   Owned<nva2f::IBlendshapeExecutorBundle> bundle;
   Owned<nva2e::IEmotionExecutor> emotion;  // Audio2Emotion, when enabled
   std::int64_t emotionShift = 0;  // an emotion is placed where the face may use it without waiting
-  std::vector<std::vector<float>> emotions;  // base emotion per track
+  float semanticBlend = 0.68f;  // weight of cloud semantic emotion when non-zero (fused with A2E)
+  std::vector<std::vector<float>> emotions;  // cloud/base emotion per track
   std::vector<std::atomic<std::uint64_t>> frames;
   std::vector<std::int64_t> lastEmotion, lastReport;
-  std::vector<float> scratch;
+  std::vector<float> scratch, fused;
   explicit Bridge(std::size_t tracks)
       : emotions(tracks), frames(tracks), lastEmotion(tracks, -1), lastReport(tracks, -1) {}
 };
@@ -103,25 +104,55 @@ void onFrame(void* user, const nva2f::IBlendshapeExecutor::HostResults& results,
 }
 
 // Audio2Emotion's window is centred on its timestamp; it is moved later by `emotionShift` so that the
-// face never waits for it longer than for its own 0.26 s of look-ahead.
+// face never waits for it longer than for its own 0.26 s of look-ahead. When a non-zero cloud semantic
+// emotion was set via 'M', fuse it with A2E so semantics guide the upper face while acoustics keep vitality.
 bool onEmotion(void* user, const nva2e::IEmotionExecutor::Results& results) {
   auto& bridge = *static_cast<Bridge*>(user);
   const auto track = results.trackIndex;
   const std::int64_t timestamp = results.timeStampCurrentFrame + bridge.emotionShift;
   auto& accumulator = bridge.bundle->GetEmotionAccumulator(track);
   if (timestamp <= bridge.lastEmotion[track] || accumulator.IsClosed()) return true;
-  if (auto error = accumulator.Accumulate(timestamp, results.emotions, results.cudaStream)) {
-    sendText('X', "emotion: " + error.message());
-    return false;
-  }
-  bridge.lastEmotion[track] = timestamp;
-  if (timestamp - bridge.lastReport[track] >= 3200) {  // tell face_service about 5 times a second
+  const auto& semantic = bridge.emotions[track];
+  const bool hasSemantic = bridge.semanticBlend > 0.0f && semantic.size() == results.emotions.Size() &&
+      std::any_of(semantic.begin(), semantic.end(), [](float v) { return v > 1e-4f; });
+  const bool report = timestamp - bridge.lastReport[track] >= 3200;
+  if (hasSemantic || report) {
     bridge.scratch.resize(results.emotions.Size());
     nva2x::CopyDeviceToHost(nva2x::HostTensorFloatView{bridge.scratch.data(), bridge.scratch.size()},
                             results.emotions, results.cudaStream);
     bridge.bundle->GetCudaStream().Synchronize();
-    sendValues('S', static_cast<std::uint32_t>(track), timestamp, bridge.scratch.data(),
-               static_cast<std::uint32_t>(bridge.scratch.size()));
+  }
+  if (hasSemantic) {
+    const float w = std::clamp(bridge.semanticBlend, 0.0f, 1.0f);
+    // Emotion order: 0=amazement, 1=anger, 2=cheekiness, 3=disgust, 4=fear, 5=grief, 6=joy, 7=outofbreath, 8=pain, 9=sadness
+    const bool positive = semantic.size() > 9 && (semantic[6] >= 0.25f || semantic[2] >= 0.25f || semantic[0] >= 0.25f) &&
+        semantic[1] < 0.05f && semantic[3] < 0.05f && semantic[9] < 0.15f;
+    const bool angry = semantic.size() > 9 && (semantic[1] >= 0.35f || semantic[3] >= 0.35f);
+    const bool sad = semantic.size() > 9 && (semantic[9] >= 0.35f || semantic[5] >= 0.20f) && semantic[1] < 0.20f;
+    bridge.fused.resize(semantic.size());
+    for (std::size_t i = 0; i < semantic.size(); ++i) {
+      float acoustic = bridge.scratch[i];
+      if (positive && (i == 1 || i == 3 || i == 9)) acoustic *= 0.10f;
+      else if (angry && (i == 6 || i == 2)) acoustic *= 0.10f;
+      else if (sad && (i == 6 || i == 1 || i == 3)) acoustic *= 0.15f;
+      bridge.fused[i] = std::clamp(w * semantic[i] + (1.0f - w) * acoustic, 0.0f, 1.0f);
+    }
+    const nva2x::HostTensorFloatConstView view{bridge.fused.data(), bridge.fused.size()};
+    if (auto error = accumulator.Accumulate(timestamp, view, results.cudaStream)) {
+      sendText('X', "emotion: " + error.message());
+      return false;
+    }
+  } else {
+    if (auto error = accumulator.Accumulate(timestamp, results.emotions, results.cudaStream)) {
+      sendText('X', "emotion: " + error.message());
+      return false;
+    }
+  }
+  bridge.lastEmotion[track] = timestamp;
+  if (report) {
+    const auto& outVals = hasSemantic ? bridge.fused : bridge.scratch;
+    sendValues('S', static_cast<std::uint32_t>(track), timestamp, outVals.data(),
+               static_cast<std::uint32_t>(outVals.size()));
     bridge.lastReport[track] = timestamp;
   }
   return true;
@@ -223,10 +254,12 @@ int main(int argc, char** argv) {
   const std::string a2e = get("a2e", "");
   const std::size_t a2eWindow = std::stoul(get("a2e_window", "16000"));
   const std::size_t a2eSkip = std::stoul(get("a2e_skip", "2"));
+  const float a2eSemanticBlend = std::clamp(std::stof(get("a2e_semantic_blend", "0.68")), 0.0f, 1.0f);
   if (tracks < 1 || tracks > 8) return fail("tracks must be 1..8");
 
   if (auto error = nva2x::SetCudaDeviceIfNeeded(0)) return fail("cuda", error);
   Bridge bridge(tracks);
+  bridge.semanticBlend = a2eSemanticBlend;
   const auto skin = nva2f::IGeometryExecutor::ExecutionOption::Skin;
   bridge.bundle.reset(diffusion
       ? nva2f::ReadDiffusionBlendshapeSolveExecutorBundle(tracks, model.c_str(), skin, gpuSolver, identity,
@@ -269,7 +302,8 @@ int main(int argc, char** argv) {
          << ",\"tracks\":" << tracks << ",\"emotion_size\":" << emotionSize
          << ",\"diffusion\":" << (diffusion ? "true" : "false")
          << ",\"a2e\":" << (bridge.emotion ? "true" : "false")
-         << ",\"a2e_shift\":" << bridge.emotionShift << "}";
+         << ",\"a2e_shift\":" << bridge.emotionShift
+         << ",\"semantic_blend\":" << bridge.semanticBlend << "}";
   sendText('H', header.str());
 
   std::vector<float> buffer;

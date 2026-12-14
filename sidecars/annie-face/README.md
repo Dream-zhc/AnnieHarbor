@@ -35,7 +35,7 @@
 | `robots` | 机器人和 Room 一一对应：annie-a→roomv2、annie-b→roomv3；`annie-test`→`facetest` 是自测用的私有房间，默认关着 |
 | `engine` | `a2f` 或 `lam` |
 | `a2f.emotion` | 每段回复的情绪底色（装了 Audio2Emotion 时是它的起点），名字取自 amazement、anger、cheekiness、disgust、fear、grief、joy、outofbreath、pain、sadness，取值 0～1；默认 `{}`（中性） |
-| `a2f.a2e` | Audio2Emotion：`enabled`（默认开，没装就自动不用）、`window_s` 听多长一段判断情绪（`config.json` 设 0.7 秒，代码兜底 1.0 秒）、`skip` 每几帧推理一次（`config.json` 设 5，即每 6 帧约每秒 5 次；代码兜底 2） |
+| `a2f.a2e` | Audio2Emotion + 云端语义融合：`enabled`（默认开，没装就自动不用）、`window_s` 听多长一段判断情绪（`config.json` 设 0.7 秒，代码兜底 1.0 秒）、`skip` 每几帧推理一次（`config.json` 设 5，即每 6 帧约每秒 5 次；代码兜底 2）、`semantic_blend` 云端语义权重（默认 `0.78`，取值 `0～1`；当 `reb_tts` 带非中性 `emotion`/`sound_tags` 或明确中文语气词时，按 `blend × 语义 + (1 - blend) × 声学` 融合并对反向声学通道做互抑制） |
 | `a2f.jaw` | 下巴：`gain` 放大倍数（默认 1.6）、`max` 上限（默认 0.85，留一点不顶满） |
 | `a2f.seal` | 闭唇：Claire 发 b/p/m 时下巴还开着一点（约 0.1），靠抿唇（`mouthPress`）和卷唇（`mouthRoll*`）合上嘴，标准 ARKit 头要 `mouthClose` 跟上 `jawOpen` 才合得上。抿/卷唇超过 `from`（0.25）、下巴低于 `jaw_below`（0.4）时把嘴唇合上，`span`（0.15）是过渡宽度 |
 | `a2f.retarget` | 其余表情基的倍数（`mouthStretch` 同时管左右）。默认 `mouthStretch`、`mouthShrugUpper`、`mouthRoll*` ×0.4（Claire 咧嘴、翻唇很多，放到标准头上像龇牙），`mouthLowerDown` ×1.6、`mouthUpperUp` ×1.3，`eyeWide` ×0.5（说话时别一直瞪眼）；`browDown` ×0.45、`noseSneer` ×0.55、`mouthSmile` ×0.8（微笑时还会进一步减弱自动皱眉，避免轻快语气被声学情绪判成生气；手动按钮皱眉保留全幅） |
@@ -48,7 +48,7 @@
 
 `face_service.py` 起一个 `a2f-bridge.exe`（`a2f_bridge/main.cpp`，约 300 行，链接 SDK 的 `audio2x.dll`），通过管道交换二进制消息：Python 把 24 kHz 声音无缝转成 16 kHz 按块送进去，桥用 SDK 的流式 blendshape 执行器（每台机器人一条 track），模型一听够某帧后面 0.26 秒的声音就把那帧的 52 个权重送回来（带 16 kHz 时间戳）。所以一块声音的最后几帧跟着下一块出来，回复结束时（`stream_final`）再把剩下的帧一次送完。打断或换新回复时那条 track 清空重来。桥的 stdout 只走协议，SDK 和 TensorRT 的日志都在 stderr，进 `logs/face.log`。
 
-装了 Audio2Emotion 时，同一条 track 的声音也送给它（`config.json` 默认窗口 0.7 秒、每 6 帧推理一次），它的情绪写进 Audio2Face 的情绪通道，驱动眉眼和嘴角。情绪窗口以时间点为中心，要等后面半段声音；桥把情绪往后挪到“不用等”的位置（窗口一半减 0.26 秒），所以 Audio2Face 不会因为情绪多等。如果 TTS 开头带数字静音，开口前两帧之前的静音段表情帧保持中性，不把静音误判成难过，同时绝不裁剪或挪动 PCM 时间轴。听到的情绪随 `face_frames` 带上（`"emotion"` 及块内变化 `"emotion_changes"`），工作台面板按当前播放帧显示“语气估计”。
+装了 Audio2Emotion 时，同一条 track 的声音也送给它（`config.json` 默认窗口 0.7 秒、每 6 帧推理一次），它的情绪写进 Audio2Face 的情绪通道，驱动眉眼和嘴角。当主脑 `reb_tts` 附带可选的 `emotion` / `sound_tags`（如 `excited`、`warm`、`sad`、`laughing`、`gasp`）时，`face_service.py` 经 `M` 指令把语义目标向量送入桥接进程，`a2f-bridge.exe` 按 `a2e_semantic_blend`（默认 `0.68`）做“语义为主、声学为辅”融合，同时 `a2f_mapping` 针对正向/生气语义调节 `browDown` 增益，不改变说话口型。情绪窗口以时间点为中心，要等后面半段声音；桥把情绪往后挪到“不用等”的位置（窗口一半减 0.26 秒），所以 Audio2Face 不会因为情绪多等。如果 TTS 开头带数字静音，开口前两帧之前的静音段表情帧保持中性，不把静音误判成难过，同时绝不裁剪或挪动 PCM 时间轴。听到的情绪随 `face_frames` 带上（`"emotion"` 及块内变化 `"emotion_changes"`），语义情绪随 `face_frames` 透传（`"semantic_emotion"` / `"semantic_sound"`），工作台面板按当前播放帧显示并联动安娜眉眼/脸红形态。
 
 Audio2Emotion 在 Hugging Face 上要用自己的账号点同意许可（许可只允许用来驱动 Audio2Face）。同意后设好环境变量 `HF_TOKEN`（Read 令牌）再运行一次 `install_a2f_win.ps1`，或者把下载好的 `audio2emotion-v2.2` 文件夹放进 `models\`；脚本会生成它的 TensorRT 引擎并写进 `a2f\paths.json`，重启服务即生效。
 
@@ -67,6 +67,7 @@ Audio2Emotion 在 Hugging Face 上要用自己的账号点同意许可（许可�
 - `weights` 是 `frame_count × 52` 个字节，每个 = 权重 × 255；52 个名字按字母排序（`browDownLeft, browDownRight, browInnerUp, …, jawOpen(第 24 个), …, tongueOut`），也在 `face_health.names` 里。
 - `latency_ms`：这一块需要的声音全部到齐后多久发出（含排队）；`infer_ms`：模型推理用时。
 - `emotion` / `emotion_changes`（可选）：装了 Audio2Emotion 时，块开头和块内按帧索引变化的最强情绪（≥ 0.1），工作台按当前播放帧切换显示。
+- `semantic_emotion` / `semantic_sound`（可选）：来自主脑 `reb_tts` 可选字段 `emotion` / `sound_tags` 的云端语义情绪与拟声标签，用于 A2F 语义融合与工作台安娜眉眼/脸红形态联动。
 
 打断、清空或换成新回复时一条：
 

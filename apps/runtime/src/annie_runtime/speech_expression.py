@@ -232,6 +232,14 @@ def sounds_as_tags(text):
     return _MARKS.sub(lambda found: f"[{_MARK_TAGS[found.group()]}]", text)
 
 
+def extract_marks(text):
+    """Returns (emotion_tags, sound_tags) embedded by SoundMarks, preserving order without duplicates."""
+    found = [_MARK_TAGS[match.group()] for match in _MARKS.finditer(text or "")]
+    emotions = tuple(dict.fromkeys(tag for tag in found if tag in EMOTION_TAGS))
+    sounds = tuple(dict.fromkeys(tag for tag in found if tag in SOUND_TAGS))
+    return emotions, sounds
+
+
 class SoundMarks:
     """“[laughing]” in her reply becomes one mark for the TTS (11-20, user: laughs and
     sighs sound natural), as does an allowed emotion tag (“[curious]”); a theatrical one

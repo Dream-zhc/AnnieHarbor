@@ -24,6 +24,7 @@ export type FaceView={
   triggerModelAction?(id:string):boolean;
   clearModelActions?():void;
   activeModelActions?():string[];
+  setSemanticMood?(emotion:string|null,sounds?:readonly string[],now?:number):void;
 };
 
 /** facecap names the sides with _L/_R; jawLeft/mouthLeft are directions and keep their names. */

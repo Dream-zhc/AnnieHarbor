@@ -182,3 +182,36 @@ test('interrupting mid-angry-pulse fast-releases scowl and angry clears lingerin
   for(let i=1;i<=30;i++){out.fill(0);ctrl.apply(shapes,weights,out,0.45+i/60);}
   assert.ok(out[2]<0.15,`angry brow fast-releases on interrupt (got ${out[2].toFixed(3)})`);
 });
+
+test('leaving shy for showcase laugh, curious reflex or idle clears blush immediately without lingering',()=>{
+  const shapes=['あ','まばたき','照れ','怒り左','びっくり左'];
+  const ctrl=new ModelMorphController();
+  const weights=new Float32Array(ARKIT_COUNT),out=new Float32Array(shapes.length);
+
+  // Showcase: shy -> null (laugh) must drop 照れ on the very next frame.
+  ctrl.setMood('shy',[],1.0);
+  out.fill(0);ctrl.apply(shapes,weights,out,1.05,1.2);
+  assert.equal(out[2],1);
+  ctrl.setMood(null,[],1.2);
+  out.fill(0);ctrl.apply(shapes,weights,out,1.22,1.2);
+  assert.equal(out[2],0,'shy -> null clears blush immediately');
+
+  // Perception: pet_head (shy) -> radar_close (curious) must drop 照れ immediately.
+  ctrl.setMood('shy',[],2.0);
+  out.fill(0);ctrl.apply(shapes,weights,out,2.1,1.15);
+  assert.equal(out[2],1);
+  ctrl.setMood('curious',[],2.2);
+  out.fill(0);ctrl.apply(shapes,weights,out,2.22,1.15);
+  assert.equal(out[2],0,'shy -> curious clears blush immediately');
+
+  // Gain slider scales semantic brow/eye intensity while keeping binary stickers clean 0/1.
+  const low=new Float32Array(shapes.length),high=new Float32Array(shapes.length);
+  const cLow=new ModelMorphController(),cHigh=new ModelMorphController();
+  cLow.setMood('angry',[],0);cHigh.setMood('angry',[],0);
+  for(let i=1;i<=20;i++){
+    low.fill(0);high.fill(0);
+    cLow.apply(shapes,weights,low,i/60,0.5);
+    cHigh.apply(shapes,weights,high,i/60,1.8);
+  }
+  assert.ok(high[3]>low[3]*1.6,`higher gain visibly strengthens non-sticker morphs (${low[3].toFixed(2)} vs ${high[3].toFixed(2)})`);
+});

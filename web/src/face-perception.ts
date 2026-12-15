@@ -1,14 +1,22 @@
 // 借鉴 HTurlet15/reachy_alive（Apache-2.0）的四层活人感架构：
 // 感知（Room 视觉/听觉/触摸/靠近/气味） -> 共享状态（带 TTL 衰减） -> 优先级仲裁 -> 动作/注视目标。
 // 感知层只向状态写入事实，不直接操作骨骼或舵机；说话、云端指令与手动按钮始终优先。
+import {anniePodPhase,stalePlayback,type AnniePodPhase,type AnniePodReadout} from './annie-pod-state.ts';
 
 export type AliveLayer='manual'|'cloud'|'speaking'|'reflex'|'social_gaze'|'patrol'|'idle';
+export const ATTENTION_LABELS={
+  rest:'待机',wake:'已唤醒',listen:'倾听中',think:'准备回答',answer:'播放中',followup:'等待追问',settle:'放松中',
+};
+export type Attention=keyof typeof ATTENTION_LABELS;
+export const IDLE_LABELS={calm:'安静',curious:'好奇',company:'陪伴',dreamy:'放空',sleepy:'困倦'};
+export type IdleMood=keyof typeof IDLE_LABELS;
 export type ReflexKind='touch'|'radar'|'gas'|'wave';
 export type SimPerceptionEvent=
-  |'person_left'|'person_center'|'person_right'|'wave'|'touch_head'|'radar_close'|'gas'|'user_speaking'|'clear';
+  |'person_left'|'person_center'|'person_right'|'passer'|'sound'|'wave'|'touch_head'|'radar_close'|'gas'|'wake'|'user_speaking'|'clear';
 
 export type PerceptionFact=
-  |{kind:'vision';people:number;label:string;known:boolean;yaw:number;pitch:number;expression?:string;wave?:boolean}
+  |{kind:'vision';people:number;label:string;known:boolean;yaw:number;pitch:number;expression?:string;wave?:boolean;subject?:string;hasDirection?:boolean}
+  |{kind:'wave'}
   |{kind:'touch';level:number;part?:string}
   |{kind:'radar';close:boolean}
   |{kind:'gas';level:number}
@@ -19,6 +27,7 @@ export type ActiveReflex={
   label:string;
   clip:string;
   clipDispatched?:boolean;
+  subtle?:boolean;
   moodHint?:string;
   yaw:number;
   pitch:number;
@@ -29,9 +38,15 @@ export type ActiveReflex={
 
 export type PerceptionSnapshot={
   layer:AliveLayer;
+  attention:Attention;
+  idleMood:IdleMood|null;
+  simulated:boolean;
   summary:string;
   visionLabel:string;
   hearingLabel:string;
+  bcInferMs:number|null;
+  bcGesture:'轻点头'|'抬眉'|null;
+  localAttention:boolean;
   touchLabel:string;
   proximityLabel:string;
   energy:number;
@@ -43,6 +58,11 @@ export type PerceptionSnapshot={
 
 export type AliveDirective={
   layer:AliveLayer;
+  attention:Attention;
+  attentionAge:number;
+  wakeAge:number;
+  idleMood:IdleMood|null;
+  response:{kind:ReflexKind|'passer';age:number}|null;
   gazeTarget:{yaw:number;pitch:number;roll:number}|null;
   triggerClip:string|null;
   moodHint:string|null;
@@ -52,8 +72,13 @@ export type AliveDirective={
 
 const FACE_HOLD_S=10.0;        // reachy_alive: hold social gaze for 10 s in silence
 const FACE_SPEAK_HOLD_S=16.0;  // extended while user is speaking
+const LOST_FACE_GRACE_S=0.55; // 躲开一帧、转脸或遮挡时，先守住原视线
+const SETTLE_S=0.9;
+const READOUT_TTL_S=3.5;
 const REFLEX_COOLDOWN_S=3.0;
 const LISTEN_NOD_GAP_S=4.5;
+const BC_STREAM_TTL_S=1.25;
+const BC_CUE_TTL_S=0.35;
 const SPONTANEOUS_MIN_S=16.0;
 const SPONTANEOUS_MAX_S=32.0;
 
@@ -75,7 +100,7 @@ export function positionTextToAngles(text:string|undefined):{yaw:number;pitch:nu
 }
 
 /** Normalizes real Room visualdata / visualllm / main messages into PerceptionFact, or null. */
-export function parseRoomPerception(channel:string,message:unknown):PerceptionFact|null{
+export function parseRoomPerception(channel:string,message:unknown,previousSubject?:string):PerceptionFact|null{
   if(!message||typeof message!=='object')return null;
   const m=message as Record<string,unknown>;
   const type=String(m.type??'');
@@ -83,17 +108,21 @@ export function parseRoomPerception(channel:string,message:unknown):PerceptionFa
   // 1. visualllm observations v1
   if(type==='visualllm'){
     const obs=m.observations as Record<string,unknown>|undefined;
-    const people=Array.isArray(obs?.people)?obs!.people as Record<string,unknown>[]:null;
+    const people=Array.isArray(obs?.people)?obs.people.filter(p=>p&&typeof p==='object') as Record<string,unknown>[]:null;
     if(!people)return null;
     if(!people.length)return {kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0};
-    const target=people.find(p=>p&&p.is_gaze_target===true)??people[0];
+    const previous=previousSubject?people.find(p=>p.subject_id===previousSubject):undefined;
+    const target=people.find(p=>p.is_gaze_target===true)??previous??people[0];
     const pos=target?.position as {text?:unknown}|undefined;
-    const angles=positionTextToAngles(typeof pos?.text==='string'?pos.text:undefined);
+    const position=typeof pos?.text==='string'?pos.text:'';
+    const angles=positionTextToAngles(position);
     const action=typeof target?.action==='string'?target.action:'';
     const known=target?.known===true;
     const label=String((known&&typeof target?.name==='string'&&target.name)||target?.label||'一位朋友').slice(0,24);
     return {
       kind:'vision',people:people.length,label,known,yaw:angles.yaw,pitch:angles.pitch,
+      subject:typeof target.subject_id==='string'?target.subject_id:undefined,
+      hasDirection:angles.yaw!==0||/正面|正前|中间|居中|中央|中心/.test(position),
       expression:typeof target?.expression==='string'?target.expression:undefined,
       wave:/挥手|招手|打招呼/.test(action),
     };
@@ -124,11 +153,11 @@ export function parseRoomPerception(channel:string,message:unknown):PerceptionFa
     const name=String(g.name??g.gesture??'');
     const state=String(g.state??'');
     if(/wave|挥手|招手|hello/i.test(name)&&state!=='ended'){
-      return {kind:'vision',people:1,label:'挥手的人',known:false,yaw:0,pitch:-0.04,wave:true};
+      return {kind:'wave'}; // 手势没有方位，不能拿它覆盖已有的人脸目标
     }
   }
   if(subKind==='face'){
-    const tracks=Array.isArray(m.tracks)?m.tracks as Record<string,unknown>[]:
+    const tracks=Array.isArray(m.tracks)?m.tracks.filter(t=>t&&typeof t==='object') as Record<string,unknown>[]:
       (m.face&&typeof m.face==='object'?[m.face as Record<string,unknown>]:[]);
     if(!tracks.length)return {kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0};
     const first=tracks[0];
@@ -156,15 +185,46 @@ export class AliveEngine{
   private random:()=>number;
   private peopleCount=0;
   private faceLabel='';
+  private subject?:string;
+  private wasWaving=false;
+  private noticedAt=-Infinity;
+  private idleMood:IdleMood|null=null;
+  private previewYaw:number|null=null;
+  private response:AliveDirective['response']=null;
+  private passerAt=-Infinity;
+  private soundAt=-Infinity;
   private faceKnown=false;
   private faceYaw=0;
+  private lastDirectionAt=-Infinity;
   private facePitch=0;
   private faceSeenAt=-Infinity;
+  private faceUntil=-Infinity;
+  private faceLostAt=-Infinity;
   private faceExpression:string|undefined=undefined;
   private userSpeaking=false;
+  private roomSpeechUntil=-Infinity;
+  private simulatedSpeech=false;
+  private simulatedWakeUntil=-Infinity;
+  private readout:AnniePodReadout|null=null;
+  private phase:AnniePodPhase='offline';
+  private readoutAt=-Infinity;
+  private lastPlaybackChange=-Infinity;
+  private previousOutput?:AnniePodReadout['speech_output'];
+  private wakeAt=-Infinity;
+  private attention:Attention='rest';
+  private attentionAt=0;
+  private lastEngagedAt=-Infinity;
+  private simulated=false;
   private speechStartAt=-Infinity;
-  private lastSpeechAt=-Infinity;
   private lastListenNodAt=-Infinity;
+  private bcStamp=-Infinity;
+  private bcAt=-Infinity;
+  private bcInferMs=0;
+  private activityAt=-Infinity;
+  private localAttention=false;
+  private bcCue:{at:number;score:number}|null=null;
+  private bcGesture:PerceptionSnapshot['bcGesture']=null;
+  private bcGestureAt=-Infinity;
   private lastTouchAt=-Infinity;
   private lastTouchPart='';
   private radarCloseAt=-Infinity;
@@ -185,40 +245,164 @@ export class AliveEngine{
     this.nextSpontaneousAt=nowSec+SPONTANEOUS_MIN_S+random()*(SPONTANEOUS_MAX_S-SPONTANEOUS_MIN_S);
   }
 
+  /** KWS 计数只认新命中。首次打开、重连、重复快照都不重演过去的唤醒。 */
+  syncRealtime(row:AnniePodReadout|null,now:number){
+    const output=row?.speech_output,prev=this.previousOutput;
+    this.previousOutput=output;
+    // 重读同一条 started 不能让已关闭的试听页永久占住动画。实体播放看进度，
+    // 网页只报起止，额外留出全部尚未消费的音频时长。这里不产生任何播完回执。
+    if(!prev||prev.playback_id!==output?.playback_id||prev.playback_source!==output?.playback_source||
+       prev.playback_state!==output?.playback_state||prev.played_sample_count!==output?.played_sample_count){
+      this.lastPlaybackChange=now;
+    }
+    if(row&&output&&stalePlayback(output,now-this.lastPlaybackChange)){
+      row={...row,speech_output:{...output,playback_state:null}};
+    }
+    this.phase=anniePodPhase(row).phase;
+    const previous=this.readout?.wakeword;
+    this.readout=this.phase==='offline'||this.phase==='error'?null:row;
+    const wake=this.readout?.wakeword;
+    if(previous?.enabled&&wake?.enabled&&wake.state!=='SLEEP'&&now-this.readoutAt<READOUT_TTL_S&&
+      ((wake.wakes??0)>(previous.wakes??0)||(previous.state==='SLEEP'&&wake.state==='WAKE_WAIT'))){
+      this.wakeAt=now;
+      this.simulatedWakeUntil=-Infinity;
+      this.simulatedSpeech=false;
+    }
+    if(!this.readout||wake?.state==='SLEEP'){
+      if(this.simulatedWakeUntil<=now)this.wakeAt=-Infinity;
+      this.roomSpeechUntil=-Infinity;
+    }
+    this.readoutAt=now;
+  }
+
+  private updateAttention(now:number,speaking:boolean,enabled:boolean,maai:boolean){
+    const row=now-this.readoutAt<READOUT_TTL_S?this.readout:null;
+    const phase=row?this.phase:'offline';
+    const wake=row?.wakeword;
+    const left=wake?.deadline_remaining_ms;
+    const windowOpen=left==null||now-this.readoutAt<left/1000;
+    // candidate_speech 在停声后等待转写时仍可为真。维持关注，但不再按长讲话点头。
+    const hearing=!!row?.speech_active||(now<this.roomSpeechUntil&&phase!=='sleep');
+    // 唤醒后先对持续的声音摆出倾听姿态。只有已确认的人声才允许点头。
+    // 正在播放、等待打断裁决、休眠或已过期的窗口都不接收本地音量提示。
+    if(!enabled||!maai||speaking||hearing||wake?.candidate_speech||!windowOpen||
+      (phase!=='awake'&&phase!=='followup')||row?.speech_output?.playback_state==='held'){
+      this.activityAt=-Infinity;
+    }
+    // 唤醒等待期间保持姿态，避免短问句结束到云端确认之间反复抬头。
+    const waiting=wake?.state==='WAKE_WAIT'&&this.localAttention&&now-this.bcAt<BC_STREAM_TTL_S;
+    this.localAttention=Number.isFinite(this.activityAt)&&(waiting||now-this.activityAt<1.15)&&now-this.wakeAt>0.28;
+    let next:Attention='rest';
+    this.simulated=false;
+    if(speaking)next='answer';
+    else if(enabled){
+      if(hearing||wake?.candidate_speech||row?.speech_output?.playback_state==='held')next='listen';
+      else if(phase==='playing')next='answer';
+      else if(phase==='processing')next='think';
+      else if(this.localAttention)next='listen';
+      else if(windowOpen&&phase==='followup')next='followup';
+      else if(windowOpen&&wake?.enabled&&wake.state==='WAKE_WAIT')next='wake';
+      else if(this.simulatedSpeech||now<this.simulatedWakeUntil){
+        next=this.simulatedSpeech?'listen':'wake';
+        this.simulated=true;
+      }
+    }
+    if(!this.simulated&&(next!=='rest'||!enabled)){
+      this.simulatedSpeech=false;
+      this.simulatedWakeUntil=-Infinity;
+    }
+    if(next!=='rest'){
+      this.lastEngagedAt=now;
+    }else if(enabled&&now-this.lastEngagedAt<SETTLE_S)next='settle';
+    if(next!==this.attention){
+      this.attention=next;
+      this.attentionAt=now;
+    }
+    const listening=next==='listen'&&(hearing||this.simulatedSpeech);
+    if(listening&&!this.userSpeaking)this.speechStartAt=now;
+    this.userSpeaking=listening;
+    if(!enabled){
+      this.wakeAt=-Infinity;
+      this.lastEngagedAt=-Infinity;
+    }
+  }
+
+  private hasFace(now:number){
+    return now<=this.faceUntil&&(this.peopleCount>0||now-this.faceLostAt<LOST_FACE_GRACE_S);
+  }
+
+  // 模型只提供倾听回应的时机。过期、串房、乱序、跨轮的候选都不补做。
+  observeBackchannel(m:Record<string,unknown>,room:string,robot:string,now:number,wallMs=Date.now()){
+    const stamp=m.audio_end_ms,score=m.p_bc,cost=m.infer_ms;
+    if(m.type!=='face_backchannel'||m.room_id!==room||m.robot_id!==robot||
+       typeof stamp!=='number'||!Number.isSafeInteger(stamp)||stamp<=this.bcStamp||
+       typeof score!=='number'||!Number.isFinite(score)||score<0||score>1||
+       typeof cost!=='number'||!Number.isFinite(cost)||cost<0||cost>250||
+       typeof m.candidate!=='boolean')return;
+    const delay=(wallMs-stamp)/1000;
+    if(delay< -0.1||delay>BC_CUE_TTL_S)return;
+    this.bcStamp=stamp;
+    this.bcAt=now-Math.max(0,delay);
+    this.bcInferMs=cost;
+    if(m.activity===true)this.activityAt=this.bcAt;
+    if(m.candidate&&score>=0.36&&this.userSpeaking&&!this.simulated&&this.bcAt>=this.speechStartAt){
+      this.bcCue={at:this.bcAt,score};
+    }
+  }
+
+  resetBackchannel(){
+    this.bcCue=null;
+    this.bcAt=this.bcGestureAt=this.activityAt=-Infinity;
+  }
+
+  observeRoom(channel:string,message:unknown,now:number){
+    const fact=parseRoomPerception(channel,message,this.hasFace(now)?this.subject:undefined);
+    if(fact)this.observe(fact,now);
+  }
+
+  private wave(now:number){
+    if(now-this.lastReflexAt<REFLEX_COOLDOWN_S)return;
+    this.setReflex({kind:'wave',label:'看到挥手打招呼',clip:'smile',moodHint:'warm',
+      yaw:0,pitch:-0.05,roll:0.08,startedAt:now,until:now+2});
+  }
+
   /** Perception -> State only (never triggers hardware directly). */
   observe(fact:PerceptionFact,nowSec:number){
+    if(fact.kind==='wave'){this.wave(nowSec);return;}
     if(fact.kind==='vision'){
+      const arrived=!this.hasFace(nowSec)||Boolean(this.subject&&fact.subject&&this.subject!==fact.subject);
+      if(this.peopleCount>0&&fact.people===0)this.faceLostAt=nowSec;
       this.peopleCount=fact.people;
       if(fact.people>0){
         this.faceLabel=fact.label;
+        if(fact.subject||arrived)this.subject=fact.subject;
         this.faceKnown=fact.known;
-        this.faceYaw=clamp(fact.yaw,-0.4,0.4);
+        if(fact.hasDirection!==false){
+          this.faceYaw=clamp(fact.yaw,-0.4,0.4);
+          this.lastDirectionAt=nowSec;
+        }else if(arrived)this.lastDirectionAt=-Infinity;
         this.facePitch=clamp(fact.pitch,-0.18,0.18);
         this.faceSeenAt=nowSec;
+        this.faceUntil=nowSec+FACE_HOLD_S;
         this.faceExpression=fact.expression;
-        this.lastInteractionAt=nowSec;
-        this.energy=Math.min(1,this.energy+0.12);
-        if(fact.wave&&nowSec-this.lastReflexAt>=REFLEX_COOLDOWN_S){
-          this.setReflex({
-            kind:'wave',label:'看到挥手打招呼',clip:'smile',moodHint:'warm',
-            yaw:this.faceYaw,pitch:-0.05,roll:0.08,startedAt:nowSec,until:nowSec+2.0,
-          });
+        if(arrived){
+          this.noticedAt=this.lastInteractionAt=nowSec;
+          this.energy=Math.min(1,this.energy+0.12);
         }
+        if(fact.wave&&(!this.wasWaving||arrived))this.wave(nowSec);
+        if(fact.wave!==undefined)this.wasWaving=fact.wave;
       }else{
+        this.wasWaving=false;
         this.faceExpression=undefined;
       }
       return;
     }
     if(fact.kind==='hearing'){
+      if(fact.speaking&&this.phase==='sleep'&&nowSec-this.soundAt>3)this.soundAt=nowSec;
+      this.roomSpeechUntil=fact.speaking&&this.phase!=='sleep'?nowSec+12:-Infinity;
       if(fact.speaking){
-        if(!this.userSpeaking)this.speechStartAt=nowSec;
-        this.userSpeaking=true;
-        this.lastSpeechAt=nowSec;
         this.lastInteractionAt=nowSec;
         this.energy=Math.min(1,this.energy+0.15);
-      }else{
-        this.userSpeaking=false;
-        this.lastSpeechAt=nowSec;
       }
       return;
     }
@@ -266,21 +450,34 @@ export class AliveEngine{
   /** Workbench simulation helper to exercise all senses without physical hardware. */
   simulate(event:SimPerceptionEvent,nowSec:number){
     if(event==='clear'){
-      this.peopleCount=0;this.faceLabel='';this.faceKnown=false;this.faceSeenAt=-Infinity;
-      this.userSpeaking=false;this.reflex=null;this.lastTouchAt=-Infinity;this.radarCloseAt=-Infinity;
+      this.resetBackchannel();
+      this.passerAt=this.soundAt=-Infinity;
+      this.peopleCount=0;this.faceLabel='';this.faceKnown=false;this.faceSeenAt=this.faceUntil=-Infinity;
+      this.simulatedSpeech=false;this.simulatedWakeUntil=-Infinity;this.roomSpeechUntil=-Infinity;
+      this.lastEngagedAt=-Infinity;this.wakeAt=-Infinity;
+      this.userSpeaking=false;this.reflex=null;this.wasWaving=false;this.lastTouchAt=-Infinity;this.radarCloseAt=-Infinity;
       this.lastGasAt=-Infinity;this.lastReflexAt=-Infinity;
       return;
     }
+    if(event==='passer'){this.passerAt=nowSec;return;}
+    if(event==='sound'){this.soundAt=nowSec;return;}
     // Manual demo/test clicks bypass hardware sensor debounce so rapid clicks always respond.
     this.lastReflexAt=-Infinity;
     if(event==='person_left')this.observe({kind:'vision',people:1,label:'左侧的朋友',known:false,yaw:0.38,pitch:-0.02},nowSec);
     else if(event==='person_center')this.observe({kind:'vision',people:1,label:'面前的朋友',known:true,yaw:0,pitch:0},nowSec);
     else if(event==='person_right')this.observe({kind:'vision',people:1,label:'右侧的朋友',known:false,yaw:-0.38,pitch:-0.02},nowSec);
-    else if(event==='wave')this.observe({kind:'vision',people:1,label:'挥手的朋友',known:false,yaw:0.06,pitch:-0.03,wave:true},nowSec);
+    else if(event==='wave')this.wave(nowSec);
     else if(event==='touch_head')this.observe({kind:'touch',level:2,part:'头顶'},nowSec);
     else if(event==='radar_close')this.observe({kind:'radar',close:true},nowSec);
     else if(event==='gas')this.observe({kind:'gas',level:1},nowSec);
-    else if(event==='user_speaking')this.observe({kind:'hearing',speaking:!this.userSpeaking},nowSec);
+    else if(event==='wake'){
+      this.simulatedSpeech=false;
+      this.simulatedWakeUntil=nowSec+5;
+      this.wakeAt=nowSec;
+    }else if(event==='user_speaking'){
+      this.simulatedSpeech=!this.simulatedSpeech;
+      this.simulatedWakeUntil=-Infinity;
+    }
   }
 
   /** Priority decision tick: manual > cloud > speaking > reflex > social_gaze > patrol > idle. */
@@ -290,93 +487,160 @@ export class AliveEngine{
     hasCloud:boolean;
     idlePatrol:boolean;
     perceptionEnabled:boolean;
+    previewYaw?:number|null;
+    previewMood?:IdleMood|null;
+    energyPct?:number|null;
+    maai?:boolean;
   }):AliveDirective{
     const dt=Math.max(0,Math.min(0.25,nowSec-this.lastStepAt));
     this.lastStepAt=nowSec;
-    if(options.speaking||options.hasCloud||options.hasManual){
+    this.updateAttention(nowSec,options.speaking,options.perceptionEnabled,options.maai!==false);
+    // 消耗一次。哪怕这一帧被触摸、指令、打断或播放占用，也不能稍后再做。
+    const candidate=this.bcCue;
+    this.bcCue=null;
+    const focus=this.attention;
+    const engaged=focus!=='rest';
+    if(!engaged)this.faceUntil=this.faceSeenAt+FACE_HOLD_S;
+    // 预览目标独立于视觉缓存。取消模拟后只能恢复仍然有效的真实目标。
+    const preview=options.perceptionEnabled?options.previewYaw??null:null;
+    if(preview!==null&&this.previewYaw===null)this.noticedAt=nowSec;
+    if(preview===null&&this.previewYaw!==null)this.lastInteractionAt=nowSec;
+    this.previewYaw=preview;
+    const faceFresh=options.perceptionEnabled&&(preview!==null||this.hasFace(nowSec));
+    const yaw=preview??(nowSec-this.lastDirectionAt<=(engaged?FACE_SPEAK_HOLD_S:FACE_HOLD_S)?this.faceYaw:0);
+    const pitch=preview===null?this.facePitch:0;
+    const age=nowSec-this.attentionAt;
+    if(faceFresh&&engaged&&focus!=='settle')this.faceUntil=this.faceSeenAt+FACE_SPEAK_HOLD_S;
+    const relax=focus==='followup'?clamp((age-2)/6,0,1):0;
+    // 有视觉依据才朝人转。未提供声源方位时自然望向前方，等追问时逐渐放松。
+    const previewMood=options.perceptionEnabled&&options.idlePatrol?options.previewMood:null;
+    // 无方位的动静只让她短暂留意。既不猜声源，也不触发唤醒或打断。
+    if(engaged||!options.perceptionEnabled||options.hasManual||options.hasCloud)this.soundAt=-Infinity;
+    const alert=nowSec-this.soundAt<1.25;
+    const gaze=faceFresh||engaged||alert||previewMood==='company'?{
+      yaw:faceFresh?yaw:0,
+      pitch:(faceFresh?pitch:0)+(focus==='wake'?-0.055:focus==='listen'?-0.024:
+        focus==='think'?0.036:focus==='followup'?-0.025*(1-relax):0),
+      roll:focus==='listen'?0.072:focus==='think'?-0.046:focus==='wake'?0.034:
+        (faceFresh?yaw*0.12:0)*(1-relax),
+    }:null;
+    if(engaged||options.hasCloud||options.hasManual){
       this.lastInteractionAt=nowSec;
       this.energy=Math.min(1,this.energy+dt*0.18);
+    }else if(faceFresh){
+      this.lastInteractionAt=nowSec;
     }else if(nowSec-this.lastInteractionAt>25){
       this.energy=Math.max(0.3,this.energy-dt*0.008);
     }
-    if(this.reflex&&nowSec>this.reflex.until)this.reflex=null;
+    // 复用「内心」已读到的精力。没有读数时，不把长时间没人说话当成犯困。
+    const quiet=nowSec-this.lastInteractionAt;
+    const tired=options.energyPct!=null&&options.energyPct<45&&quiet>(options.energyPct<25?12:35);
+    const drifting=quiet>=35&&(quiet-35)%42<7;
+    const automatic=faceFresh?(nowSec-this.noticedAt<1.6?'curious':'company'):
+      tired?'sleepy':drifting?'dreamy':'calm';
+    this.idleMood=alert?'curious':engaged||options.hasManual||options.hasCloud||!options.idlePatrol?null:previewMood??automatic;
+    this.response=null;
+    if(!options.perceptionEnabled||options.hasManual||options.hasCloud||this.reflex)this.passerAt=-Infinity;
+    if(nowSec-this.passerAt<0.8)this.response={kind:'passer',age:nowSec-this.passerAt};
+    // 不排队补做错过的摸头/挥手，也不在对话结束第一帧补发过期哈欠。
+    if(!options.perceptionEnabled||options.hasManual||options.hasCloud||
+      (this.reflex&&nowSec>this.reflex.until))this.reflex=null;
+    if(this.reflex&&(engaged||this.reflex.subtle)){
+      const r=this.reflex;
+      if(!r.clipDispatched&&nowSec-r.startedAt<0.9){
+        r.subtle=true;
+        this.response={kind:r.kind,age:nowSec-r.startedAt};
+      }else this.reflex=null;
+    }
+    if(this.lastLayer!=='patrol'&&nowSec>=this.nextSpontaneousAt-2){
+      this.nextSpontaneousAt=nowSec+SPONTANEOUS_MIN_S+this.random()*(SPONTANEOUS_MAX_S-SPONTANEOUS_MIN_S);
+    }
 
     // 1..3: Manual / Cloud / Speaking always outrank perception & idle.
     if(options.hasManual){
-      return this.emit('manual',null,null,null,'手动指令接管');
+      return this.emit('manual',gaze,null,null,'手动指令接管');
     }
     if(options.hasCloud){
-      return this.emit('cloud',null,null,null,'云端动作接管');
+      return this.emit('cloud',gaze,null,null,'云端动作接管');
     }
     if(options.speaking){
-      this.nextSpontaneousAt=nowSec+SPONTANEOUS_MIN_S+this.random()*(SPONTANEOUS_MAX_S-SPONTANEOUS_MIN_S);
-      return this.emit('speaking',null,null,null,'说话同步驱动');
+      return this.emit('speaking',gaze,null,null,'说话同步驱动');
     }
 
     // 4. Perception reflex (touch / wave / radar / gas) — dispatch clip exactly once.
-    if(options.perceptionEnabled&&this.reflex){
+    if(options.perceptionEnabled&&this.reflex&&!this.reflex.subtle){
       const r=this.reflex;
+      this.idleMood=null;
       const fireClip=!r.clipDispatched;
       if(fireClip)r.clipDispatched=true;
       return this.emit(
         'reflex',
-        {yaw:r.yaw,pitch:r.pitch,roll:r.roll},
+        {yaw:faceFresh?yaw:r.yaw,pitch:r.pitch,roll:r.roll},
         fireClip?r.clip:null,
         r.moodHint??null,
         `反射：${r.label}`,
       );
     }
 
-    // 5. Social gaze & attentive listening (reachy_alive face hold + listening micro-nod)
-    if(options.perceptionEnabled){
-      const hold=this.userSpeaking?FACE_SPEAK_HOLD_S:FACE_HOLD_S;
-      const faceFresh=this.peopleCount>0&&nowSec-this.faceSeenAt<=hold;
-      const listening=this.userSpeaking||(nowSec-this.lastSpeechAt<=2.0);
-      if(listening||faceFresh){
-        let nod:string|null=null;
-        if(this.userSpeaking&&nowSec-this.speechStartAt>1.8&&nowSec-this.lastListenNodAt>LISTEN_NOD_GAP_S){
-          if(this.random()<0.65){
-            nod='nod';
-            this.lastListenNodAt=nowSec;
-          }
+    // 接话与追问使用同一视线。候选人声结束后保留短暂注视，等下一段确切信号。
+    if(options.perceptionEnabled&&gaze){
+      let nod:string|null=null;
+      const model=options.maai!==false&&!this.simulated&&nowSec-this.bcAt<BC_STREAM_TTL_S;
+      const listening=this.userSpeaking&&!this.response&&this.phase!=='playing'&&
+        this.phase!=='processing'&&!this.readout?.response_id&&this.readout?.speech_output?.state!=='active'&&
+        this.readout?.speech_output?.playback_state!=='held';
+      if(model){
+        if(listening&&candidate&&nowSec-candidate.at<=BC_CUE_TTL_S&&
+          candidate.at-this.speechStartAt>=1.25&&nowSec-this.lastListenNodAt>3.6){
+          // 相邻的两次普通回应换成眉眼，避免长段叙述中反复做同样的点头。
+          const repeated=this.bcGesture==='轻点头'&&nowSec-this.bcGestureAt<8;
+          nod=candidate.score>=(repeated?0.60:0.43)?'listen_nod':'listen_brow';
+          this.bcGesture=nod==='listen_nod'?'轻点头':'抬眉';
+          this.bcGestureAt=this.lastListenNodAt=nowSec;
         }
-        const yaw=faceFresh?this.faceYaw:0;
-        const pitch=faceFresh?this.facePitch:-0.02;
-        const roll=listening?0.06:(faceFresh?this.faceYaw*0.18:0);
-        const targetText=listening?(faceFresh?`倾听并注视 ${this.faceLabel}`:'认真倾听中'):`注视 ${this.faceLabel}`;
-        return this.emit('social_gaze',{yaw,pitch,roll},nod,listening?'curious':null,targetText);
+      }else if(listening&&nowSec-this.speechStartAt>1.8&&nowSec-this.lastListenNodAt>LISTEN_NOD_GAP_S){
+        this.lastListenNodAt=nowSec; // 每个机会只抽一次，不能在 60 fps 下每帧重试
+        if(this.random()<0.65)nod='nod';
       }
+      const label=engaged?ATTENTION_LABELS[focus]:'';
+      const summary=alert?'听到动静':faceFresh?(label?label+' · ':'')+'注视 '+(preview===null?this.faceLabel:'模拟人物'):label;
+      return this.emit('social_gaze',gaze,nod,null,summary);
     }
 
     // 6. Idle alive patrol + organic spontaneous micro-behaviors (IdleManager)
     if(options.idlePatrol){
       let clip:string|null=null;
       if(nowSec>=this.nextSpontaneousAt){
-        const pool=this.energy<0.48
+        const pool=this.idleMood==='sleepy'
           ?['yawn','double_blink','tilt_left','glance_up']
           :['tilt_left','tilt_right','double_blink','glance_left','glance_right','brow_flash'];
         clip=pool[Math.floor(this.random()*pool.length)]??'double_blink';
         this.nextSpontaneousAt=nowSec+SPONTANEOUS_MIN_S+this.random()*(SPONTANEOUS_MAX_S-SPONTANEOUS_MIN_S);
       }
-      return this.emit('patrol',null,clip,null,clip?`待机自发动作 · ${clip}`:'待机活人感巡视');
+      return this.emit('patrol',null,clip,null,'待机巡视');
     }
 
     return this.emit('idle',null,null,null,'安静待机');
   }
 
   snapshot(nowSec:number,options:{idlePatrol:boolean;perceptionEnabled:boolean}):PerceptionSnapshot{
-    const faceFresh=this.peopleCount>0&&nowSec-this.faceSeenAt<=FACE_HOLD_S;
-    const visionLabel=!options.perceptionEnabled?'已关闭':faceFresh
+    const faceFresh=this.previewYaw!==null||this.peopleCount>0&&this.hasFace(nowSec);
+    const visionLabel=!options.perceptionEnabled?'已关闭':this.previewYaw!==null?'模拟人物':faceFresh
       ?`${this.faceLabel}（${this.peopleCount}人）`:'未见人';
-    const hearingLabel=!options.perceptionEnabled?'已关闭':this.userSpeaking?'正在听你说话':'安静';
+    const hearingLabel=!options.perceptionEnabled?'已关闭':nowSec-this.soundAt<1.25?'听到动静':this.simulated?'模拟'+ATTENTION_LABELS[this.attention]:
+      this.localAttention?'本地声音':this.userSpeaking?'正在听你说话':!this.readout||nowSec-this.readoutAt>=READOUT_TTL_S?'实时状态不可用':
+      this.phase==='sleep'?'待唤醒':this.attention==='rest'?'安静':ATTENTION_LABELS[this.attention];
     const touchLabel=!options.perceptionEnabled?'已关闭':(nowSec-this.lastTouchAt<8?`刚碰过${this.lastTouchPart}`:'无触碰');
     const proximityLabel=!options.perceptionEnabled?'已关闭':
       nowSec-this.radarCloseAt<8?'有人凑近':nowSec-this.lastGasAt<8?'检测到气味':'正常';
     const nextIn=options.idlePatrol&&this.lastLayer==='patrol'
       ?Math.max(0,Math.round(this.nextSpontaneousAt-nowSec)):null;
     return {
-      layer:this.lastLayer,summary:this.lastSummary,
+      layer:this.lastLayer,summary:this.lastSummary,attention:this.attention,simulated:this.simulated,idleMood:this.idleMood,
       visionLabel,hearingLabel,touchLabel,proximityLabel,
+      localAttention:this.localAttention,
+      bcInferMs:nowSec-this.bcAt<BC_STREAM_TTL_S?this.bcInferMs:null,
+      bcGesture:nowSec-this.bcGestureAt<1.1&&this.userSpeaking?this.bcGesture:null,
       energy:Math.round(this.energy*100),
       faceInView:faceFresh,userSpeaking:this.userSpeaking,
       reflexLabel:this.reflex&&nowSec<=this.reflex.until?this.reflex.label:null,
@@ -385,6 +649,9 @@ export class AliveEngine{
   }
 
   private setReflex(reflex:ActiveReflex){
+    // 每次事件只采样一次，避免逐帧随机抖动。只变歪头方向和幅度，不猜声源或人物方位。
+    reflex.roll*=(this.random()<0.5?-1:1)*(0.82+0.36*this.random());
+    reflex.pitch*=0.85+0.3*this.random();
     this.reflex=reflex;
     this.lastReflexAt=reflex.startedAt;
   }
@@ -398,6 +665,9 @@ export class AliveEngine{
   ):AliveDirective{
     this.lastLayer=layer;
     this.lastSummary=summary;
-    return {layer,gazeTarget,triggerClip,moodHint,energy:this.energy,summary};
+    const r=layer==='reflex'?this.reflex:null;
+    const response=r?{kind:r.kind,age:this.lastStepAt-r.startedAt}:this.response;
+    return {layer,gazeTarget,triggerClip,moodHint,energy:this.energy,summary,idleMood:this.idleMood,response,
+      attention:this.attention,attentionAge:this.lastStepAt-this.attentionAt,wakeAge:this.lastStepAt-this.wakeAt};
   }
 }

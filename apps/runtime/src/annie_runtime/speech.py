@@ -275,6 +275,8 @@ class SpeechOutput:
         task.add_done_callback(self.voice_tasks.discard)
 
     def snapshot(self):
+        # UI freshness follows the selected source's last accepted receipt, even on reload.
+        reported_at = self.receipt_tracks.get(self.playback_source, {}).get("reported_at")
         return {
             "state": "cancelled" if self.cancelled else "error" if self.error else
                      "active" if self.worker and not self.worker.done() else "idle",
@@ -284,6 +286,8 @@ class SpeechOutput:
             "first_audio_ms": self.first_audio_ms, "first_publish_ms": self.first_publish_ms,
             "stream_epoch": self.stream_epoch, "playback_state": self.playback_state,
             "playback_source": self.playback_source, "playback_id": self.playback_id,
+            "playback_receipt_age_ms": (None if reported_at is None else
+                                        max(0, int((time.monotonic() - reported_at) * 1000))),
             "played_sample_count": self.played_samples,
             "playback_evidence": self.playback_evidence, "viseme": self.viseme_state,
             "viseme_events": self.viseme_events,
@@ -1391,6 +1395,7 @@ class SpeechOutput:
             self.receipt_tracks[source] = {
                 "id": playback_id, "seq": data["seq"],
                 "played": data["played_sample_count"], "state": kind,
+                "reported_at": self._last_receipt_t,
             }
             if source == "speaker" and not any(
                 seq > command_seq for seq in self.pending_controls
@@ -1443,6 +1448,7 @@ class SpeechOutput:
             self.receipt_tracks[source] = {
                 "id": playback_id, "seq": data["seq"],
                 "played": data["played_sample_count"], "state": kind,
+                "reported_at": self._last_receipt_t,
             }
             # The test listener cannot eclipse real speaker evidence.
             if preferred:

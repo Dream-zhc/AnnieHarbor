@@ -17,7 +17,8 @@ const initial=await get('/api/robots/'+robot+'/realtime');
 let wake='SLEEP',talking=false,responding=false,output={state:'idle',playback_state:'unknown',playback_source:null};
 const readout=()=>({...initial,robot_id:robot,generation:session.generation,ready:true,state:'connected',
   response_id:responding?'fixture-response':null,speech_active:talking,wakeword:{...initial.wakeword,enabled:true,state:wake,error:null,candidate_speech:false},speech_output:output});
-const browser=await chromium.launch({headless:true,args:['--use-gl=angle','--use-angle=swiftshader']});
+const browser=await chromium.launch({headless:true,executablePath:process.env.ANNIE_TEST_CHROMIUM,
+ args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 try{
  const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce'});
  const errors=[];page.on('pageerror',e=>errors.push(String(e)));
@@ -77,6 +78,73 @@ try{
   timings.push({state,fixture_event_to_observation_ms:Math.round(performance.now()-start)});
  }
  if(process.env.ANNIE_POD_SCREENSHOT)await pod.screenshot({path:process.env.ANNIE_POD_SCREENSHOT});
+ // The face replaces the pod. Exercise the same scoped events with no fallback timer,
+ // no live Room traffic and no claim that the playback fixture produced a lip frame.
+ await page.routeWebSocket(/.*/,socket=>socket.close());
+ wake='SLEEP';output={state:'idle',playback_source:'browser_test',playback_state:'started',
+  pcm_samples_published:249939,played_sample_count:0,playback_receipt_age_ms:90000};
+ await page.getByRole('button',{name:'表情预览',exact:true}).click();
+ const face=page.locator('.face-preview');
+ await face.getByRole('button',{name:'复位视角'}).waitFor();
+ await face.locator('.face-preview-state[data-attention=rest]').waitFor();
+ await page.waitForTimeout(450);
+ assert.equal(await face.locator('.face-preview-state').getAttribute('data-attention'),'rest');
+ const previewReads=await page.evaluate(()=>window.__podReads);
+ await emit('wakeword.detected',{...session,generation:session.generation-1});
+ await page.waitForTimeout(120);
+ assert.equal(await page.evaluate(()=>window.__podReads),previewReads);
+ for(const [kind,expected] of [
+  ['wakeword.detected','wake'],['speech.started','listen'],['response.created','think'],
+  ['tts.playback.started','answer'],['tts.playback.held','listen'],['tts.playback.resumed','answer'],
+  ['tts.playback.drained','followup'],['wakeword.sleep_command','settle'],
+ ]){
+  talking=expected==='listen';responding=expected==='think';
+  wake=expected==='wake'?'WAKE_WAIT':expected==='followup'?'FOLLOWUP':expected==='settle'?'SLEEP':'ACTIVE';
+  output=kind.startsWith('tts.playback.')?
+    {state:'idle',playback_state:kind.split('.').at(-1),playback_source:'speaker'}:{state:'idle'};
+  await emit(kind);
+  await face.locator('.face-preview-state[data-attention='+expected+']').waitFor({timeout:1500});
+  assert.doesNotMatch(await face.locator('.face-preview-state').innerText(),/说话中/);
+ }
+ await face.locator('.face-preview-state[data-attention=rest]').waitFor({timeout:1800});
+ await face.locator('.face-alive summary').click();
+ const press=label=>face.getByRole('button',{name:label,exact:true}).click();
+ const slider=face.getByRole('slider',{name:'模拟人物位置'});
+ const mood=face.getByRole('combobox',{name:'模拟待机状态'});
+ await press('听到动静');
+ await face.locator('.face-preview-state').filter({hasText:'留意中'}).waitFor({timeout:1200});
+ await press('左侧有人');
+ await slider.press('ArrowRight');
+ assert.equal(await slider.inputValue(),'-21');
+ await face.locator('.face-alive-grid').filter({hasText:'模拟人物'}).waitFor();
+ await press('路人经过');
+ await press('回正 3 秒');
+ await face.locator('.face-focus-angle').filter({hasText:'暂时回正'}).waitFor({timeout:1200});
+ await face.locator('.face-focus-angle').filter({hasText:'左21°'}).waitFor({timeout:4200});
+ await press('人物离开');
+ await mood.selectOption('sleepy');
+ await face.locator('.face-alive summary').filter({hasText:'困倦'}).waitFor({timeout:1500});
+ await press('模拟倾听');
+ await face.locator('.face-preview-state[data-attention=listen]').waitFor({timeout:1500});
+ await press('轻摸头');
+ await press('清空感知');
+ assert.equal(await mood.inputValue(),'');
+ await page.setViewportSize({width:390,height:844});
+ await press('右侧有人');
+ assert.equal(await slider.inputValue(),'22');
+ assert.ok(await face.evaluate(el=>el.scrollWidth<=el.clientWidth&&document.documentElement.scrollWidth<=innerWidth));
+ await face.getByRole('checkbox',{name:'感知活人感'}).uncheck();
+ await page.waitForFunction(()=>document.querySelector('[aria-label="模拟人物位置"]').value==='0');
+ assert.ok(await slider.isDisabled());
+ await face.getByRole('checkbox',{name:'感知活人感'}).check();
+ await page.setViewportSize({width:1440,height:900});
+ await face.getByRole('button',{name:'关闭表情预览'}).click();
+ await pod.locator('strong').filter({hasText:'休眠待唤醒'}).waitFor();
+ await page.waitForTimeout(100);
+ const closedReads=await page.evaluate(()=>window.__podReads);
+ await emit('wakeword.detected');
+ await page.waitForTimeout(200);
+ assert.equal(await page.evaluate(()=>window.__podReads),closedReads+1,'only one mounted status reader');
  await page.goto('about:blank');
  assert.deepEqual(errors,[]);
  console.log(JSON.stringify({result:'PASS',scope:'Chromium production build with HTTP/SSE fixtures; 950ms timer disabled; no physical microphone',timings},null,2));

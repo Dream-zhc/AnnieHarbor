@@ -1,5 +1,5 @@
 const statusEvents = new Set([
-  'wakeword.detected', 'wakeword.error', 'wakeword.transcript_ignored',
+  'wakeword.detected', 'wakeword.sleep_command', 'wakeword.greeting_listen', 'wakeword.error', 'wakeword.transcript_ignored',
   'speech.started', 'speech.stopped', 'transcript.done', 'transcript.ambient',
   'turn.started', 'turn.done', 'turn.cancelled',
   'session.ready', 'session.error', 'session.closed', 'session.replaced',

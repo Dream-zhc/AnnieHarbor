@@ -1,6 +1,9 @@
 // 表情预览的动作层：眨眼、皱眉、点头这些不用录，按曲线实时算，叠加在旁路给的嘴型表情上。
 // 对话里她做的动作（reb_main 的 action_trigger）和面板按钮都走这里。
 import {ARKIT_COUNT,ARKIT_INDEX,type ArkitName} from './face-frames.ts';
+import type {AliveDirective,Attention} from './face-perception.ts';
+import type {HeadMotion} from './face-motion.ts';
+import {pickPoolMotion,type MotionPoolKey} from './face-motion-pool.ts';
 
 export type HeadPose={pitch:number;yaw:number;roll:number};  // 弧度：低头 / 向她自己的左边转 / 向她左肩歪
 export type ControlMode='manual'|'cloud'|'speaking'|'reflex'|'social_gaze'|'patrol'|'idle';
@@ -14,6 +17,12 @@ export type ExternalAliveDirective={
   gazeTarget:{yaw:number;pitch:number;roll:number}|null;
   triggerClip:string|null;
   energy?:number;
+  attention?:Attention;
+  attentionAge?:number;
+  wakeAge?:number;
+  idleMood?:AliveDirective['idleMood'];
+  response?:AliveDirective['response'];
+  reducedMotion?:boolean;
 };
 type Weights=Partial<Record<ArkitName,number>>;
 type Pose={weights:Weights;head?:Partial<HeadPose>};
@@ -88,6 +97,7 @@ const CLIPS:Record<string,Clip>={
   skeptical:held(1.6,{browDownLeft:0.55,browOuterUpRight:0.6,...both('eyeSquint',0.35),...both('mouthPress',0.3),mouthLeft:0.15},{roll:-0.07}),
   look_left:held(1.3,{eyeLookOutLeft:0.55,eyeLookInRight:0.55},{yaw:0.42},0.25,0.4),
   look_right:held(1.3,{eyeLookInLeft:0.55,eyeLookOutRight:0.55},{yaw:-0.42},0.25,0.4),
+  look_center:held(3,{}),
   look_up:held(1.3,{...both('eyeLookUp',0.6),browInnerUp:0.2},{pitch:-0.3},0.25,0.4),
   look_down:held(1.3,{...both('eyeLookDown',0.6)},{pitch:0.3},0.25,0.4),
   glance_left:held(0.72,{eyeLookOutLeft:0.75,eyeLookInRight:0.75},{},0.08,0.2),
@@ -105,6 +115,12 @@ const CLIPS:Record<string,Clip>={
   shy:held(2.0,{...both('eyeLookDown',0.5),...both('mouthSmile',0.45),...both('cheekSquint',0.3)},{pitch:0.16,yaw:-0.12}),
   proud:held(1.9,{...both('mouthSmile',0.65),...both('cheekSquint',0.35),...both('eyeSquint',0.2)},{pitch:-0.14}),
   listen:held(2.4,{...both('eyeWide',0.12),browInnerUp:0.12},{roll:-0.12,yaw:-0.06}),
+  // 倾听时的「我在听」只动眉眼和俯仰，不占用说话口型或改变注视的左右方向。
+  listen_nod:{duration:0.62,pose:t=>({
+    weights:{browInnerUp:0.16*envelope(t,0.08,0.07,0.30),...both('eyeSquint',0.19*envelope(t,0.14,0.04,0.30))},
+    head:{pitch:0.17*envelope(t,0.14,0.06,0.23)-0.045*envelope(t-0.32,0.11,0.02,0.17)},
+  })},
+  listen_brow:held(0.55,{browInnerUp:0.28,...both('browOuterUp',0.18),...both('eyeWide',0.12)},{},0.11,0.31),
   // 说话节拍：一句开头、重读的字上眉毛一挑、头轻点一下（像真人说话那样）
   beat_nod:{duration:0.45,pose:t=>{
     const k=Math.sin(Math.PI*Math.min(1,t/0.45));
@@ -142,7 +158,8 @@ export const FACE_COMMANDS:{id:string;label:string}[]=[
   {id:'shy',label:'害羞'},{id:'proud',label:'得意'},{id:'think',label:'思考'},{id:'yawn',label:'打哈欠'},
   {id:'cross_eyes',label:'斗鸡眼'},{id:'sniff',label:'轻嗅'},{id:'listen',label:'倾听'},
   {id:'nod',label:'点头'},{id:'shake',label:'摇头'},{id:'tilt_left',label:'左歪头'},{id:'tilt_right',label:'右歪头'},
-  {id:'look_left',label:'看左边'},{id:'look_right',label:'看右边'},{id:'look_up',label:'往上看'},{id:'look_down',label:'往下看'},
+  {id:'look_left',label:'看左边'},{id:'look_center',label:'看正前方'},{id:'look_right',label:'看右边'},
+  {id:'look_up',label:'往上看'},{id:'look_down',label:'往下看'},
 ];
 export const COMMAND_LABELS:Record<string,string>=Object.fromEntries(FACE_COMMANDS.map(item=>[item.id,item.label]));
 
@@ -162,10 +179,47 @@ export const ACTION_CLIPS:Record<string,string>={
 const BLINK_CHANNELS=new Set([ARKIT_INDEX.eyeBlinkLeft,ARKIT_INDEX.eyeBlinkRight]);
 const FRAMES_BLINK_S=6;  // speech frames that blinked within this long blink by themselves
 const MAX_ACTIVE=6;
+const SHOWCASE=['smile','surprise','skeptical','frown','sad','shy','laugh'] as const;
+const SHOWCASE_STEP=2.25;
+const GAIN_POSE=held(1.7,{...both('mouthSmile',0.48),...both('cheekSquint',0.4),
+  ...both('browOuterUp',0.38),browInnerUp:0.24},{roll:0.105},0.12,0.3);
+type Preview={kind:'gain'|'showcase'|'motion';start:number;label:string;motion?:HeadMotion};
 
 /** Mixes speech frames, commanded/cloud actions and smooth idle neck patrol. Times are in seconds. */
 export class ExpressionLayer{
-  private active:{name:string;clip:Clip;start:number;gain:number;source:TriggerSource}[]=[];
+  private preview:Preview|null=null;
+  get previewLabel(){return this.preview?.label??null;}
+  get previewKind(){return this.preview?.kind??null;}
+  stopPreview(){this.preview=null;}
+  showExpressions(now:number){this.preview={kind:'showcase',start:now,label:'表情演示'};}
+  showMotion(now:number,label:string,motion:HeadMotion){this.preview={kind:'motion',start:now,label,motion};}
+  previewGain(now:number){
+    if(this.preview?.kind==='gain'){
+      this.preview.start=Math.max(this.preview.start,now-0.25);
+    }else if(!this.preview&&(this.mode==='idle'||this.mode==='patrol')){
+      this.preview={kind:'gain',start:now,label:'强度预览'};
+    }
+  }
+
+  private previewPose(now:number):Pose|null{
+    const demo=this.preview;
+    if(!demo)return null;
+    const t=now-demo.start;
+    if(demo.motion&&t<demo.motion.duration)return {weights:{},head:demo.motion.sample(t)};
+    if(demo.kind==='gain'&&t<GAIN_POSE.duration)return GAIN_POSE.pose(t);
+    if(demo.kind==='showcase'){
+      const name=SHOWCASE[Math.floor(t/SHOWCASE_STEP)];
+      if(name){
+        demo.label=COMMAND_LABELS[name];
+        const at=t%SHOWCASE_STEP;
+        return at<CLIPS[name].duration?CLIPS[name].pose(at):{weights:{}};
+      }
+    }
+    this.stopPreview();
+    return null;
+  }
+  private active:{name:string;clip:Clip;start:number;gain:number;source:TriggerSource;
+    owner?:ControlMode;releaseAt?:number}[]=[];
   private nextBlink:number;
   private nextGaze:number;
   private gaze={x:0,y:0,tx:0,ty:0};
@@ -178,8 +232,24 @@ export class ExpressionLayer{
   private rising=false;
   private idlePatrol=false;
   private patrolGoal={pitch:0,yaw:0,roll:0};
+  private patrolFrom={pitch:0,yaw:0,roll:0};
+  private attentiveBrow=0;
+  private attentiveLid=0;
+  private glanceAt=-Infinity;
+  private glanceSide=1;
+  private trackedYaw=0;
+  private tracking=false;
+  private neckFollowAt=0;
+  private returningUntil=0;
+  private relaxedLid=0;
   private patrolStart=0;
   private nextPatrol=0;
+  private poolMotion:{id:string;label:string;pool:MotionPoolKey;start:number;motion:HeadMotion;
+    weight:number;releaseAt?:number}|null=null;
+  private lastPoolPick:Partial<Record<MotionPoolKey,string>>={};
+  private lastReactionId:string|null=null;
+  private lastWakeStartedAt=-Infinity;
+  private nextIdleMotionAt=0;
   private headSpring={
     pitch:{pos:0,vel:0},
     yaw:{pos:0,vel:0},
@@ -192,6 +262,25 @@ export class ExpressionLayer{
     this.nextBlink=now+2+random()*2;this.nextGaze=now+1.5+random()*2;
     this.idlePatrol=Boolean(options?.idlePatrol);
     this.nextPatrol=now+1.2+random()*1.8;
+    this.nextIdleMotionAt=now+4.5+random()*4.0;
+  }
+
+  get activePoolLabel(){
+    const m=this.poolMotion;
+    return m&&m.releaseAt===undefined?`${m.label} (${m.id})`:null;
+  }
+
+  get activePoolId(){
+    const m=this.poolMotion;
+    return m&&m.releaseAt===undefined?m.id:null;
+  }
+
+  private startPoolMotion(pool:MotionPoolKey,now:number,weight=0.92){
+    const picked=pickPoolMotion(pool,this.random,this.lastPoolPick[pool]);
+    if(!picked)return null;
+    this.lastPoolPick[pool]=picked.id;
+    this.poolMotion={id:picked.id,label:picked.label,pool,start:now,motion:picked.motion,weight};
+    return picked;
   }
 
   has(name:string){return name in CLIPS;}
@@ -212,67 +301,194 @@ export class ExpressionLayer{
 
   get mode():ControlMode{return this.lastMode;}
 
-  trigger(name:string,now:number,gain=1,source:TriggerSource='manual'){
+  trigger(name:string,now:number,gain=1,source:TriggerSource='manual',owner?:ControlMode){
     const clip=CLIPS[name];
     if(!clip)return false;
-    this.active=this.active.filter(item=>item.name!==name).slice(-(MAX_ACTIVE-1));
-    this.active.push({name,clip,start:now,gain,source});
+    if(source==='auto'&&this.active.some(item=>item.name===name&&item.source!=='auto'&&now-item.start<item.clip.duration))return false;
+    // 连续方向指令只保留最后一个，避免同时向左右转。
+    this.active=this.active.filter(item=>item.name!==name&&
+      !(name.startsWith('look_')&&item.name.startsWith('look_'))).slice(-(MAX_ACTIVE-1));
+    this.active.push({name,clip,start:now,gain,source,owner});
     return true;
   }
 
-  clear(){this.active=[];}
+  clear(){this.active=[];this.poolMotion=null;this.stopPreview();}
 
   /** `speaking`: speech frames are driving the face; `gain` makes her own beats as exaggerated as the
    * speech. Optional `directive` connects the reachy_alive perception & idle arbiter cleanly. */
   apply(base:Float32Array,now:number,speaking:boolean,out:Float32Array,gain=1,
     directive?:ExternalAliveDirective):HeadPose{
-    const dt=Math.max(0,now-this.last);
+    // 切换标签页或重载模型后，时间轴按实时时间取帧，头眼只推进一小步。
+    const dt=Math.min(directive?0.08:Infinity,Math.max(0,now-this.last));
+    const focus=directive?.attention??'rest';
+    const age=directive?.attentionAge??0;
+    const motion=directive?.reducedMotion?0.3:1;
+    const waking=envelope(directive?.wakeAge??Infinity,0.12,0.21,0.63);
+    const expression=Math.min(2.2,Math.max(0.5,gain));
+    const posture=Math.min(1.55,Math.pow(expression,0.7));
     out.set(base);
-    if(speaking)this.beats(base[ARKIT_INDEX.jawOpen]-base[ARKIT_INDEX.mouthClose],now,dt,gain);
+    if(speaking)this.beats(base[ARKIT_INDEX.jawOpen]-base[ARKIT_INDEX.mouthClose],now,dt);
     else{this.quiet=0;this.jaw=0;this.rising=false;}
     if(speaking&&Math.max(base[ARKIT_INDEX.eyeBlinkLeft],base[ARKIT_INDEX.eyeBlinkRight])>0.5)this.framesBlinkAt=now;
-    if(now>=this.nextBlink&&(!speaking||now-this.framesBlinkAt>FRAMES_BLINK_S)){
+    if(now>=this.nextBlink&&!waking&&(!speaking||now-this.framesBlinkAt>FRAMES_BLINK_S)){
       this.trigger(this.random()<0.15?'double_blink':'blink',now,0.9+this.random()*0.1,'auto');
       this.nextBlink=now+2.5+this.random()*2.5;
     }
     if(directive?.triggerClip&&!speaking){
-      this.trigger(directive.triggerClip,now,Math.min(1.15,gain),'auto');
+      if(directive.layer==='reflex'){
+        for(const item of this.active)if(item.owner==='reflex')item.releaseAt??=now;
+      }
+      this.trigger(directive.triggerClip,now,1,'auto',directive.layer);
     }
-    this.active=this.active.filter(item=>now-item.start<=item.clip.duration);
+    this.active=this.active.filter(item=>now-item.start<=item.clip.duration&&now-(item.releaseAt??Infinity)<0.2);
     const hasManual=this.active.some(item=>item.source==='manual');
     const hasCloud=this.active.some(item=>item.source==='cloud');
-    const directedTarget=!speaking&&!hasManual&&!hasCloud&&directive?.gazeTarget?directive.gazeTarget:null;
+    // 演示仅供本机选动作，唤醒、对话、传感器和显式指令立即接管，无延后重播。
+    if(hasManual||hasCloud||speaking||focus!=='rest'||directive?.layer==='reflex'||directive?.response||
+      directive?.idleMood==='curious')this.stopPreview();
+    const previewPose=this.previewPose(now);
+    const centered=this.active.some(item=>item.name==='look_center');
+    const directedTarget=centered?{yaw:0,pitch:0,roll:0}:directive?.gazeTarget;
     const directedLayer=directedTarget&&(directive?.layer==='reflex'||directive?.layer==='social_gaze')
       ?directive.layer:null;
-    const patrolling=!directedLayer&&this.idlePatrol&&!speaking&&!hasManual&&!hasCloud;
+    const patrolling=!previewPose&&!directedTarget&&this.idlePatrol&&!speaking&&!hasManual&&!hasCloud;
+    const previousMode=this.lastMode;
     this.lastMode=hasManual?'manual':hasCloud?'cloud':speaking?'speaking':directedLayer??(patrolling?'patrol':'idle');
 
-    // Idle neck & eye patrol or reachy_alive social gaze / reflex tracking.
+    // 唤醒先抬眉睁眼，倾听时放松，思考时只短暂移开视线。独立于说话口型。
+    const attentive=!speaking&&!hasManual&&!hasCloud&&directedLayer==='social_gaze';
+    const thinking=attentive&&focus==='think'?envelope(age-0.32,0.16,0.18,0.36):0;
+    const mood=previewPose?null:directive?.idleMood;
+    const interest=mood==='curious'?0.47:attentive?(focus==='listen'?0.23:focus==='wake'?0.19:
+      focus==='followup'?0.12*Math.exp(-age/4):mood==='company'?0.06:0):0;
+    const alpha=1-Math.exp(-dt/(attentive?0.07:0.13));
+    this.attentiveBrow+=(interest+(attentive?waking*0.60:0)-this.attentiveBrow)*alpha;
+    this.attentiveLid+=((attentive?waking*0.58+interest*0.62:0)-this.attentiveLid)*alpha;
+    const brow=motion*expression*this.attentiveBrow;
+    out[ARKIT_INDEX.browInnerUp]+=brow;
+    out[ARKIT_INDEX.browOuterUpLeft]+=brow*0.76;
+    out[ARKIT_INDEX.browOuterUpRight]+=brow*0.63;
+    out[ARKIT_INDEX.eyeWideLeft]+=this.attentiveLid*motion*expression;
+    out[ARKIT_INDEX.eyeWideRight]+=this.attentiveLid*motion*expression;
+    const droop=mood==='sleepy'?0.56:mood==='dreamy'?0.23:0;
+    this.relaxedLid+=(droop-this.relaxedLid)*(1-Math.exp(-dt/(droop?0.45:0.1)));
+    // 交谈时的感知回应只占用上脸，持续时长按事件发生时刻计算。
+    const reaction=directive?.response;
+    const t=reaction?.age??Infinity;
+    const cue=motion*envelope(t,0.12,0.23,0.54);
+    const full=directedLayer==='reflex';
+    const lift=cue*expression;
+    const sniff=reaction?.kind==='gas'?motion*(envelope(t,0.14,0.03,0.22)+envelope(t-0.43,0.13,0.04,0.25)):0;
+    for(const side of ['Left','Right'] as const){
+      out[ARKIT_INDEX[`eyeSquint${side}`]]+=this.relaxedLid*motion*expression;
+      if(attentive&&waking)out[ARKIT_INDEX[`mouthSmile${side}`]]+=waking*expression*motion*0.31;
+      if(reaction?.kind==='touch'||reaction?.kind==='wave'){
+        out[ARKIT_INDEX[`cheekSquint${side}`]]+=lift*0.56;
+        if(reaction.kind==='touch'){
+          out[ARKIT_INDEX[`eyeBlink${side}`]]+=cue*(full?0.87:0.58);
+        }else out[ARKIT_INDEX[`browOuterUp${side}`]]+=lift*0.6;
+      }else if(reaction?.kind==='radar'){
+        out[ARKIT_INDEX[`browOuterUp${side}`]]+=lift*0.79;
+        out[ARKIT_INDEX[`eyeWide${side}`]]+=lift*0.65;
+      }else if(reaction?.kind==='gas'){
+        out[ARKIT_INDEX[`browDown${side}`]]+=lift*0.63;
+        out[ARKIT_INDEX[`eyeSquint${side}`]]+=sniff*expression*0.57;
+      }
+    }
+
     let basePitch=0,baseYaw=0,baseRoll=0;
+    if(!directedTarget)this.tracking=false;
     if(directedTarget){
       baseYaw=directedTarget.yaw;
-      basePitch=directedTarget.pitch;
-      baseRoll=directedTarget.roll;
+      basePitch=directedTarget.pitch-(attentive?waking*0.16*posture:0);
+      baseRoll=directedTarget.roll*posture;
+      // 完整反射优先从 Reachy 动作池抽取不重复头动轨迹，避免每次回应写死同一曲线；对话中仍只留眉眼。
+      if(full&&reaction){
+        if((reaction.kind==='touch'||reaction.kind==='wave'||reaction.kind==='radar'||reaction.kind==='gas')&&
+          reaction.age<0.35){
+          const reactionId=`${reaction.kind}:${Math.round((now-reaction.age)*10)}`;
+          if(reactionId!==this.lastReactionId){
+            this.lastReactionId=reactionId;
+            this.startPoolMotion(reaction.kind,now,0.95);
+          }
+        }
+        const accent=this.poolMotion&&this.poolMotion.pool===reaction.kind?0.35:1;
+        const settle=envelope(t-0.34,0.22,0.26,0.65);
+        if(reaction.kind==='wave')basePitch+=accent*posture*(0.25*envelope(t-0.12,0.20,0.07,0.36)-0.055*settle);
+        if(reaction.kind==='radar'){
+          basePitch+=accent*posture*(-0.18*cue+0.14*settle);
+          baseRoll*=1+1.6*accent*settle;
+        }
+        if(reaction.kind==='gas'){
+          basePitch+=accent*posture*(-0.095*sniff+0.15*envelope(t-0.86,0.24,0.22,0.4));
+          baseRoll*=1+2*accent*settle;
+        }
+      }else if(attentive&&(directive?.wakeAge??Infinity)<0.25){
+        const wakeStarted=now-(directive?.wakeAge??0);
+        if(Math.abs(wakeStarted-this.lastWakeStartedAt)>0.35){
+          this.lastWakeStartedAt=wakeStarted;
+          this.startPoolMotion('wake',now,0.7);
+        }
+      }
+      // 眨眼等指令保留现场视线，明确转头指令则独占对应轴。
+      if(hasManual||hasCloud){
+        if(this.active.some(i=>i.name==='look_left'||i.name==='look_right'||i.name==='shake'))baseYaw=0;
+        if(this.active.some(i=>i.name==='look_up'||i.name==='look_down'))basePitch=0;
+      }
+      // 等追问可能持续几十秒。偶尔短暂下视，头仍朝向对方，重新开口立即收回。
+      if(!attentive||(focus!=='followup'&&mood!=='company'))this.glanceAt=-Infinity;
+      else if(now-this.glanceAt>0.56){
+        this.glanceAt=now+2.8+this.random()*3.2;
+        this.glanceSide=this.random()<0.5?-1:1;
+      }
+      const glance=envelope(now-this.glanceAt,0.105,0.16,0.28);
       // Eyes lead smoothly toward the tracked face/reflex target, relaxing as the neck aligns.
-      const residualYaw=baseYaw-this.headSpring.yaw.pos;
-      const residualPitch=basePitch-this.headSpring.pitch.pos;
-      this.gaze.tx=Math.max(-0.42,Math.min(0.42,residualYaw*1.25+baseYaw*0.16));
-      this.gaze.ty=Math.max(-0.28,Math.min(0.28,-residualPitch*1.25-basePitch*0.14));
+      const residualYaw=baseYaw*motion-this.headSpring.yaw.pos;
+      const residualPitch=basePitch*motion-this.headSpring.pitch.pos;
+      this.gaze.tx=Math.max(-0.42,Math.min(0.42,residualYaw*1.25+baseYaw*0.16+thinking*0.14+glance*this.glanceSide*0.12));
+      this.gaze.ty=Math.max(-0.28,Math.min(0.28,-residualPitch*1.25-basePitch*0.14+thinking*0.18-glance*0.10));
       this.nextGaze=now+1.4;
+      // 眼球直接追目标。脖子先停约 100ms，再接手大位移；连续更新目标不会重置等待。
+      if(!this.tracking){
+        this.tracking=true;
+        this.trackedYaw=this.headSpring.yaw.pos/motion;
+        this.neckFollowAt=now+0.1;
+      }
+      const targetYaw=Math.abs(baseYaw)<0.052?0:baseYaw;
+      if(now>=this.neckFollowAt&&(targetYaw===0||Math.abs(targetYaw-this.trackedYaw)>0.052)){
+        this.trackedYaw=targetYaw;
+      }
+      baseYaw=this.trackedYaw;
     }else if(patrolling){
+      if(previousMode!=='patrol'&&previousMode!=='idle'&&directive){
+        // 放松后不跳回上一次巡视目标；先慢慢回中，再发起下一次巡视。
+        this.patrolGoal={pitch:0,yaw:0,roll:0};
+        this.patrolStart=now-1;
+        this.returningUntil=now+1.4;
+        this.nextPatrol=now+1.6+this.random()*2.2;
+      }
+      if(directive&&!this.preview&&!this.poolMotion&&now>=this.nextIdleMotionAt&&now>=this.returningUntil){
+        const idlePool=mood==='dreamy'||mood==='sleepy'?'idle_calm':'idle_curious';
+        const picked=this.startPoolMotion(idlePool,now,mood==='sleepy'?0.62:0.82);
+        this.nextIdleMotionAt=now+(picked?.duration??2.5)+4.5+this.random()*5.0;
+      }
       if(now>=this.nextPatrol){
-        const center=this.random()<0.3;
+        this.patrolFrom=this.patrolGoal;
+        const center=Math.abs(this.patrolFrom.yaw)>0.05||this.random()<0.3;
+        const span=this.random()>0.85?0.34:0.23;
         this.patrolGoal=center
           ?{yaw:(this.random()*2-1)*0.05,pitch:(this.random()*2-1)*0.03,roll:(this.random()*2-1)*0.03}
-          :{yaw:(this.random()*2-1)*0.36,pitch:-0.14+this.random()*0.24,roll:(this.random()*2-1)*0.09};
+          :{yaw:(this.random()<0.5?-1:1)*span*(0.64+0.36*this.random()),pitch:-0.10+this.random()*0.2,roll:(this.random()*2-1)*0.10};
         this.patrolStart=now;
-        this.nextPatrol=now+2.2+this.random()*2.6;
+        this.nextPatrol=now+(center?4+this.random()*4:1.7+this.random()*1.4);
         // Eyes immediately glance toward the new patrol direction (eye-lead, neck-follow).
         this.gaze.tx=Math.max(-0.42,Math.min(0.42,this.patrolGoal.yaw*1.15));
         this.gaze.ty=Math.max(-0.28,Math.min(0.28,-this.patrolGoal.pitch*1.15));
         this.nextGaze=this.nextPatrol;
       }
-      if(now-this.patrolStart>=0.14){
+      if(now-this.patrolStart<0.14){
+        basePitch=this.patrolFrom.pitch;baseYaw=this.patrolFrom.yaw;baseRoll=this.patrolFrom.roll;
+      }else{
         basePitch=this.patrolGoal.pitch;
         baseYaw=this.patrolGoal.yaw;
         baseRoll=this.patrolGoal.roll;
@@ -288,37 +504,71 @@ export class ExpressionLayer{
       this.nextGaze=now+1.2+this.random()*2.8;
     }
 
+    if(patrolling){baseYaw*=posture;basePitch*=posture;baseRoll*=posture;}
+    if(mood==='curious'){basePitch-=0.10*posture;baseRoll+=0.15*posture;}
+    if(mood==='dreamy')baseRoll-=0.145*posture;
+    if(mood==='sleepy'){basePitch+=0.17*posture;baseYaw*=0.45;}
+    const eyeOffset=mood==='dreamy'?0.11:mood==='sleepy'?-0.1:0;
     const follow=1-Math.exp(-dt/0.06);  // a saccade settles in ~0.15 s
     this.last=now;
-    this.gaze.x+=(this.gaze.tx-this.gaze.x)*follow;this.gaze.y+=(this.gaze.ty-this.gaze.y)*follow;
-    addGaze(out,this.gaze.x,this.gaze.y);
+    this.gaze.x+=(this.gaze.tx-this.gaze.x)*follow;this.gaze.y+=(this.gaze.ty+eyeOffset-this.gaze.y)*follow;
+    const aside=reaction?.kind==='passer'?(baseYaw>0?-1:1)*cue*0.41:0;
+    addGaze(out,this.gaze.x*motion+aside,this.gaze.y*motion);
     const breathScale=0.85+0.3*(directive?.energy??0.85);
     const goal:HeadPose={
       pitch:(Math.sin(now*0.53)*0.015+Math.sin(now*1.31)*0.006)*breathScale+basePitch,
       yaw:Math.sin(now*0.37+1.1)*0.025*breathScale+baseYaw,
       roll:Math.sin(now*0.29+2.3)*0.012*breathScale+baseRoll,
     };
+    if(this.poolMotion){
+      const idleAbandoned=this.poolMotion.pool.startsWith('idle_')&&!patrolling;
+      if(speaking||hasManual||hasCloud||previewPose||centered||idleAbandoned){
+        this.poolMotion.releaseAt??=now;
+      }
+      const elapsed=now-this.poolMotion.start;
+      const relElapsed=this.poolMotion.releaseAt===undefined?0:now-this.poolMotion.releaseAt;
+      if(elapsed>=this.poolMotion.motion.duration||relElapsed>=0.18){
+        this.poolMotion=null;
+      }else{
+        const fade=this.poolMotion.releaseAt===undefined?1:1-smooth(relElapsed/0.18);
+        const pose=this.poolMotion.motion.sample(elapsed);
+        const amp=this.poolMotion.weight*fade*posture;
+        goal.yaw+=pose.yaw*amp;
+        goal.pitch+=pose.pitch*amp;
+        goal.roll+=pose.roll*amp;
+      }
+    }
+    if(previewPose){
+      for(const [name,value] of Object.entries(previewPose.weights))out[ARKIT_INDEX[name as ArkitName]]+=value*expression;
+      if(this.preview?.motion)goal.pitch=goal.yaw=goal.roll=0;
+      goal.pitch+=(previewPose.head?.pitch??0)*posture;
+      goal.yaw+=(previewPose.head?.yaw??0)*posture;
+      goal.roll+=(previewPose.head?.roll??0)*posture;
+    }
     for(const item of this.active){
+      if(item.owner&&(item.owner!==this.lastMode||item.owner==='social_gaze'&&focus!=='listen'))item.releaseAt??=now;
+      const weight=item.gain*(item.releaseAt===undefined?1:1-smooth((now-item.releaseAt)/0.2));
       const pose=item.clip.pose(now-item.start);
       for(const [name,value] of Object.entries(pose.weights)){
         // Mouth articulation belongs to the voice. A laugh or surprised reaction can still lift
         // the cheeks and corners, but must not open a closed b/p/m or unround a vowel.
         if(speaking&&/^(jaw|mouth(?!Smile|Frown|Dimple))/.test(name))continue;
         const index=ARKIT_INDEX[name as ArkitName];
-        const add=(value??0)*item.gain;
+        const add=(value??0)*weight*(BLINK_CHANNELS.has(index)?1:expression);
         out[index]=BLINK_CHANNELS.has(index)?Math.max(out[index],add):out[index]+add;
       }
-      goal.pitch+=(pose.head?.pitch??0)*item.gain;goal.yaw+=(pose.head?.yaw??0)*item.gain;
-      goal.roll+=(pose.head?.roll??0)*item.gain;
+      const amplitude=weight*(item.name.startsWith('look_')?1:posture);
+      goal.pitch+=(pose.head?.pitch??0)*amplitude;goal.yaw+=(pose.head?.yaw??0)*amplitude;
+      goal.roll+=(pose.head?.roll??0)*amplitude;
     }
     for(let i=0;i<ARKIT_COUNT;i++)out[i]=Math.min(1,Math.max(0,out[i]));
-    // Critically-damped 2nd-order spring guarantees smooth, servo-safe handoff across all priority layers.
-    const omega=patrolling?2.4:directedLayer==='social_gaze'?3.6:6.2;
+    // 减少动效也缩放目标，不直接缩放当前姿态，避免切换偏好时瞬移。
+    const omega=this.preview?.motion?14:patrolling?(now<this.returningUntil?4:2.8):directedLayer==='social_gaze'?3.6+waking*3.2:full?9:6.2;
     const maxSpeed=patrolling?0.75:directedLayer==='social_gaze'?1.25:2.0;
     return {
-      pitch:stepSpring(this.headSpring.pitch,goal.pitch,omega,dt,maxSpeed),
-      yaw:stepSpring(this.headSpring.yaw,goal.yaw,omega,dt,maxSpeed),
-      roll:stepSpring(this.headSpring.roll,goal.roll,omega,dt,maxSpeed),
+      pitch:stepSpring(this.headSpring.pitch,goal.pitch*motion,omega,dt,maxSpeed),
+      yaw:stepSpring(this.headSpring.yaw,goal.yaw*motion,omega,dt,maxSpeed),
+      roll:stepSpring(this.headSpring.roll,goal.roll*motion,omega,dt,maxSpeed),
     };
   }
 
@@ -328,16 +578,16 @@ export class ExpressionLayer{
   get activeNames(){return this.active.map(item=>item.name);}
 
   /** A phrase starting after a pause, or a stressed (wide open) syllable, gets a beat. */
-  private beats(jaw:number,now:number,dt:number,gain:number){
+  private beats(jaw:number,now:number,dt:number){
     const falling=jaw<this.jaw-0.01,peak=this.rising&&falling&&this.jaw>0.45;
     if(jaw<0.08)this.quiet+=dt;
     else if(this.quiet>0.25&&jaw>0.2){
       if(now-this.lastBeat>0.8&&this.random()<0.7){
-        this.trigger(this.random()<0.5?'beat_nod':'brow_flash',now,gain,'auto');this.lastBeat=now;
+        this.trigger(this.random()<0.5?'beat_nod':'brow_flash',now,1,'auto');this.lastBeat=now;
       }
       this.quiet=0;
     }
-    if(peak&&now-this.lastBeat>1.4&&this.random()<0.35){this.trigger('brow_flash',now,gain*0.8,'auto');this.lastBeat=now;}
+    if(peak&&now-this.lastBeat>1.4&&this.random()<0.35){this.trigger('brow_flash',now,0.8,'auto');this.lastBeat=now;}
     if(jaw>this.jaw+0.01)this.rising=true;else if(falling)this.rising=false;
     this.jaw=jaw;
   }

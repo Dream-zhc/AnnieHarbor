@@ -65,3 +65,15 @@ test('text and assistant continuation activity outrank idle microphone wake stat
   item.wakeword.state='SLEEP';item.speech_active=true;
   assert.equal(anniePodPhase(item).phase,'listening');
 });
+
+test('loading an old playback receipt respects the remaining browser samples and real speaker progress',()=>{
+  const item=fixture();
+  const output=item.speech_output={state:'idle',playback_state:'started',playback_source:'browser_test',
+    pcm_samples_published:240000,played_sample_count:0,playback_receipt_age_ms:4450};
+  assert.equal(anniePodPhase(item).phase,'playing');
+  output.playback_receipt_age_ms=16000;
+  assert.equal(anniePodPhase(item).phase,'sleep');
+  output.playback_source='speaker';
+  output.playback_receipt_age_ms=3400;
+  assert.equal(anniePodPhase(item).phase,'sleep');
+});

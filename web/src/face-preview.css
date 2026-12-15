@@ -112,7 +112,23 @@
   gap: 8px;
   color: var(--text-sub);
 }
-.face-preview-gain input { flex: 1; }
+.face-preview-gain input { flex: 1; min-width: 0; cursor: pointer; }
+.face-demo-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.face-demo-tools a { color: var(--text-main); text-underline-offset: 3px; margin-left: auto; }
+.face-demo-tools button { max-width: 100%; overflow-wrap: anywhere; }
+.face-demo-tools .face-pool-select {
+  max-width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border-card);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  font-size: 11px;
+}
+.face-demo-tools [role="alert"] { color: var(--text-main); }
+.face-preview-state { max-width: 90%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 .face-preview-gain output { min-width: 34px; text-align: right; color: var(--text-main); }
 .face-servos, .face-alive {
   border: 1px solid var(--border-card);
@@ -131,6 +147,74 @@
   list-style: none;
 }
 .face-servos summary::-webkit-details-marker, .face-alive summary::-webkit-details-marker { display: none; }
+.face-alive summary { min-height: 22px; font-size: 12px; }
+.face-alive summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: 0 4px 3px 2px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.face-alive[open] summary::after { transform: rotate(225deg); margin-block: 3px 0; }
+.face-alive .face-servo-summary { margin-left: auto; font-size: 11px; }
+.face-focus {
+  margin-top: 5px;
+  border-block: 1px solid var(--border-card);
+  padding: 9px 0;
+}
+.face-focus-title, .face-mood-controls, .face-mood-controls label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-sub);
+}
+.face-focus-title strong { color: var(--text-main); font-weight: 600; }
+.face-bc { justify-content: space-between; margin: 8px 0 2px; }
+.face-bc label { display: flex; align-items: center; gap: 5px; cursor: pointer; color: var(--text-main); }
+.face-bc input { margin: 0; accent-color: #50cbb6; }
+.face-focus-angle { margin-left: auto; color: #73ddca; font-variant-numeric: tabular-nums; }
+.face-focus-track {
+  display: flex;
+  background: linear-gradient(var(--text-sub),var(--text-sub)) center / 1px 16px no-repeat;
+}
+.face-preview .face-focus-track input[type="range"] {
+  margin: 0;
+  width: 100%;
+  height: 28px;
+  cursor: pointer;
+  color: var(--text-dim);
+  background: linear-gradient(currentColor,currentColor) center / 100% 2px no-repeat;
+  accent-color: #50cbb6;
+}
+.face-preview .face-focus-track input[type="range"]::-webkit-slider-thumb {
+  background: #28a88e;
+  box-shadow: 0 0 0 4px rgba(63,198,168,0.14);
+  transition: none;
+}
+.face-positions { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 5px; }
+.face-mood-controls { margin-top: 8px; }
+.face-mood-controls label { flex: 1; flex-wrap: nowrap; white-space: nowrap; }
+.face-mood-controls select {
+  flex: 1;
+  min-height: 28px;
+  border: 1px solid var(--border-card);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+}
+.face-alive :focus-visible, .face-focus-track input[type="range"]:focus-visible { outline: 2px solid #59b5f2; outline-offset: 2px; }
+.face-alive :disabled { opacity: 0.55; cursor: default; }
+.face-alive .face-sim-btn[aria-pressed="true"] {
+  background: rgba(66, 204, 177, 0.13);
+  border-color: rgba(66, 204, 177, 0.62);
+  color: #8ce7d5;
+}
+:root[data-theme="light"] .face-alive :is(.face-focus-angle, .face-sim-btn[aria-pressed="true"]) { color: #006154; }
 .face-alive-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -151,7 +235,8 @@
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.04);
   color: var(--text-sub);
-  padding: 2px 7px;
+  min-height: 27px;
+  padding: 3px 6px;
   font-size: 11px;
   cursor: pointer;
 }
@@ -240,6 +325,8 @@
 @media (max-width: 1024px) {
   .cockpit-layout:has(> .face-preview) { grid-template-columns: minmax(0,1fr); grid-auto-rows: max-content; }
   .face-preview { height: clamp(280px, 48dvh, 440px); overscroll-behavior: auto; }
+  .face-preview:has(.face-alive[open]) { height: min(80dvh, 680px); }
+  .face-preview:has(.face-alive[open]) .face-preview-stage { height: clamp(170px, 29dvh, 270px); }
   .face-preview-stage { height: clamp(200px, 32dvh, 300px); }
   .face-preview-head .face-preview-interrupt { display: inline-flex; margin-left: auto; padding: 4px 8px; }
 }

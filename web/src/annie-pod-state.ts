@@ -1,3 +1,5 @@
+import {TTS_RATE} from './face-frames.ts';
+
 type PodWakeState = {
   enabled: boolean;
   state?: string;
@@ -20,6 +22,10 @@ export type AnniePodReadout = {
     state: string;
     playback_state?: string | null;
     playback_source?: string | null;
+    playback_id?: string | null;
+    playback_receipt_age_ms?: number | null;
+    played_sample_count?: number;
+    pcm_samples_published?: number;
   };
   provider_session_id?: string;
   provider_history_turns?: number;
@@ -33,6 +39,15 @@ export type AnniePodReadout = {
 
 export type AnniePodPhase = 'offline'|'sleep'|'awake'|'listening'|'processing'|'playing'|'followup'|'error';
 
+// 只控制显示。浏览器没有周期性进度回执，须为剩余采样留出完整播放时间。
+export function stalePlayback(output:AnniePodReadout['speech_output'],unchangedSeconds=0){
+  if(!output?.playback_state||!['started','progress','resumed','held'].includes(output.playback_state))return false;
+  const remaining=output.playback_source==='browser_test'&&output.playback_state!=='held'
+    ?Math.max(0,(output.pcm_samples_published??0)-(output.played_sample_count??0))/TTS_RATE:0;
+  const age=output.playback_receipt_age_ms;
+  return (age==null?unchangedSeconds:age/1000)>3+remaining;
+}
+
 /** KWS admission, provider speech, and verified playback are separate evidence. */
 export function anniePodPhase(snapshot: AnniePodReadout | null, stale = false): {
   phase: AnniePodPhase; label: string; detail: string;
@@ -44,7 +59,7 @@ export function anniePodPhase(snapshot: AnniePodReadout | null, stale = false): 
   const output = snapshot.speech_output;
   if (wake?.error || output?.state === 'error')
     return state('error', '交互异常', wake?.error || '语音输出异常');
-  const played = ['started', 'progress', 'resumed'].includes(output?.playback_state ?? '');
+  const played = ['started', 'progress', 'resumed'].includes(output?.playback_state ?? '') && !stalePlayback(output);
   if (played && output?.playback_source === 'speaker')
     return state('playing', '扬声器播放中', '收到实体扬声器播放回执');
   if (played && output?.playback_source === 'browser_test')

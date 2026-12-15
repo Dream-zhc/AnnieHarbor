@@ -396,9 +396,13 @@ class SpeechTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.speech.worker,2)
         epoch=self.speech.stream_epoch
         self.assertFalse(self.speech.on_playback_receipt(receipt("started",cid,epoch+1,0)))
+        self.assertIsNone(self.speech.snapshot()["playback_receipt_age_ms"])
         self.assertTrue(self.speech.on_playback_receipt(receipt("started",cid,epoch,0)))
+        self.assertGreaterEqual(self.speech.snapshot()["playback_receipt_age_ms"],0)
+        self.speech.receipt_tracks["browser_test"]["reported_at"] -= 16
         self.assertFalse(self.speech.on_playback_receipt(receipt("progress",cid,epoch,0)))
         self.assertFalse(self.speech.on_playback_receipt(receipt("progress",cid,epoch,1001,seq=2)))
+        self.assertGreaterEqual(self.speech.snapshot()["playback_receipt_age_ms"],16000)
         self.assertTrue(self.speech.on_playback_receipt(receipt("progress",cid,epoch,480,seq=2)))
         self.assertFalse(self.speech.on_playback_receipt(receipt("progress",cid,epoch,400,seq=3)))
         self.assertTrue(self.speech.on_playback_receipt(receipt("drained",cid,epoch,1000,seq=3)))
@@ -511,6 +515,7 @@ class SpeechTests(unittest.IsolatedAsyncioTestCase):
             receipt("stopped","old",old_epoch,old_total,seq=2)))
         self.assertEqual(self.speech.stopped_conversation_id,"old")
         self.assertEqual(self.speech.playback_state,"unknown")
+        self.assertIsNone(self.speech.snapshot()["playback_receipt_age_ms"])
         self.assertFalse(self.speech.on_playback_receipt(
             receipt("progress","old",old_epoch,old_total,seq=3)))
 

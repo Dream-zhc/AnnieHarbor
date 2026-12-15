@@ -11,7 +11,7 @@ test('status events request a snapshot immediately, without a polling timer', as
   assert.equal(isPodStatusEvent('wakeword.detected'), true);
   await refresh.request();
   assert.equal(calls, 1);
-  for (const kind of ['speech.started', 'speech.stopped', 'transcript.done',
+  for (const kind of ['wakeword.sleep_command', 'wakeword.greeting_listen', 'speech.started', 'speech.stopped', 'transcript.done',
     'turn.started', 'turn.done', 'session.ready', 'session.error',
     'tts.segment_queued', 'tts.stream_finished', 'tts.playback.started',
     'tts.playback.drained', 'tts.playback.resumed']) {

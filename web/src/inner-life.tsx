@@ -1,9 +1,9 @@
 import {useEffect,useState} from 'react';
 import {api,robotPath} from './api';
-import {innerLifeView,type InnerLife} from './inner-life-state';
+import {innerLifeView,type InnerLife,type InnerLifeView} from './inner-life-state';
 
 /** “内心”: her mood, day, open threads, what is on her mind and her motions, read only. */
-export function InnerLifePanel({robotId}:{robotId:string}){
+export function useInnerLife(robotId:string){
   const [data,setData]=useState<InnerLife|null>(null);
   const [status,setStatus]=useState('读取中');
   useEffect(()=>{
@@ -28,7 +28,10 @@ export function InnerLifePanel({robotId}:{robotId:string}){
     void load();
     return()=>{disposed=true;controller?.abort();if(timer)clearTimeout(timer);};
   },[robotId]);
-  const view=innerLifeView(data,status);
+  return innerLifeView(data?.robot_id===robotId?data:null,status);
+}
+
+export function InnerLifePanel({view}:{view:InnerLifeView}){
   const tone=`tone-${view.tone||'none'}`;
   return <details className="hud-section inspector-panel speech-expression-panel inner-life-panel" open>
     <summary className="speech-exp-summary">

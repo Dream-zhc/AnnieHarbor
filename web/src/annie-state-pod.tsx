@@ -25,33 +25,11 @@ const displayNumber = (value: number | null | undefined, unit = '') =>
   typeof value === 'number' && Number.isFinite(value) ? `${value}${unit}` : '—';
 
 /** Scoped SSE transitions refresh immediately; polling only reconciles snapshots. */
-function AnnieStatePodImpl({robotId, generation, roomId, micActive = false, statusRevision = 0}: {
-  robotId: string;
-  generation?: number;
-  roomId?: string;
-  micActive?: boolean;
-  statusRevision?: number;
-}) {
+export function usePodReadout(robotId: string, generation: number | undefined, statusRevision: number) {
   const [snapshot, setSnapshot] = useState<AnniePodReadout | null>(null);
   const [stale, setStale] = useState(true);
-  const [previewPhase, setPreviewPhase] = useState<AnniePodPhase | null>(null);
-  const previewTimer = useRef<number | null>(null);
   const refreshNow = useRef<(() => Promise<void>) | null>(null);
   const lastStatusRevision = useRef(statusRevision);
-
-  const triggerPreview = (phaseKey: AnniePodPhase) => {
-    if (previewTimer.current) window.clearTimeout(previewTimer.current);
-    setPreviewPhase(phaseKey);
-    previewTimer.current = window.setTimeout(() => {
-      setPreviewPhase(null);
-    }, 4500);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (previewTimer.current) window.clearTimeout(previewTimer.current);
-    };
-  }, []);
 
   useEffect(() => {
     setSnapshot(null);
@@ -62,6 +40,7 @@ function AnnieStatePodImpl({robotId, generation, roomId, micActive = false, stat
 
     const poll = async () => {
       controller = new AbortController();
+      const timeout = window.setTimeout(() => controller?.abort(), 2500);
       try {
         const response = await fetch(robotPath(robotId) + '/realtime', {
           signal: controller.signal, cache: 'no-store', credentials: 'same-origin',
@@ -79,6 +58,8 @@ function AnnieStatePodImpl({robotId, generation, roomId, micActive = false, stat
         setStale(false);
       } catch {
         if (alive) {setSnapshot(null); setStale(true);}
+      } finally {
+        window.clearTimeout(timeout);
       }
     };
     const refresh = createPodRefresh(poll, () => !document.hidden);
@@ -102,6 +83,34 @@ function AnnieStatePodImpl({robotId, generation, roomId, micActive = false, stat
     lastStatusRevision.current = statusRevision;
     void refreshNow.current?.();
   }, [statusRevision]);
+
+  return {snapshot, stale};
+}
+
+function AnnieStatePodImpl({robotId, generation, roomId, micActive = false, statusRevision = 0}: {
+  robotId: string;
+  generation?: number;
+  roomId?: string;
+  micActive?: boolean;
+  statusRevision?: number;
+}) {
+  const {snapshot, stale} = usePodReadout(robotId, generation, statusRevision);
+  const [previewPhase, setPreviewPhase] = useState<AnniePodPhase | null>(null);
+  const previewTimer = useRef<number | null>(null);
+
+  const triggerPreview = (phaseKey: AnniePodPhase) => {
+    if (previewTimer.current) window.clearTimeout(previewTimer.current);
+    setPreviewPhase(phaseKey);
+    previewTimer.current = window.setTimeout(() => {
+      setPreviewPhase(null);
+    }, 4500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (previewTimer.current) window.clearTimeout(previewTimer.current);
+    };
+  }, []);
 
   const interaction = anniePodPhase(snapshot, stale);
   const wake = snapshot?.wakeword;

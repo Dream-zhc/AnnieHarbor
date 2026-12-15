@@ -144,9 +144,9 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
       clearModelActions(){morphs.clear();},
       activeModelActions(){return morphs.activeIds(performance.now()/1000);},
       setSemanticMood(emotion,sounds,now){morphs.setMood(emotion,sounds,now);},
-      update(weights,pose){
+      update(weights,pose,expressionGain){
         writeMmdMorphs(names,weights,levels);
-        morphs.apply(names,weights,levels,performance.now()/1000);
+        morphs.apply(names,weights,levels,performance.now()/1000,expressionGain);
         applyShapes(data.position,rest,data.shapes,levels);
         position.clearUpdateRanges();
         position.addUpdateRange(0,rest.length);

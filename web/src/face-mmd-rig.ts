@@ -246,6 +246,7 @@ export class ModelMorphController{
     }
     if(emotion!==prevEmotion){
       this.moodSince=t;
+      if(emotion!=='shy')this.blushUntil=-Infinity;
       if(emotion){
         const pulse=MOOD_ACCENT_PULSES[emotion];
         const lastAt=this.lastMoodPulse.get(emotion)??-Infinity;
@@ -265,12 +266,9 @@ export class ModelMorphController{
         }
       }
     }
-    // Tier 3 blush: only on explicit shy (with 2.2 s gentle linger) or newly arrived giggles (cooldown-gated).
+    // Tier 3 blush: active while emotion is shy (cleared immediately upon leaving shy), or briefly on new giggles.
     if(emotion==='shy'){
-      this.blushUntil=Math.max(this.blushUntil,t+2.2);
       this.lastBlushAt=t;
-    }else if(emotion==='angry'||emotion==='怒'||emotion==='scornful'||emotion==='sad'||emotion==='哀'){
-      this.blushUntil=-Infinity;
     }
     const nextSounds=new Set(sounds);
     for(const tag of nextSounds){
@@ -319,7 +317,7 @@ export class ModelMorphController{
     return ids;
   }
 
-  apply(names:readonly string[],weights:ArrayLike<number>,out:Float32Array,now:number){
+  apply(names:readonly string[],weights:ArrayLike<number>,out:Float32Array,now:number,gain=1){
     const dt=this.last>0?Math.min(0.1,Math.max(0,now-this.last)):0.016;
     this.last=now;
     const blink=Math.max(
@@ -329,7 +327,8 @@ export class ModelMorphController{
     const eyeVisible=1-blink;
     const overlay=new Map<string,number>();
     const put=(morph:string,level:number,hideOnBlink=false)=>{
-      let scaled=hideOnBlink||BLINK_SENSITIVE_MORPHS.has(morph)?level*eyeVisible:level;
+      const strength=STICKER_MORPHS.has(morph)?level:unit(level*gain);
+      let scaled=hideOnBlink||BLINK_SENSITIVE_MORPHS.has(morph)?strength*eyeVisible:strength;
       // Sticker planes buried inside the skull must pop cleanly (0 or 1), never hover half-clipped.
       if(STICKER_MORPHS.has(morph))scaled=scaled>=0.5?1:0;
       if(scaled<=1e-4)return;
@@ -378,10 +377,7 @@ export class ModelMorphController{
       for(const [morph,peak] of Object.entries(p.morphs))put(morph,peak*k);
     }
     // Tier 3: rare, geometrically clean sticker accents (照れ for shy/giggles, 涙 only for sustained sad)
-    if(this.currentEmotion==='shy'){
-      this.blushUntil=Math.max(this.blushUntil,now+1.8);
-    }
-    if(now<=this.blushUntil){
+    if(this.currentEmotion==='shy'||now<=this.blushUntil){
       put('照れ',1);
     }
     if((this.currentEmotion==='sad'||this.currentEmotion==='哀')

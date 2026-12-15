@@ -6,23 +6,26 @@ import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,decodeFaceFrames,decodeFaceStop,emot
   PlaybackClock,semanticEmotionText,streamKey,TTS_RATE} from './face-frames';
 import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,EMOTION_ONSET_CLIPS,
   ExpressionLayer,FACE_COMMANDS,SOUND_ONSET_CLIPS,type TriggerSource} from './face-rig';
-import {AliveEngine,parseRoomPerception,type PerceptionSnapshot,type SimPerceptionEvent} from './face-perception';
+import {AliveEngine,ATTENTION_LABELS,IDLE_LABELS,type IdleMood,type PerceptionSnapshot,type SimPerceptionEvent} from './face-perception';
+import {usePodReadout} from './annie-state-pod';
 import {createFaceView,type FaceView} from './face-scene';
 import {type CameraPreset} from './face-camera';
 import type {ModelActionGroup,ModelMorphAction} from './face-mmd-rig';
 import {formatServoValue,sampleVirtualServos,SERVO_CHANNELS,SERVO_COUNT,ServoHistory,
   type ServoGroup} from './face-servos';
 import {subscribeRoom,type RoomState} from './face-room';
-import {auditionCursor} from './audition-cursor';
+import {auditionCursor,AuditionJaw,liveAudition} from './audition-cursor';
+import {readHeadMotion,type HeadMotion} from './face-motion';
+import {CURATED_MOTIONS,getPoolMotion,MOTION_POOL_LABELS,type MotionPoolKey,
+  pickAnyPoolMotion} from './face-motion-pool';
 import './face-preview.css';
 
 const RECEIPT_WAIT_MS=600;  // the speaker starts ~0.2 s after the first PCM; wait for its cursor first
 const HEALTH_STALE_MS=6000;  // the sidecar beats every 2 s
 const RELEASE_S=0.12;
 const INTERRUPT_RELEASE_S=0.045;
-const KEEP_GAIN=new Set(['eyeBlinkLeft','eyeBlinkRight','eyeLookDownLeft','eyeLookDownRight','eyeLookInLeft',
-  'eyeLookInRight','eyeLookOutLeft','eyeLookOutRight','eyeLookUpLeft','eyeLookUpRight'].map(name=>
-  ARKIT_INDEX[name as keyof typeof ARKIT_INDEX]));
+// 语音的开口、闭唇、元音与视线保持原值，夸张程度只调情绪和姿态。
+const KEEP_GAIN=new Set(ARKIT_NAMES.map((name,i)=>/^(eyeBlink|eyeLook|jaw|mouth(?!Smile|Frown|Dimple))/.test(name)?i:-1));
 const CORE_CHANNELS=['sam','voice','main'] as const;
 const SUB_CHANNELS=['sam','voice','main','visualdata','visualllm'] as const;
 const CAMERA_PRESETS:{id:CameraPreset;label:string}[]=[
@@ -32,17 +35,18 @@ const CHANNEL_LABELS:Record<string,string>={
   sam:'表情帧',voice:'播放进度',main:'动作',visualdata:'感知传感',visualllm:'视觉观察',
 };
 const SIM_PERCEPTION_BUTTONS:{id:SimPerceptionEvent;label:string}[]=[
-  {id:'person_left',label:'左侧有人'},{id:'person_center',label:'正面有人'},{id:'person_right',label:'右侧有人'},
   {id:'wave',label:'挥手打招呼'},{id:'touch_head',label:'轻摸头'},{id:'radar_close',label:'有人凑近'},
-  {id:'gas',label:'闻到气味'},{id:'user_speaking',label:'模拟倾听'},{id:'clear',label:'清空感知'},
+  {id:'gas',label:'闻到气味'},{id:'sound',label:'听到动静'},{id:'wake',label:'模拟唤醒'},
+  {id:'user_speaking',label:'模拟倾听'},{id:'clear',label:'清空感知'},
 ];
-const SOURCE_LABELS:Record<string,string>={speaker:'机器人扬声器',browser_test:'网页试听',estimate:'按到达时间估算'};
+const SOURCE_LABELS:Record<string,string>={speaker:'机器人扬声器',browser_test:'网页试听',audition_jaw:'网页试听 · 音量补口型',estimate:'按到达时间估算'};
 
 type Health={status:string;engine?:string;device?:string;reason?:string;inferMs?:number;latencyMs?:number;
   ttsConnected?:boolean;a2e?:boolean;at:number};
 type View={speaking:boolean;source:string|null;frames:number;late:number;latencyMs:number|null;
   inferMs:number|null;health:Health|null;rooms:Record<string,RoomState>;active:string[];
   mode:ControlMode;servos:number[];activeModel:string[];alive:PerceptionSnapshot;
+  previewLabel:string|null;previewKind:ExpressionLayer['previewKind'];poolLabel:string|null;
   top:{name:string;value:number}[];command:{label:string;from:string;at:number}|null;
   emotion:Record<string,number>|null;semanticMood:string|null;semanticSounds:string[]};
 type ActionTab='general'|ModelActionGroup;
@@ -110,12 +114,41 @@ const modelLabel=(model:File|null)=>!model?'白模':/^anna(_二阶段)?\.pmx$/i.
 type FaceConfig={idle_patrol?:boolean;perception_alive?:boolean;semantic_emotion?:boolean};
 
 export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,cloudEmotion=null,
-  userSpeaking=false}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
-  selection:{current:Selection};faceConfig?:FaceConfig;cloudEmotion?:string|null;userSpeaking?:boolean}){
+  robotId,generation,statusRevision,energyPct}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
+  selection:{current:Selection};faceConfig?:FaceConfig;cloudEmotion?:string|null;
+  robotId:string;generation?:number;statusRevision:number;energyPct:number|null}){
+  const {snapshot}=usePodReadout(robotId,generation,statusRevision);
   // File handles stay in the current workbench tab only. Never send the folder to the server.
   const [local,setLocal]=useState(selection.current);
   const models=local.files.filter(file=>/\.pmx$/i.test(file.name)).sort((a,b)=>a.name.localeCompare(b.name,'en'));
   const picker=useRef<HTMLInputElement>(null);
+  const motionPicker=useRef<HTMLInputElement>(null);
+  const [move,setMove]=useState<{label:string;motion:HeadMotion}|null>(null);
+  const [moveError,setMoveError]=useState('');
+  const lastPoolPreview=useRef<string|null>(null);
+  function playPoolMotion(id:string|null){
+    const item=id?getPoolMotion(id):pickAnyPoolMotion(Math.random,lastPoolPreview.current);
+    if(!item)return;
+    lastPoolPreview.current=item.id;
+    const label=`${item.label} (${item.id})`;
+    setMove({label:item.label,motion:item.motion});
+    setMoveError('');
+    core.current!.layer.showMotion(performance.now()/1000,label,item.motion);
+    core.current!.command={label,from:'Reachy 动作池',at:Date.now()};
+  }
+  async function openMotion(input:HTMLInputElement){
+    const file=input.files?.[0];input.value='';
+    if(!file)return;
+    try{
+      if(file.size>4*1024*1024)throw Error('动作文件过大，请选择 4 MB 以内的 JSON。');
+      const motion=readHeadMotion(await file.text());
+      const label=file.name.replace(/\.json$/i,'').slice(0,40);
+      setMove({motion,label});setMoveError('');
+      core.current!.layer.showMotion(performance.now()/1000,label,motion);
+    }catch(reason){
+      setMoveError(reason instanceof Error?reason.message:'读取动作失败');
+    }
+  }
   const [folderError,setFolderError]=useState('');
   function selectModel(model:File|null,files=local.files){
     setFolderError('');
@@ -158,11 +191,16 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const [follow,setFollow]=useState(true);
   const [idlePatrol,setIdlePatrol]=useState(idlePatrolDefault);
   const [perceptionOn,setPerceptionOn]=useState(perceptionDefault);
+  const [maai,setMaai]=useState(true);
+  const [personAngle,setPersonAngle]=useState<number|null>(null);
+  const [previewMood,setPreviewMood]=useState<IdleMood|null>(null);
   const [semanticOn,setSemanticOn]=useState(semanticDefault);
   const edited=useRef({patrol:false,perception:false,semantic:false});
   const [view,setView]=useState<View|null>(null);
-  const settings=useRef({gain,follow,idlePatrol,perceptionOn,semanticOn,cloudEmotion});
-  settings.current={gain,follow,idlePatrol,perceptionOn,semanticOn,cloudEmotion};
+  const previewYaw=personAngle===null?null:personAngle*Math.PI/180;
+  const currentSettings={gain,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion,previewYaw,previewMood,energyPct};
+  const settings=useRef(currentSettings);
+  settings.current=currentSettings;
   const core=useRef<{timeline:FaceTimeline;clock:PlaybackClock;layer:ExpressionLayer;alive:AliveEngine;
     rooms:Record<string,RoomState>;health:Health|null;command:View['command'];shown:Float32Array;
     servoFrame:Float32Array;servoHistory:ServoHistory;activeMood:string|null;activeSounds:string[];
@@ -184,19 +222,25 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
 
   useEffect(()=>{
     core.current!.layer.setIdlePatrol(idlePatrol,performance.now()/1000);
+    if(!idlePatrol)setPreviewMood(null);
   },[idlePatrol]);
 
   useEffect(()=>{
-    core.current!.alive.observe({kind:'hearing',speaking:userSpeaking},performance.now()/1000);
-  },[userSpeaking]);
+    if(!perceptionOn){setPreviewMood(null);setPersonAngle(null);}
+  },[perceptionOn]);
+
+  useEffect(()=>{
+    core.current!.alive.syncRealtime(snapshot,performance.now()/1000);
+  },[snapshot]);
 
   const trigger=(name:string,from:string,source:TriggerSource='manual')=>{
     const state=core.current!;
-    if(!state.layer.trigger(name,performance.now()/1000,settings.current.gain,source))return;
+    if(!state.layer.trigger(name,performance.now()/1000,1,source))return;
     state.command={label:COMMAND_LABELS[name]??name,from,at:Date.now()};
   };
 
   const triggerModel=(action:ModelMorphAction)=>{
+    core.current!.layer.stopPreview();
     if(!faceRef.current?.triggerModelAction?.(action.id))return;
     core.current!.command={label:action.label,from:action.toggle?'模型叠加':'模型形态',at:Date.now()};
   };
@@ -208,22 +252,33 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     const surface=canvas.current!,model=local.model;
     let disposed=false,frame=0,face:FaceView|null=null;
     const base=new Float32Array(ARKIT_COUNT),sample=new Float32Array(ARKIT_COUNT);
-    const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false;
+    const jaw=new AuditionJaw();
+    const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
     let last=performance.now();
+    let lastPreviewLabel:string|null=state.layer.previewLabel;
     const loop=()=>{
       if(disposed||!face)return;
       const now=performance.now(),dt=Math.min(0.1,(now-last)/1000);last=now;
       const timeline=state.timeline;
       let speaking=false,source:string|null=null;
-      if(timeline.key){
-        const receipt=playback(timeline.key,now);
+      const live=liveAudition(roomId,now);
+      const key=live?.key??timeline.key;
+      if(key&&!timeline.isRetired(key)){
+        const receipt=playback(key,now);
         let cursor:number|null=null;
         if(receipt){cursor=receipt.state==='playing'?receipt.samples:null;source=receipt.source;}
-        else if(timeline.firstArrival!==null&&now-timeline.firstArrival>RECEIPT_WAIT_MS){
+        else if(key===timeline.key&&timeline.firstArrival!==null&&now-timeline.firstArrival>RECEIPT_WAIT_MS){
           cursor=(timeline.firstStart??0)+(now-timeline.firstArrival-RECEIPT_WAIT_MS)*TTS_RATE/1000;
           source='estimate';
         }
-        if(cursor!==null&&timeline.sample(cursor,sample)==='active'){speaking=true;timeline.prune(cursor);}
+        if(cursor!==null){
+          if(key===timeline.key&&timeline.sample(cursor,sample)==='active'){speaking=true;timeline.prune(cursor);}
+          if(live&&source==='browser_test'){
+            if(!speaking){sample.fill(0);source='audition_jaw';}
+            sample[ARKIT_INDEX.jawOpen]=jaw.sample(key,live.meter,now,dt,speaking?sample[ARKIT_INDEX.jawOpen]:null);
+            speaking=true;
+          }
+        }
       }
       const release=1-Math.exp(-dt/(timeline.stoppedAt===null?RELEASE_S:INTERRUPT_RELEASE_S));
       const amount=settings.current.gain;
@@ -238,37 +293,46 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         hasCloud:state.layer.hasCloudActive(nowSec),
         idlePatrol:settings.current.idlePatrol,
         perceptionEnabled:settings.current.perceptionOn,
+        maai:settings.current.maai,
+        previewYaw:settings.current.previewYaw,
+        previewMood:settings.current.previewMood,
+        energyPct:settings.current.energyPct,
       });
-      const head=state.layer.apply(base,nowSec,speaking,state.shown,amount,directive);
-      if(reduced){head.pitch*=0.3;head.yaw*=0.3;head.roll*=0.3;}
+      const head=state.layer.apply(base,nowSec,speaking,state.shown,amount,{...directive,reducedMotion:motion.matches});
       let mood:string|null=null;
       let sounds:string[]=[];
       if(settings.current.semanticOn){
         if(speaking){
-          mood=timeline.semanticEmotion??settings.current.cloudEmotion??null;
-          sounds=timeline.semanticSound;
+          mood=(source==='audition_jaw'?null:timeline.semanticEmotion)??settings.current.cloudEmotion??null;
+          sounds=source==='audition_jaw'?[]:timeline.semanticSound;
           const soundClip=sounds.map(tag=>SOUND_ONSET_CLIPS[tag]).find(Boolean);
           const moodClip=soundClip??(mood?EMOTION_ONSET_CLIPS[mood]:undefined);
-          const beatKey=moodClip?`${timeline.key??''}:${moodClip}`:null;
+          const beatKey=moodClip?`${key??''}:${moodClip}`:null;
           if(moodClip&&beatKey&&beatKey!==state.lastMoodBeatKey&&nowSec-state.lastMoodBeatAt>=2.8){
-            state.layer.trigger(moodClip,nowSec,Math.min(1.15,amount),'auto');
+            state.layer.trigger(moodClip,nowSec,1,'auto','speaking');
             state.lastMoodBeatKey=beatKey;
             state.lastMoodBeatAt=nowSec;
           }
         }else if(directive.moodHint){
           mood=directive.moodHint;
-        }else if(state.layer.activeNames.includes('shy')){
+        }else if((directive.layer==='manual'||directive.layer==='cloud')&&state.layer.activeNames.includes('shy')){
           mood='shy';
         }
       }
+      if(state.layer.previewKind==='showcase'&&state.layer.previewLabel===COMMAND_LABELS.shy)mood='shy';
       state.activeMood=mood;state.activeSounds=sounds;
       face.setSemanticMood?.(mood,sounds,nowSec);
       sampleVirtualServos(state.shown,head,state.servoFrame);
       if(state.servoHistory.record(state.servoFrame,now)&&servosOpenRef.current&&servoCanvas.current){
         drawServoPlot(servoCanvas.current,state.servoHistory);
       }
-      face.update(state.shown,head);face.render();
+      face.update(state.shown,head,amount);face.render();
       state.speaking=speaking;state.source=source;
+      if(state.layer.previewLabel!==lastPreviewLabel){
+        lastPreviewLabel=state.layer.previewLabel;
+        const nextKind=state.layer.previewKind;
+        setView(prev=>prev?{...prev,previewLabel:lastPreviewLabel,previewKind:nextKind}:prev);
+      }
       frame=requestAnimationFrame(loop);
     };
     const loading=model?import('./face-mmd').then(({createMmdView})=>
@@ -305,6 +369,10 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       urls[channel],roomId,urls[channel].split('/').pop()!,message=>{
         const now=performance.now();
         if(channel==='sam'){
+          if(message.type==='face_backchannel'){
+            if(robotId)state.alive.observeBackchannel(message,roomId,robotId,now/1000);
+            return;
+          }
           try{
             const chunk=decodeFaceFrames(message);
             if(chunk){
@@ -328,23 +396,20 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
           const data=message.data as Record<string,unknown>|undefined;
           if(message.type==='tts.playback.stop'&&data&&typeof data.conversation_id==='string'&&
             Number.isSafeInteger(data.stream_epoch))state.timeline.stop(streamKey(data.conversation_id,Number(data.stream_epoch)),null);
-          const fact=parseRoomPerception(channel,message);
-          if(fact)state.alive.observe(fact,now/1000);
         }else if(channel==='main'){
           if(message.type==='action_trigger'&&settings.current.follow){
             const script=(message.data as {script_id?:unknown}|undefined)?.script_id;
             const clip=typeof script==='string'?ACTION_CLIPS[script]:undefined;
             if(clip)trigger(clip,'对话动作 '+script,'cloud');
           }
-          const fact=parseRoomPerception(channel,message);
-          if(fact)state.alive.observe(fact,now/1000);
-        }else{
-          const fact=parseRoomPerception(channel,message);
-          if(fact)state.alive.observe(fact,now/1000);
         }
-      },roomState=>{state.rooms={...state.rooms,[channel]:roomState};}));
+        if(channel!=='sam')state.alive.observeRoom(channel,message,now/1000);
+      },roomState=>{
+        if(channel==='sam'&&roomState!=='open')state.alive.resetBackchannel();
+        state.rooms={...state.rooms,[channel]:roomState};
+      }));
     return ()=>{for(const subscription of subscriptions)subscription.close();};
-  },[roomId,urls?.sam,urls?.voice,urls?.main,urls?.visualdata,urls?.visualllm]);
+  },[roomId,robotId,urls?.sam,urls?.voice,urls?.main,urls?.visualdata,urls?.visualllm]);
 
   useEffect(()=>{
     const timer=window.setInterval(()=>{
@@ -354,11 +419,13 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       setView({speaking:state.speaking,source:state.source,frames:state.timeline.frames,late:state.timeline.late,
         latencyMs:state.timeline.lastLatencyMs,inferMs:state.timeline.lastInferMs,health:state.health,
         rooms:state.rooms,active:state.layer.activeNames,mode:state.layer.mode,
+        previewLabel:state.layer.previewLabel,previewKind:state.layer.previewKind,
+        poolLabel:state.layer.activePoolLabel,
         servos:Array.from(state.servoFrame),activeModel:faceRef.current?.activeModelActions?.()??[],
         alive:state.alive.snapshot(performance.now()/1000,{
           idlePatrol:settings.current.idlePatrol,perceptionEnabled:settings.current.perceptionOn,
         }),
-        top,command:state.command,emotion:state.speaking?state.timeline.emotion:null,
+        top,command:state.command,emotion:state.speaking&&state.source!=='audition_jaw'?state.timeline.emotion:null,
         semanticMood:state.activeMood,semanticSounds:state.activeSounds});
     },200);
     return ()=>window.clearInterval(timer);
@@ -375,6 +442,20 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   };
   const servos=view?.servos??[];
   const mode=view?.mode??(idlePatrol?'patrol':'idle');
+  const attention=view?.alive.attention??'rest';
+  const mood=view?.alive.idleMood;
+  const bcMs=view?.alive.bcInferMs;
+  const bcLabel=!perceptionOn?'感知已关闭':!maai?'原有规则':view?.alive.simulated?'模拟使用原规则':
+    bcMs==null?'无模型数据 · 原规则':(view?.alive.bcGesture??'模型在线')+' · '+Math.round(bcMs)+' ms';
+  const angleText=personAngle===null?'实时感知':personAngle===0?'正面':(personAngle<0?'左':'右')+Math.abs(personAngle)+'°';
+  const simDisabled=!loaded||!perceptionOn;
+  const playingDemo=view?.previewKind==='showcase'||view?.previewKind==='motion';
+  const busy=!loaded||attention!=='rest'||mode==='manual'||mode==='cloud'||mode==='reflex'||view?.speaking;
+  const stateLabel=attention==='answer'&&snapshot?.speech_output?.playback_source==='browser_test'?'网页试听中':
+    view?.alive.simulated?'模拟 · '+ATTENTION_LABELS[attention]:
+    view?.alive.localAttention||attention==='rest'&&view?.alive.hearingLabel==='听到动静'?'留意中':
+    attention==='rest'&&mode==='social_gaze'?'注视中':
+    attention==='rest'&&mode==='reflex'?'感知回应':ATTENTION_LABELS[attention];
   const semanticLabel=semanticEmotionText(view?.semanticMood??null,view?.semanticSounds??[]);
   return <section className="face-preview" aria-label="表情预览">
     <header className="face-preview-head">
@@ -408,10 +489,107 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       </div>}
       {local.model&&/^anna(_二阶段)?\.pmx$/i.test(local.model.name)&&
         <span className="face-credit">模型　鸣潮 / 白泽</span>}
-      <span className={'face-preview-state '+(view?.speaking?'speaking':'')} role="status">
-        {error??(!loaded?'加载'+modelLabel(local.model)+'…':view?.speaking?'说话中 · '+(SOURCE_LABELS[view.source??'']??'—'):'待机')}
+      <span className={'face-preview-state '+(view?.speaking?'speaking':'')} role="status" data-attention={attention}>
+        {error??(!loaded?'加载'+modelLabel(local.model)+'…':view?.speaking?'说话中 · '+(SOURCE_LABELS[view.source??'']??'—'):
+          view?.previewLabel?'预览 · '+view.previewLabel:stateLabel)}
       </span>
     </div>
+    <label className="face-preview-gain" title="实时调节眉眼、表情和动作幅度，保留说话发音和人物方位">
+      夸张程度
+      <input type="range" min="0.5" max="2.2" step="0.05" value={gain}
+        onChange={event=>{
+          setGain(event.currentTarget.valueAsNumber);
+          if(!busy&&!previewMood&&!faceRef.current?.activeModelActions?.().length)
+            core.current!.layer.previewGain(performance.now()/1000);
+        }} aria-label="表情夸张程度"/>
+      <output>{Number(gain.toFixed(2))}×</output>
+    </label>
+    <div className="face-demo-tools" role="group" aria-label="本地动作演示">
+      <button type="button" className="face-sim-btn" disabled={busy&&!playingDemo}
+        onClick={()=>playingDemo?core.current!.layer.stopPreview():core.current!.layer.showExpressions(performance.now()/1000)}>
+        {playingDemo?'停止演示':'表情演示'}</button>
+      <button type="button" className="face-sim-btn" disabled={busy}
+        title="从 24 条精选 Reachy Mini 动作中随机播一条，不连抽同一条"
+        onClick={()=>playPoolMotion(null)}>随机动作</button>
+      <select className="face-pool-select" aria-label="Reachy 动作池" disabled={busy} value=""
+        onChange={event=>{const id=event.target.value;if(id)playPoolMotion(id);}}>
+        <option value="">动作池 ({CURATED_MOTIONS.length})</option>
+        {(Object.keys(MOTION_POOL_LABELS) as MotionPoolKey[]).map(pool=>
+          <optgroup key={pool} label={MOTION_POOL_LABELS[pool]}>
+            {CURATED_MOTIONS.filter(item=>item.pool===pool).map(item=>
+              <option key={item.id} value={item.id}>{item.label} · {item.duration.toFixed(1)}s</option>)}
+          </optgroup>)}
+      </select>
+      <input type="file" accept=".json" hidden ref={motionPicker} aria-label="本地 Reachy 动作"
+        onChange={event=>void openMotion(event.currentTarget)}/>
+      <button type="button" className="face-sim-btn" disabled={busy} onClick={()=>motionPicker.current?.click()}
+        title="只读本地 Reachy Mini JSON 头部旋转，最长 120 秒，不上传、不驱动硬件">导入头动</button>
+      <a href="https://huggingface.co/datasets/pollen-robotics/reachy-mini-emotions-library/tree/main"
+        target="_blank" rel="noreferrer">Reachy 库 ↗</a>
+      {move&&<button type="button" className="face-sim-btn" disabled={busy}
+        onClick={()=>core.current!.layer.showMotion(performance.now()/1000,move.label,move.motion)}>
+        重播 {move.label} · {move.motion.duration.toFixed(1)} 秒</button>}
+      {moveError&&<span role="alert">{moveError}</span>}
+    </div>
+    <details className="face-alive">
+      <summary>
+        <span>感知与待机</span>
+        <span className="face-servo-summary">{personAngle!==null||previewMood?'模拟 · ':''}{mood?IDLE_LABELS[mood]:view?.alive.summary}
+          {previewMood&&!mood?' · 待机后生效':!previewMood&&energyPct!=null&&` · 精力 ${energyPct}%`}</span>
+      </summary>
+      <div className="face-focus" role="group" aria-label="模拟人物方位">
+        <div className="face-focus-title">
+          <strong>模拟人物</strong><span>按正面画面拖动</span>
+          <span className="face-focus-angle">{view?.active.includes('look_center')?'暂时回正':angleText}</span>
+        </div>
+        <div className="face-focus-track">
+          <input type="range" min="-22" max="22" step="1" value={personAngle??0} disabled={simDisabled}
+            aria-label="模拟人物位置" aria-valuetext={angleText}
+            onChange={event=>setPersonAngle(event.currentTarget.valueAsNumber)}/>
+        </div>
+        <div className="face-positions">
+          {([-22,0,22,null] as const).map((angle,index)=><button type="button" key={index}
+            className="face-sim-btn" disabled={simDisabled} aria-pressed={angle===personAngle&&angle!==null}
+            onClick={()=>setPersonAngle(angle)}>{['左侧有人','正面有人','右侧有人','人物离开'][index]}</button>)}
+        </div>
+        <div className="face-mood-controls">
+          <label>待机
+            <select aria-label="模拟待机状态" value={previewMood??''}
+              onChange={event=>setPreviewMood((event.target.value||null) as IdleMood|null)}
+              disabled={simDisabled||!idlePatrol}>
+              <option value="">自动变化</option>
+              {Object.entries(IDLE_LABELS).map(([id,label])=><option value={id} key={id}>{label}</option>)}
+            </select>
+          </label>
+          <button type="button" className="face-sim-btn" disabled={simDisabled||mode==='cloud'||mode==='manual'}
+            onClick={()=>core.current!.alive.simulate('passer',performance.now()/1000)}>路人经过</button>
+          <button type="button" className="face-sim-btn" disabled={simDisabled}
+            onClick={()=>trigger('look_center','感知模拟')}>回正 3 秒</button>
+        </div>
+      </div>
+      <div className="face-focus-title face-bc">
+        <label><input type="checkbox" checked={maai} disabled={!perceptionOn}
+          onChange={event=>setMaai(event.target.checked)}/>MaAI 中文倾听</label>
+        <span title="只调节点头和抬眉时机。毫秒数为最近一次模型推理耗时。勾选后有数据才生效。"
+          className={maai&&perceptionOn&&bcMs!=null?'face-focus-angle':''}>{bcLabel}</span>
+      </div>
+      <div className="face-alive-grid">
+        <span>视觉：<strong>{view?.alive.visionLabel??'未见人'}</strong></span>
+        <span>听觉：<strong>{view?.alive.hearingLabel??'安静'}</strong></span>
+        <span>触觉：<strong>{view?.alive.touchLabel??'无触碰'}</strong></span>
+        <span>靠近/气味：<strong>{view?.alive.proximityLabel??'正常'}</strong></span>
+      </div>
+      <div className="face-alive-sim" role="group" aria-label="模拟感知输入">
+        {SIM_PERCEPTION_BUTTONS.map(btn=><button key={btn.id} type="button" className="face-sim-btn"
+          disabled={!loaded||!perceptionOn}
+          onClick={()=>{
+            core.current!.layer.stopPreview();
+            if(btn.id==='clear'){setPersonAngle(null);setPreviewMood(null);}
+            core.current!.alive.simulate(btn.id,performance.now()/1000);
+            core.current!.command={label:btn.label,from:'感知模拟',at:Date.now()};
+          }}>{btn.id==='user_speaking'&&view?.alive.simulated&&view.alive.userSpeaking?'结束模拟倾听':btn.label}</button>)}
+      </div>
+    </details>
     <div className="face-preview-status">
       <span className={'face-pill tone-'+health.tone} title={health.title}>{health.text}</span>
       <span className={'face-pill tone-'+(roomsOpen?'good':'warn')}
@@ -420,6 +598,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       <span className={'face-pill tone-'+(mode==='speaking'||mode==='cloud'||mode==='reflex'?'good':mode==='social_gaze'||mode==='patrol'?'warn':'neutral')}
         title="当前脖子与眼神的控制权来源（手动 > 云端 > 说话 > 感知反射 > 社交注视 > 待机巡视）">
         控制：{CONTROL_MODE_LABELS[mode]}</span>
+      {view?.poolLabel&&<span className="face-pill tone-good" title="当前由 Reachy Mini 动作池驱动的随机头动">
+        头动 · {view.poolLabel}</span>}
       {view&&view.frames>0&&<span className="face-pill" title="这一句收到的表情帧；晚到 = 到达时这几帧的声音已经播过">
         本句 {view.frames} 帧{view.late?` · 晚到 ${view.late}`:''}{view.latencyMs!=null?` · 出帧 ${view.latencyMs} ms`:''}</span>}
       {semanticLabel&&<span className="face-pill tone-good" title="云端语义情绪 / 感知情绪，联动 Audio2Face 与安娜眉眼/脸红形态">
@@ -427,11 +607,6 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       {view?.emotion&&<span className="face-pill" title="Audio2Emotion 声学权重，与云端语义融合后驱动上脸">
         声学估计 {emotionText(view.emotion)}</span>}
     </div>
-    <label className="face-preview-gain">夸张程度
-      <input type="range" min="0.8" max="2.2" step="0.05" value={gain}
-        onChange={event=>setGain(Number(event.target.value))} aria-label="表情夸张程度"/>
-      <output>{Number(gain.toFixed(2))}×</output>
-    </label>
     <div className="face-preview-toggles">
       <label className="face-preview-follow"><input type="checkbox" checked={follow}
         onChange={event=>setFollow(event.target.checked)}/>跟随对话动作</label>
@@ -448,26 +623,6 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         <input type="checkbox" checked={semanticOn}
           onChange={event=>{edited.current.semantic=true;setSemanticOn(event.target.checked);}}/>云端情绪联动</label>
     </div>
-    <details className="face-alive">
-      <summary>
-        <span>感知与待机（reachy_alive）</span>
-        <span className="face-servo-summary">{view?.alive.summary??'待机活人感'} · 活力 {view?.alive.energy??85}%</span>
-      </summary>
-      <div className="face-alive-grid">
-        <span>视觉：<strong>{view?.alive.visionLabel??'未见人'}</strong></span>
-        <span>听觉：<strong>{view?.alive.hearingLabel??'安静'}</strong></span>
-        <span>触觉：<strong>{view?.alive.touchLabel??'无触碰'}</strong></span>
-        <span>靠近/气味：<strong>{view?.alive.proximityLabel??'正常'}</strong></span>
-      </div>
-      <div className="face-alive-sim" role="group" aria-label="模拟感知输入">
-        {SIM_PERCEPTION_BUTTONS.map(btn=><button key={btn.id} type="button" className="face-sim-btn"
-          disabled={!loaded}
-          onClick={()=>{
-            core.current!.alive.simulate(btn.id,performance.now()/1000);
-            core.current!.command={label:btn.label,from:'感知模拟',at:Date.now()};
-          }}>{btn.label}</button>)}
-      </div>
-    </details>
     <details className="face-servos" open={servosOpen}
       onToggle={event=>{
         const open=(event.currentTarget as HTMLDetailsElement).open;

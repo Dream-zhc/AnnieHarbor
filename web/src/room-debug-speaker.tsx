@@ -71,6 +71,7 @@ export function RoomDebugSpeaker({url,voiceUrl,roomId,available,command,onBuffer
   }
 
   function clearAudio(s:Speaker){
+    if(roomId&&s.stream)updateAudition(roomId,null,performance.now());
     if(s.stream)s.node?.port.postMessage({type:'clear',stream:s.stream});
     s.held=false;
   }
@@ -153,27 +154,34 @@ export function RoomDebugSpeaker({url,voiceUrl,roomId,available,command,onBuffer
       if(active.current!==s)return;
       const node=new AudioWorkletNode(context,'room-player',{outputChannelCount:[1]});
       const gain=context.createGain();node.connect(gain).connect(context.destination);
+      // 旁听已混好的单路输出，原播放路径、音量、缓冲和回执保持不变。
+      const meter=context.createAnalyser();meter.fftSize=1024;gain.connect(meter);
       s.node=node;s.gain=gain;
       const current=s;
       node.port.onmessage=event=>{
         if(active.current!==current||event.data.stream!==current.stream)return;
         const message=event.data;
         if(message.type==='buffer'){
-          updateAudition(roomId,message,performance.now());
+          updateAudition(roomId,message,performance.now(),meter);
           setBufferMs(Math.round(message.bufferMs));onBuffer?.(Math.round(message.bufferMs));setUnderruns(message.underruns);
           // AudioWorklet buffer reports are local UI telemetry, not Room heartbeats.
           // Lifecycle receipts carry the actual sample cursor when needed.
         }else if(message.type==='started'){
+          updateAudition(roomId,{stream:current.stream,playedMs:0,bufferMs:current.endSample/24,
+            held:false,state:'playing'},performance.now(),meter);
           report(current,'started',message.playedMs);
         }else if(message.type==='held'||message.type==='resumed'){
+          if(message.type==='held')updateAudition(roomId,{...message,held:true,bufferMs:0},performance.now());
           if(Number.isInteger(message.command_seq))
             report(current,message.type,message.playedMs,message.command_seq);
         }else if(message.type==='ended'){
+          updateAudition(roomId,{...message,state:'ended',bufferMs:0},performance.now());
           if(current.final)report(current,'drained',message.playedMs,null,message.playedSamples);
           setBufferMs(0);onBuffer?.(0);setStatus('本轮网页试听结束（非真机播放回执）');
         }else if(message.type==='cleared'){
           report(current,'stopped',message.playedMs);
         }else if(message.type==='underflow'){
+          updateAudition(roomId,null,performance.now());
           setUnderruns(message.count);setStatus('播放断粮，正在重新预缓冲');
         }else if(message.type==='overflow'){
           stop(false);setStarted(false);

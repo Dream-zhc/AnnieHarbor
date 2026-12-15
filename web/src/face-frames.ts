@@ -175,6 +175,8 @@ export class FaceTimeline{
     this.semanticSound=[];
   }
 
+  isRetired(key:string){return this.retired.has(key);}
+
   get endSample(){
     const last=this.chunks.at(-1);
     return last?last.startSample+last.count*last.samplesPerFrame:null;
@@ -269,6 +271,8 @@ export class PlaybackClock{
     if(!receipt)return null;
     const elapsed=receipt.state!=='playing'?0:
       Math.min(Math.max(0,now-receipt.at),receipt.periodic?EXTRAPOLATE_MS:Infinity);
-    return {samples:receipt.played+elapsed*TTS_RATE/1000,source:receipt.source,state:receipt.state};
+    // 进度心跳消失后保留最后的采样位置，但不能永远渲染同一个发音。新回执允许接续。
+    const stalled=receipt.periodic&&receipt.state==='playing'&&now-receipt.at>=FRESH_MS;
+    return {samples:receipt.played+elapsed*TTS_RATE/1000,source:receipt.source,state:stalled?'held':receipt.state};
   }
 }

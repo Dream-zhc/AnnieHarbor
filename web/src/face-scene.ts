@@ -12,7 +12,7 @@ export const FACE_MODEL_URL='/models/facecap.glb';
 const EYE_YAW=0.45,EYE_PITCH=0.32;
 
 export type FaceView={
-  update(weights:ArrayLike<number>,head:HeadPose):void;
+  update(weights:ArrayLike<number>,head:HeadPose,expressionGain?:number):void;
   render():void;
   resize(width:number,height:number):void;
   dispose():void;

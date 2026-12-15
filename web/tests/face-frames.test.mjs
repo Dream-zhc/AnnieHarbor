@@ -62,6 +62,9 @@ test('the clock follows playback receipts, prefers the robot speaker and never r
   const alone=new PlaybackClock();
   alone.onReceipt(receipt('tts.playback.progress',4800),0);
   assert.equal(alone.cursor(key,5000).samples,4800+12000);  // at most 0.5 s past the last receipt
+  assert.equal(alone.cursor(key,5000).state,'held','a disconnected speaker must not freeze the last lip shape');
+  alone.onReceipt(receipt('tts.playback.progress',18400),5010);
+  assert.equal(alone.cursor(key,5010).state,'playing');
   clock.onReceipt(receipt('tts.playback.held',6000),200);
   assert.deepEqual(clock.cursor(key,900),{samples:6000,source:'speaker',state:'held'});
   clock.onReceipt(receipt('tts.playback.stopped',6100),300);

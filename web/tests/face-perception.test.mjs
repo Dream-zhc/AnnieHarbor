@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ARKIT_COUNT} from '../src/face-frames.ts';
+import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES} from '../src/face-frames.ts';
 import {AliveEngine,parseRoomPerception,positionTextToAngles} from '../src/face-perception.ts';
 import {ExpressionLayer} from '../src/face-rig.ts';
 
@@ -118,7 +118,8 @@ test('ExpressionLayer smoothly tracks multi-stage neck transitions with eye-lead
   const shyPeak=run(3.63,75);
   assert.ok(shyPeak.pitch>0.14&&Math.abs(shyPeak.yaw)>0.10,'shy reflex visibly tucks & turns without cancellation');
 
-  // Stage 4: speaking takes over smoothly and returns near center
+  // Stage 4: with the listener gone, speaking takes over and returns near center.
+  alive.observe({kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0},5);
   run(5.0,90,true);
   assert.equal(layer.mode,'speaking');
   assert.ok(Math.abs(head.yaw)<0.08,'speaking smoothly recenters neck');
@@ -154,4 +155,424 @@ test('rapid demo simulation buttons respond immediately without debounce drop an
   alive.simulate('gas',1.8);
   const d3=alive.step(1.81,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
   assert.equal(d3.layer,'reflex');assert.equal(d3.triggerClip,'sniff');
+});
+
+const settings={speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true};
+function live(state,wakes=1,fields={}){
+  return {ready:true,state:'connected',speech_active:false,wakeword:{enabled:true,state,wakes},
+    speech_output:{state:'idle'},...fields};
+}
+
+test('KWS prompts one silent wake gesture per new hit, with no initial, duplicate or reconnect replay',()=>{
+  const alive=new AliveEngine(0,()=>0.5);
+  const wake=live('WAKE_WAIT');
+  alive.syncRealtime(wake,0);
+  assert.equal(alive.step(0.1,settings).wakeAge,Infinity);
+  alive.syncRealtime(live('SLEEP'),0.15);
+  alive.syncRealtime(live('WAKE_WAIT',2),0.2);
+  assert.equal(alive.step(0.2,settings).attention,'wake');
+  alive.syncRealtime(live('WAKE_WAIT',2),0.3);
+  assert.ok(alive.step(0.4,settings).wakeAge>0.19);
+  alive.syncRealtime(live('WAKE_WAIT',2,{speech_active:true}),0.5);
+  assert.equal(alive.step(0.51,settings).attention,'listen');
+  alive.syncRealtime(null,0.55);
+  assert.equal(alive.step(0.6,settings).attention,'settle');
+  alive.syncRealtime(live('WAKE_WAIT',4),0.8);
+  assert.equal(alive.step(0.85,settings).wakeAge,Infinity);
+  assert.equal(alive.step(5.3,settings).layer,'patrol','lost snapshots cannot leave a permanent stare');
+});
+
+test('admission, playback, barge-in, followup and timeout share gaze but do not manufacture speech',()=>{
+  const alive=new AliveEngine(0,()=>0.5);
+  alive.simulate('person_right',0);
+  const cycle=[
+    [live('SLEEP',0),'rest'],
+    [live('WAKE_WAIT'),'wake'],
+    [live('WAKE_WAIT',1,{speech_active:true}),'listen'],
+    [live('ACTIVE',1,{response_id:'r'}),'think'],
+    [live('ACTIVE',1,{speech_output:{state:'active'}}),'think'],
+    [live('ACTIVE',1,{speech_output:{playback_source:'speaker',playback_state:'started'}}),'answer'],
+    [live('ACTIVE',1,{speech_output:{playback_source:'speaker',playback_state:'held'},speech_active:true}),'listen'],
+    [live('ACTIVE',1,{speech_output:{playback_source:'speaker',playback_state:'resumed'}}),'answer'],
+    [live('FOLLOWUP',1,{speech_output:{playback_source:'speaker',playback_state:'drained'}}),'followup'],
+    [live('SLEEP'),'settle'],
+  ];
+  for(const [i,[row,state]] of cycle.entries()){
+    alive.syncRealtime(row,i/2);
+    const d=alive.step(i/2,settings);
+    assert.equal(d.attention,state);
+    assert.equal(d.layer,'social_gaze');
+    assert.ok(d.gazeTarget.yaw<-0.3);
+    assert.equal(d.triggerClip,null);
+  }
+  assert.equal(alive.step(6,settings).attention,'rest');
+  assert.equal(alive.step(6,settings).layer,'social_gaze','the person is still there');
+  assert.equal(alive.step(11,settings).layer,'patrol');
+  alive.syncRealtime(live('ACTIVE',1,{speech_output:{playback_source:'browser_test',playback_state:'drained'}}),12);
+  assert.equal(alive.step(12,settings).attention,'rest','browser draining does not open a followup window');
+  alive.syncRealtime(live('SLEEP',1,{response_id:'typed'}),13);
+  assert.equal(alive.step(13,settings).attention,'think','typed reply during mic sleep');
+  alive.syncRealtime(live('WAKE_WAIT',2,{wakeword:{enabled:true,state:'WAKE_WAIT',wakes:2,deadline_remaining_ms:450}}),14);
+  assert.equal(alive.step(14,settings).attention,'wake');
+  assert.equal(alive.step(14.5,settings).attention,'settle');
+  assert.equal(alive.step(15.1,settings).layer,'patrol');
+});
+
+test('a momentary lost face preserves direction, repeated empty packets cannot extend it',()=>{
+  const alive=new AliveEngine(0,()=>0.1);
+  const lost={kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0};
+  alive.simulate('person_left',1);
+  alive.step(1,settings);
+  alive.observe(lost,1.05);
+  alive.observe(lost,1.45);
+  assert.ok(alive.step(1.48,settings).gazeTarget.yaw>0.3);
+  assert.equal(alive.snapshot(1.5,settings).faceInView,false);
+  assert.equal(alive.step(1.65,settings).layer,'patrol');
+  alive.observe({kind:'hearing',speaking:false},2);
+  assert.equal(alive.step(2,settings).attention,'rest','no false listening when opening the panel');
+  alive.observe({kind:'hearing',speaking:true},2.1);
+  assert.equal(alive.step(2.15,settings).attention,'listen');
+  assert.equal(alive.step(15,settings).layer,'patrol','missing voice stop eventually expires');
+});
+
+test('wake and dialogue handoffs away from patrol at 24/30/60/120 Hz stay bounded and preserve lip samples',()=>{
+  for(const fps of [24,30,60,120]){
+    const alive=new AliveEngine(0,()=>0.6),layer=new ExpressionLayer(0,()=>0.92,{idlePatrol:true});
+    const base=new Float32Array(ARKIT_COUNT),out=base.slice();
+    let prev={pitch:0,yaw:0,roll:0},peak=0,earlyEye=0,delta=0,angle=0;
+    const play={...settings,speaking:true};
+    for(let i=0;i<=10*fps;i++){
+      const t=i/fps,speaking=t>=6&&t<8;
+      if(i===3*fps)alive.syncRealtime(live('SLEEP',0),t);
+      if(i===4*fps){
+        alive.simulate('person_right',t);
+        alive.syncRealtime(live('WAKE_WAIT'),t);
+        angle=prev.yaw;
+      }
+      if(i===5*fps)alive.syncRealtime(live('ACTIVE',1,{speech_active:true}),t);
+      if(i===6*fps)alive.syncRealtime(live('ACTIVE',1,{speech_output:{state:'active'}}),t);
+      if(i===8*fps)alive.syncRealtime(live('FOLLOWUP'),t);
+      const dir=alive.step(t,speaking?play:settings);
+      base[ARKIT_INDEX.jawOpen]=speaking?(i%2?0:0.4):0;
+      base[ARKIT_INDEX.mouthPucker]=speaking?0.32:0;
+      const head=layer.apply(base,t,speaking,out,1,dir);
+      for(const k of ['pitch','yaw','roll'])delta=Math.max(delta,Math.abs(head[k]-prev[k])*fps);
+      prev=head;
+      assert.equal(out[ARKIT_INDEX.jawOpen],base[ARKIT_INDEX.jawOpen]);
+      assert.equal(out[ARKIT_INDEX.mouthPucker],base[ARKIT_INDEX.mouthPucker]);
+      if(t>4&&t<4.1)earlyEye=Math.max(earlyEye,out[ARKIT_INDEX.eyeLookInLeft]);
+      if(t>=4&&t<4.5)peak=Math.max(peak,out[ARKIT_INDEX.browInnerUp]);
+      if(t>5.8)assert.ok(head.yaw<-0.30,'facing the same person across speech and followup');
+    }
+    assert.ok(angle>0.17&&earlyEye>0.15&&peak>0.36,'eyes lead the turn with visible eyebrow lift');
+    assert.ok(delta<1.26,'bounded yaw, pitch and roll per second '+delta);
+    const after=layer.apply(base,70,false,out,1,alive.step(70,settings));
+    assert.ok(Math.abs(after.yaw-prev.yaw)<0.061,'return from background tab');
+  }
+});
+
+test('an interrupted idle yawn and a reflex cannot resume during the next utterance',()=>{
+  const alive=new AliveEngine(0,()=>0.5),layer=new ExpressionLayer(0,()=>0.6,{idlePatrol:true});
+  const base=new Float32Array(ARKIT_COUNT),out=base.slice();
+  layer.trigger('yawn',0,1,'auto','patrol');
+  layer.apply(base,0.55,false,out,1,alive.step(0.55,settings));
+  assert.ok(out[ARKIT_INDEX.jawOpen]>0.8);
+  alive.simulate('wake',0.6);
+  for(let i=1;i<=20;i++){
+    const t=0.6+i/60;
+    layer.apply(base,t,false,out,1,alive.step(t,settings));
+  }
+  assert.ok(!layer.activeNames.includes('yawn'));
+  assert.equal(out[ARKIT_INDEX.jawOpen],0);
+  assert.ok(alive.snapshot(1,settings).simulated);
+  alive.simulate('clear',1.2);
+  alive.simulate('touch_head',1.25);
+  assert.equal(alive.step(1.3,settings).triggerClip,'shy');
+  alive.syncRealtime(live('ACTIVE',1,{speech_active:true}),1.4);
+  assert.equal(alive.step(1.4,settings).attention,'listen');
+  alive.syncRealtime(live('SLEEP'),1.48);
+  assert.equal(alive.step(1.5,settings).triggerClip,null);
+  assert.equal(alive.step(1.6,{...settings,perceptionEnabled:false}).layer,'patrol');
+  assert.equal(alive.step(1.8,{...settings,idlePatrol:false}).layer,'idle');
+});
+
+test('expired faces stay retired when woken later, and an ASR candidate alone cannot keep nodding',()=>{
+  const alive=new AliveEngine(0,()=>0.2);
+  alive.simulate('person_left',0);
+  assert.equal(alive.step(11,settings).layer,'patrol');
+  alive.syncRealtime(live('WAKE_WAIT',1,{wakeword:{enabled:true,state:'WAKE_WAIT',candidate_speech:true}}),12);
+  for(let i=0;i<180;i++){
+    const d=alive.step(12+i/60,settings);
+    assert.equal(d.gazeTarget.yaw,0);
+    assert.equal(d.attention,'listen');
+    assert.equal(d.triggerClip,null);
+  }
+});
+
+test('a blink, a background pause, or a change to reduced motion cannot snap the head to center',()=>{
+  const alive=new AliveEngine(0,()=>0.5),layer=new ExpressionLayer(0,()=>0.5,{idlePatrol:true});
+  const base=new Float32Array(ARKIT_COUNT),out=base.slice();
+  alive.simulate('person_left',0);
+  let prev=0;
+  for(let i=0;i<300;i++){
+    const t=i/60;
+    if(i===110)layer.trigger('blink',t,1,'cloud');
+    const d=alive.step(t,{...settings,hasCloud:layer.hasCloudActive(t)});
+    const head=layer.apply(base,t,false,out,1,{...d,reducedMotion:i>=160});
+    if(i>=110&&i<160)assert.ok(head.yaw>0.33);
+    assert.ok(Math.abs(head.yaw-prev)<0.021);
+    prev=head.yaw;
+  }
+  assert.ok(prev>0.08&&prev<0.13);
+});
+
+test('stale receipts relax without inventing drained, truncating browser playback or losing a resumed speaker',()=>{
+  const alive=new AliveEngine(0,()=>0.5);
+  const output={state:'idle',playback_id:'one',playback_source:'browser_test',playback_state:'started',
+    pcm_samples_published:240000,played_sample_count:0};
+  const sample=(t,patch={})=>{
+    const row=live('ACTIVE',1,{speech_output:{...output,...patch}});
+    alive.syncRealtime(row,t);
+    assert.equal(row.speech_output.playback_state,patch.playback_state??'started');
+    return alive.step(t,settings).attention;
+  };
+  for(let t=0;t<=13;t++)assert.equal(sample(t),'answer');
+  assert.equal(sample(13.1),'settle');
+  for(let t=14;t<=18;t++)assert.equal(sample(t),'rest');
+  const speaker={playback_id:'two',playback_source:'speaker',playback_state:'progress'};
+  for(let t=19;t<=30;t++)assert.equal(sample(t,{...speaker,played_sample_count:t*2400}),'answer');
+  for(let t=31;t<=35;t++)sample(t,{...speaker,played_sample_count:30*2400});
+  assert.equal(sample(36,{...speaker,played_sample_count:30*2400}),'rest');
+  assert.equal(sample(36.2,{...speaker,played_sample_count:31*2400}),'answer');
+});
+
+test('reopening a preview never replays a stale answer while waiting for new speech',()=>{
+  const alive=new AliveEngine(0,()=>0.5);
+  alive.syncRealtime(live('ACTIVE',1,{speech_output:{state:'idle',playback_source:'browser_test',
+    playback_state:'started',playback_receipt_age_ms:90000,pcm_samples_published:249939,played_sample_count:0}}),0);
+  assert.equal(alive.step(0,settings).attention,'rest');
+});
+
+test('vision keeps a subject through reordered people, explicit selection wins, and waves cannot steer',()=>{
+  const alive=new AliveEngine(0,()=>0.5);
+  const see=(t,...people)=>alive.observeRoom('visualllm',{type:'visualllm',observations:{people}},t);
+  const a={subject_id:'a',position:{text:'偏左'}},b={subject_id:'b',position:{text:'偏右'}};
+  see(0,a,b);
+  assert.equal(alive.step(0,settings).idleMood,'curious');
+  see(2,b,a);
+  assert.equal(alive.step(2,settings).idleMood,'company');
+  assert.equal(alive.step(2,settings).gazeTarget.yaw,0.25);
+  see(2.1,{subject_id:'a',action:'站着'});
+  assert.equal(alive.step(2.1,settings).gazeTarget.yaw,0.25,'a description without a bearing cannot recenter a tracked face');
+  alive.observeRoom('visualdata',{type:'gesture',gesture:{name:'wave'}},2.2);
+  const wave=alive.step(2.2,settings);
+  assert.equal(wave.gazeTarget.yaw,0.25);
+  assert.equal(wave.triggerClip,'smile');
+  see(5,{...b,is_gaze_target:true},a);
+  assert.equal(alive.step(5,settings).gazeTarget.yaw,-0.25);
+  see(6,{...b,action:'挥手'});
+  assert.equal(alive.step(6,settings).triggerClip,'smile');
+  see(11,{...b,action:'挥手'});
+  assert.equal(alive.step(11,settings).triggerClip,null);
+  see(12);
+  assert.equal(alive.step(13,settings).layer,'patrol');
+});
+
+test('a simulated person never overwrites live tracking, manual center releases to the current target',()=>{
+  const alive=new AliveEngine(0,()=>0.5),layer=new ExpressionLayer(0,()=>0.5,{idlePatrol:true});
+  const base=new Float32Array(ARKIT_COUNT),out=base.slice();
+  alive.observe({kind:'vision',people:1,label:'人',known:false,yaw:-0.33,pitch:0},0);
+  for(let i=0;i<=480;i++){
+    const t=i/60;
+    if(i===120)layer.trigger('look_center',t);
+    const dir=alive.step(t,{...settings,previewYaw:t<6.5?0.36:null,hasManual:layer.hasManualActive(t)});
+    const head=layer.apply(base,t,false,out,1,dir);
+    if(i===5){
+      assert.ok(out[ARKIT_INDEX.eyeLookOutLeft]>0.2);
+      assert.ok(Math.abs(head.yaw)<0.01);
+    }
+    if(i===118||i===388)assert.ok(head.yaw>0.30);
+    if(i===225)assert.ok(Math.abs(head.yaw)<0.04);
+    if(i===480)assert.ok(head.yaw<-0.28);
+  }
+  assert.equal(alive.step(12,settings).layer,'patrol','expired target not revived');
+});
+
+test('tiny movements only shift pupils, passing glance and touch preserve the mouth and head direction',()=>{
+  const alive=new AliveEngine(0,()=>0.5),layer=new ExpressionLayer(0,()=>0.8);
+  const base=new Float32Array(ARKIT_COUNT),out=base.slice();
+  for(const [i,name] of ARKIT_NAMES.entries())if(/^(jaw|mouth)/.test(name))base[i]=(i%8)*0.08;
+  let glance=false,touch=false,eyeShift=false;
+  for(let i=0;i<360;i++){
+    const t=i/60;
+    if(i===150)alive.simulate('passer',t);
+    if(i===210)alive.simulate('touch_head',t);
+    const speaking=i>=60&&i<230;
+    const d=alive.step(t,{...settings,previewYaw:t<1?0.048:0.34,speaking});
+    const head=layer.apply(base,t,speaking,out,1,d);
+    if(i<60){
+      eyeShift||=out[ARKIT_INDEX.eyeLookOutLeft]>0.045;
+      assert.ok(Math.abs(head.yaw)<0.03);
+    }
+    if(i>=150)assert.ok(head.yaw>0.28);
+    if(i>=150&&i<200)glance||=out[ARKIT_INDEX.eyeLookInLeft]>0.2;
+    if(i>=210&&i<230)touch||=out[ARKIT_INDEX.cheekSquintLeft]>0.25;
+    if(speaking)for(const [j,name] of ARKIT_NAMES.entries())if(/^(jaw|mouth)/.test(name))assert.equal(out[j],base[j]);
+    if(i>=230)assert.equal(d.triggerClip,null,'never replays a full reflex on drain');
+  }
+  assert.ok(glance&&touch&&eyeShift);
+});
+
+test('quietness alone does not imply fatigue, and a real wake overrides all idle previews',()=>{
+  const alive=new AliveEngine(0,()=>0.2);
+  assert.equal(alive.step(2,settings).idleMood,'calm');
+  assert.equal(alive.step(36,settings).idleMood,'dreamy');
+  assert.equal(alive.step(110,settings).idleMood,'calm');
+  assert.notEqual(alive.step(120,settings).idleMood,'sleepy');
+  assert.equal(alive.step(121,{...settings,energyPct:24}).idleMood,'sleepy');
+  assert.equal(alive.step(122,{...settings,previewMood:'curious'}).idleMood,'curious');
+  alive.syncRealtime(live('WAKE_WAIT',1),122.1);
+  const d=alive.step(122.1,{...settings,previewMood:'sleepy',energyPct:18});
+  assert.equal(d.attention,'wake');
+  assert.equal(d.idleMood,null);
+});
+
+test('a sound at rest cannot supply a bearing, wake the brain or interrupt speech',()=>{
+  const a=new AliveEngine(0,()=>0.5);
+  a.syncRealtime(live('SLEEP',0),0);
+  a.observeRoom('voice',{type:'vad.speech_start'},0.1);
+  const d=a.step(0.15,settings);
+  assert.equal(d.attention,'rest');
+  assert.equal(d.idleMood,'curious');
+  assert.equal(d.gazeTarget.yaw,0);
+  assert.equal(a.step(1.5,settings).layer,'patrol');
+  a.simulate('sound',1.6);
+  assert.equal(a.step(1.7,{...settings,previewYaw:0.31}).gazeTarget.yaw,0.31);
+  a.syncRealtime(live('WAKE_WAIT',1),1.8);
+  assert.equal(a.step(1.85,settings).attention,'wake','old noise cannot become a new question');
+  a.simulate('sound',1.9);
+  assert.equal(a.step(2,{...settings,speaking:true}).attention,'answer');
+});
+
+test('ten simulated minutes of arrival, idle, speech, interruption and departure stay bounded',()=>{
+  let seed=17;
+  const random=()=>((seed=seed*16807%2147483647)/2147483647);
+  const alive=new AliveEngine(0,random),layer=new ExpressionLayer(0,random,{idlePatrol:true});
+  const base=new Float32Array(ARKIT_COUNT),out=base.slice();
+  const moods=new Set(),attention=new Set();
+  let previous=0;
+  for(let i=0;i<36000;i++){
+    const t=i/60,present=t>=80&&t<330;
+    if(i%60===0&&present)alive.observe({kind:'vision',people:1,label:'访客',known:false,yaw:t<210?0.3:-0.32,pitch:0},t);
+    if(t===155)alive.simulate('touch_head',t);
+    if(t===215)alive.simulate('passer',t);
+    if(i%60===0){
+      const listen=t>=234&&t<246||t>=251&&t<255;
+      alive.syncRealtime(live(t<230||t>=280?'SLEEP':t<234?'WAKE_WAIT':t<260?'ACTIVE':'FOLLOWUP',
+        t<230?0:1,{speech_active:listen}),t);
+    }
+    const speaking=t>=246&&t<251||t>=255&&t<260;
+    base[ARKIT_INDEX.jawOpen]=speaking?0.31:0;
+    const d=alive.step(t,{...settings,speaking,energyPct:t>520?20:73});
+    const head=layer.apply(base,t,speaking,out,1,d);
+    attention.add(d.attention);
+    if(d.idleMood)moods.add(d.idleMood);
+    assert.ok(Math.abs(head.yaw-previous)<0.035&&Number.isFinite(head.pitch+head.roll));
+    if(speaking)assert.equal(out[ARKIT_INDEX.jawOpen],base[ARKIT_INDEX.jawOpen]);
+    if(t===251)assert.equal(d.attention,'listen');
+    if(t===343)assert.equal(d.layer,'patrol');
+    previous=head.yaw;
+  }
+  assert.deepEqual(moods,new Set(['calm','dreamy','curious','company','sleepy']));
+  assert.deepEqual(attention,new Set(['rest','wake','listen','answer','followup','settle']));
+});
+
+function bc(a,t,patch={}){
+  const ms=100000+Math.round(t*1000);
+  a.observeBackchannel({type:'face_backchannel',robot_id:'a',room_id:'A',audio_end_ms:ms,
+    p_bc:0.47,infer_ms:9,activity:true,candidate:true,...patch},'A','a',t,ms);
+}
+
+test('local activity only leads the 3D listener inside an open window and never authorizes nods',()=>{
+  const a=new AliveEngine(0,()=>0.1);
+  a.syncRealtime(live('SLEEP',0),0);
+  bc(a,0.05);
+  assert.equal(a.step(0.1,settings).attention,'rest');
+  a.syncRealtime(live('WAKE_WAIT',1),0.2);
+  assert.equal(a.step(0.3,settings).attention,'wake');
+  bc(a,0.4);
+  assert.equal(a.step(0.5,settings).attention,'listen');
+  assert.equal(a.snapshot(0.5,settings).localAttention,true);
+  assert.equal(a.snapshot(0.5,settings).userSpeaking,false);
+  bc(a,1.4,{activity:false,candidate:false});
+  assert.equal(a.step(2,settings).attention,'listen','no bounce before cloud confirmation');
+  bc(a,2.1);
+  assert.equal(a.step(2.11,settings).triggerClip,null);
+  a.syncRealtime(live('ACTIVE',1,{response_id:'new-reply'}),2.2);
+  assert.equal(a.step(2.21,settings).attention,'think');
+  a.syncRealtime(live('FOLLOWUP',1,{wakeword:{state:'FOLLOWUP',enabled:true,deadline_remaining_ms:70}}),2.3);
+  bc(a,2.35);
+  assert.equal(a.step(2.5,settings).attention,'settle');
+});
+
+test('MaAI replaces the timer, de-duplicates candidates and alternates subtle gestures on the same story',()=>{
+  const a=new AliveEngine(0,()=>0.1),layer=new ExpressionLayer(0,()=>0.5);
+  const base=new Float32Array(ARKIT_COUNT),out=base.slice(),clips=[];
+  const pitches=[];
+  for(let i=0;i<=18*60;i++){
+    const t=i/60;
+    if(i%60===0)a.syncRealtime(live('ACTIVE',1,{speech_active:true}),t);
+    if(i%30===0)bc(a,t,{p_bc:0.12,candidate:false});
+    if([7.4,9.6,12.6,16,17.8].includes(t)){
+      bc(a,t,{audio_end_ms:100000+Math.round(t*1000)-1});
+      bc(a,t);
+    }
+    const d=a.step(t,{...settings,previewYaw:0.31});
+    if(d.triggerClip)clips.push([t,d.triggerClip]);
+    const pose=layer.apply(base,t,false,out,1,d);
+    if(t>=7.3&&t<=8.3)pitches.push(pose.pitch);
+    if(t>2)assert.ok(pose.yaw>0.26);
+    for(const [j,k] of ARKIT_NAMES.entries())if(/^(jaw|mouth)/.test(k))assert.equal(out[j],0);
+  }
+  assert.deepEqual(clips,[[7.4,'listen_nod'],[12.6,'listen_brow'],[17.8,'listen_nod']]);
+  assert.ok(Math.max(...pitches)-Math.min(...pitches)>0.035);
+});
+
+test('misaddressed, stale and invalid BC events cannot suppress the original rule',()=>{
+  for(const patch of [{room_id:'B'},{robot_id:'b'},{p_bc:NaN},{p_bc:1.5},{infer_ms:Infinity},
+    {audio_end_ms:101400},{audio_end_ms:103200},{candidate:1}]){
+    const a=new AliveEngine(0,()=>0.1);
+    a.syncRealtime(live('ACTIVE',1,{speech_active:true}),0);
+    a.step(0,settings);
+    bc(a,2,patch);
+    assert.equal(a.step(2.01,settings).triggerClip,'nod');
+  }
+  for(const maai of [true,false]){
+    const a=new AliveEngine(0,()=>0.1);
+    a.syncRealtime(live('ACTIVE',1,{speech_active:true}),0);
+    a.step(0,settings);
+    bc(a,1.91,{candidate:false});
+    bc(a,1.92,{audio_end_ms:101900});
+    assert.equal(a.step(2,{...settings,maai}).triggerClip,maai?null:'nod');
+    if(maai)assert.equal(a.step(3.2,settings).triggerClip,'nod','silence or a disconnected sidecar falls back');
+  }
+});
+
+test('MaAI never queues a missed gesture behind a touch, command, reply, playback or interruption',()=>{
+  for(const reason of ['touch','manual','cloud','answer','pending','paused','lag','stop']){
+    const a=new AliveEngine(0,()=>0.1);
+    const row=live('ACTIVE',1,{speech_active:true});
+    a.syncRealtime(row,0);
+    a.step(0,settings);
+    bc(a,1.6);
+    if(reason==='touch')a.simulate('touch_head',1.61);
+    if(reason==='pending')a.syncRealtime({...row,response_id:'reply'},1.61);
+    if(reason==='paused')a.syncRealtime({...row,speech_output:{state:'idle',playback_state:'held'}},1.61);
+    if(reason==='stop')a.syncRealtime({...row,speech_active:false},1.61);
+    const d=a.step(reason==='lag'?2:1.62,{...settings,hasManual:reason==='manual',
+      hasCloud:reason==='cloud',speaking:reason==='answer'});
+    assert.equal(d.triggerClip,null,reason);
+    a.syncRealtime(row,2.1);
+    assert.equal(a.step(2.11,settings).triggerClip,null,reason);
+  }
 });

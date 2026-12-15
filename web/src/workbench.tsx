@@ -7,7 +7,7 @@ import {api,robotPath,eventBelongsToSession,type Health,type Session,type Realti
 import {MicrophoneControls,RoomSpeakerPanel} from './audio-panels';
 import {LatencyTag} from './latency-hud';
 import {RoleLanguagePreference,SpeechExpressionPanel} from './speech-expression';
-import {InnerLifePanel} from './inner-life';
+import {InnerLifePanel,useInnerLife} from './inner-life';
 import {ActionPanel} from './action-panel';
 import {ExternalEventsDialog} from './external-events';
 import {MemoryPanel} from './memory-panel';
@@ -264,6 +264,7 @@ export function Workbench(){
   const [auditionActive,setAuditionActive]=useState(false);
   const [health,setHealth]=useState<Health|null>(null);
   const [robotId,setRobotId]=useState('');
+  const innerLife=useInnerLife(robotId);
   const [session,setSession]=useState<Session|null>(null);
   const [conversations,setConversations]=useState<Conversation[]>([]);
   const [history,setHistory]=useState<History|null>(null);
@@ -947,11 +948,12 @@ export function Workbench(){
 
     <main className="workspace cockpit-workspace">
       <div className={'chat-layout cockpit-layout '+(historyOpen?'history-open':'history-closed')}>
-        {faceOpen?<Suspense fallback={<div role="status">加载表情预览…</div>}><FacePreview key={'face:'+robotId+'\u0000'+(route?.room_id??'')}
+        {faceOpen?<Suspense fallback={<div role="status">加载表情预览…</div>}><FacePreview key={'face:'+robotId+'\u0000'+(route?.room_id??'')+'\u0000'+(session?.generation??'none')}
           roomId={route?.room_id} urls={route?.urls} selection={faceFiles}
           faceConfig={health?.face_preview}
+          energyPct={innerLife.energyPct}
           cloudEmotion={speech?.mixed_last_run?.tag??(speech?.speech_style?.emotion&&speech.speech_style.emotion!=='neutral'?speech.speech_style.emotion:null)}
-          userSpeaking={asrStage==='speech'||Boolean(previewTranscript)}
+          robotId={robotId} generation={session?.generation} statusRevision={podStatusRevision}
           onInterrupt={()=>void cancelCurrent()} onClose={()=>setFaceOpen(false)}/></Suspense>
         :<AnnieStatePod key={robotId+'\u0000'+(session?.generation??'none')}
           robotId={robotId} generation={session?.generation}
@@ -1299,7 +1301,7 @@ export function Workbench(){
         </div>
 
         <aside className="inspector cockpit-hud" aria-label="内心与语音状态">
-          <InnerLifePanel key={'inner:'+robotId} robotId={robotId}/>
+          <InnerLifePanel key={'inner:'+robotId} view={innerLife}/>
           <SpeechExpressionPanel key={JSON.stringify([robotId,session?.chat_id,session?.persona_id,session?.session_epoch,session?.generation])} robotId={robotId} session={session}/>
           <details className="hud-section inspector-panel audio-debug-panel">
             <summary className="speech-exp-summary">

@@ -41,7 +41,12 @@ class ProtocolAdapterTests(unittest.TestCase):
                 "visualllm": "ws://192.168.1.47:8090/robot/roomv2/reb_visualllm",
                 "voice": "ws://192.168.1.47:8090/robot/roomv2/reb_voice",
                 "display": "ws://192.168.1.47:8090/robot/roomv2/reb_display",
+                "servo": "ws://192.168.1.47:8090/robot/roomv2/reb_servo",
             },
+        )
+        self.assertEqual(
+            server.urls_for_room("roomv3")["servo"],
+            "ws://192.168.1.47:8090/robot/roomv3/reb_servo",
         )
         self.assertEqual(
             server.urls_for_room("roomv3")["mic"],

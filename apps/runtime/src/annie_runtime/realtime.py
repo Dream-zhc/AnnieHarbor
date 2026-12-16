@@ -30,6 +30,7 @@ from annie_brain.decision_policy import (
     EXPRESSION_SCRIPTS,
     GENERIC_MOTION,
     LANGUAGE_REQUEST_SCOPES,
+    LISTENING_EXPRESSION,
     LOOK_DIRECTIONS,
     LOOK_SCRIPTS,
     REPEAT_QUESTION,
@@ -50,6 +51,8 @@ from annie_brain.decision_policy import (
     head_turn_motion,
     instruction_state,
     language_request_question,
+    listening_expression,
+    listening_text,
     look_cue,
     look_question,
     look_state,
@@ -498,6 +501,7 @@ class RealtimeRobot:
         self.session = None
         self.sequence = 0
         self.events = deque(maxlen=512)
+        self._listening_preview_after = 0.0
         self.tool_records = deque(maxlen=64)  # independent of chat/audio event volume
         self.event_subscribers = set()
         self.response_id = None
@@ -2979,6 +2983,59 @@ class RealtimeRobot:
         if self.decision is None:
             return None, None, None
         return "decision", self.decision, getattr(self.decision, "model", "decision")
+
+    async def preview_listening_expression(self, seq, generation):
+        """On-demand workbench hint. No transcript from the browser, no Room or TTS writes."""
+        def current():
+            if (not self.ready or not self.speech_active or not self.pending_audio_item_id
+                    or self.robot.generation != generation or self.response_id or self.turn_id
+                    or self.last_provider_stopped_ms is not None
+                    or (self.wake and self.wake.state == "SLEEP")
+                    or (self.speech and self.speech.turn_id)):
+                return None
+            now_ms = time.time_ns() // 1_000_000
+            if not self.last_provider_speech_ms or now_ms - self.last_provider_speech_ms < 1250:
+                return None
+            for event in reversed(self.events):
+                if event["kind"] == "transcript.delta":
+                    if (event["seq"] == seq and event.get("item_id") == self.pending_audio_item_id
+                            and event["generation"] == generation
+                            and event["ts_ms"] >= self.last_provider_speech_ms
+                            and 0 <= now_ms - event["ts_ms"] <= 1200):
+                        return event
+                    break
+            return None
+
+        if not self.d3 or not self.d3.ready:
+            return {"status": "offline"}
+        event = current()
+        if not event:
+            return {"status": "stale"}
+        previous = next((e for e in reversed(self.events)
+                         if e["kind"] == "transcript.delta" and e["seq"] < seq
+                         and e.get("item_id") == self.pending_audio_item_id
+                         and e["generation"] == generation and e["ts_ms"] >= self.last_provider_speech_ms), None)
+        text = listening_text(event, previous)
+        if len(text) < 8:
+            return {"status": "short"}
+        start = time.monotonic()
+        if start < self._listening_preview_after:
+            return {"status": "cooldown"}
+        self._listening_preview_after = start + 1.25
+        try:
+            # This probe may time out without affecting d3 routing for the real conversation.
+            async with asyncio.timeout(0.55):
+                answers = await self.d3.client.ask(
+                    {"当前用户的话": text[-180:]}, {"listen": LISTENING_EXPRESSION}, timeout=0.5)
+        except Exception:
+            return {"status": "unavailable"}
+        if not current():
+            return {"status": "stale"}
+        cue = listening_expression(answers.get("listen"))
+        if cue != "wait":
+            self._listening_preview_after = start + 2.5
+        return {"status": "ok", "cue": cue,
+                "latency_ms": round((time.monotonic() - start) * 1000)}
 
     async def ask_decision(self, state, questions):
         """(answers, model) from the decision model answering now; LookupError if none is up."""

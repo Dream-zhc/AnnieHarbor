@@ -2,6 +2,7 @@
 // 驱动白模或本地 MMD 模型；不说话时自己眨眼、看看四周；按钮和她在对话里做的动作（reb_main action_trigger）都能让它做表情。
 // 只读订阅 Room，不发送任何消息，不影响语音链。
 import {useEffect,useRef,useState} from 'react';
+import {api,robotPath} from './api';
 import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,decodeFaceFrames,decodeFaceStop,emotionText,FaceTimeline,
   PlaybackClock,semanticEmotionText,streamKey,TTS_RATE} from './face-frames';
 import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,EMOTION_ONSET_CLIPS,
@@ -9,10 +10,12 @@ import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,EMOTION
 import {AliveEngine,ATTENTION_LABELS,IDLE_LABELS,type IdleMood,type PerceptionSnapshot,type SimPerceptionEvent} from './face-perception';
 import {usePodReadout} from './annie-state-pod';
 import {createFaceView,type FaceView} from './face-scene';
+import {modelLabel,modelName,useAnnaLibrary,type Selection,type Avatar} from './local-avatar';
 import {type CameraPreset} from './face-camera';
 import type {ModelActionGroup,ModelMorphAction} from './face-mmd-rig';
-import {formatServoValue,sampleVirtualServos,SERVO_CHANNELS,SERVO_COUNT,ServoHistory,
-  type ServoGroup} from './face-servos';
+import {formatServoValue,sampleVirtualServos,SERVO_COUNT} from './face-servos';
+import {headPoseToProtocolDeg} from './actuator-protocol';
+import {createWorkbenchServoPublisher,servoMonitorUrl} from './servo-bridge';
 import {subscribeRoom,type RoomState} from './face-room';
 import {auditionCursor,AuditionJaw,liveAudition} from './audition-cursor';
 import {readHeadMotion,type HeadMotion} from './face-motion';
@@ -50,51 +53,6 @@ type View={speaking:boolean;source:string|null;frames:number;late:number;latency
   top:{name:string;value:number}[];command:{label:string;from:string;at:number}|null;
   emotion:Record<string,number>|null;semanticMood:string|null;semanticSounds:string[]};
 type ActionTab='general'|ModelActionGroup;
-const SERVO_BANDS:{group:ServoGroup;label:string}[]=[
-  {group:'neck',label:'脖子 3 轴'},{group:'eyes',label:'眉眼'},{group:'mouth',label:'口型'},
-];
-
-function drawServoPlot(surface:HTMLCanvasElement,history:ServoHistory){
-  const ctx=surface.getContext('2d');
-  if(!ctx)return;
-  const w=surface.width,h=surface.height;
-  ctx.clearRect(0,0,w,h);
-  const bandH=h/SERVO_BANDS.length;
-  for(let b=0;b<SERVO_BANDS.length;b++){
-    const top=b*bandH,mid=top+bandH/2;
-    if(b>0){
-      ctx.strokeStyle='rgba(255,255,255,0.09)';
-      ctx.lineWidth=1;
-      ctx.beginPath();ctx.moveTo(0,top);ctx.lineTo(w,top);ctx.stroke();
-    }
-    ctx.strokeStyle='rgba(255,255,255,0.06)';
-    ctx.setLineDash([3,3]);
-    ctx.beginPath();ctx.moveTo(0,mid);ctx.lineTo(w,mid);ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle='rgba(203,213,225,0.58)';
-    ctx.font='10px ui-sans-serif, system-ui, sans-serif';
-    ctx.fillText(SERVO_BANDS[b].label,6,top+11);
-  }
-  const count=history.length;
-  if(count<2)return;
-  const stepX=w/Math.max(1,history.capacity-1);
-  const startX=w-(count-1)*stepX;
-  for(let ch=0;ch<SERVO_COUNT;ch++){
-    const meta=SERVO_CHANNELS[ch];
-    const b=meta.group==='neck'?0:meta.group==='eyes'?1:2;
-    const top=b*bandH+13,usable=bandH-18;
-    ctx.strokeStyle=meta.color;
-    ctx.lineWidth=meta.group==='neck'?1.6:1.25;
-    ctx.beginPath();
-    for(let i=0;i<count;i++){
-      const v=history.at(i,ch);
-      const norm=meta.bipolar?(1-v)*0.5:1-v;
-      const x=startX+i*stepX,y=top+Math.max(0,Math.min(1,norm))*usable;
-      if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
-    }
-    ctx.stroke();
-  }
-}
 
 export function healthText(health:Health|null,now:number){
   if(!health||now-health.at>HEALTH_STALE_MS)return {text:'表情服务未接入',tone:'bad',
@@ -107,20 +65,19 @@ export function healthText(health:Health|null,now:number){
     title:health.ttsConnected===false?'旁路没连上 reb_tts':'旁路在线，正在听 reb_tts'};
 }
 
-type Selection={files:File[];model:File|null};
-const modelLabel=(model:File|null)=>!model?'白模':/^anna(_二阶段)?\.pmx$/i.test(model.name)
-  ?(model.name.includes('二阶段')?'安娜 · 二阶段':'安娜'):model.name;
-
 type FaceConfig={idle_patrol?:boolean;perception_alive?:boolean;semantic_emotion?:boolean};
 
-export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,cloudEmotion=null,
+export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,cloudEmotion=null,d3Ready,listeningSeq,
   robotId,generation,statusRevision,energyPct}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
   selection:{current:Selection};faceConfig?:FaceConfig;cloudEmotion?:string|null;
+  d3Ready:boolean;listeningSeq:number|null;
   robotId:string;generation?:number;statusRevision:number;energyPct:number|null}){
   const {snapshot}=usePodReadout(robotId,generation,statusRevision);
   // File handles stay in the current workbench tab only. Never send the folder to the server.
-  const [local,setLocal]=useState(selection.current);
-  const models=local.files.filter(file=>/\.pmx$/i.test(file.name)).sort((a,b)=>a.name.localeCompare(b.name,'en'));
+  const [saved,setLocal]=useState(selection.current);
+  const anna=useAnnaLibrary();
+  const local=saved.chosen?saved:{...saved,model:anna?.[0]??null};
+  const models=[...(anna??[]),...local.files.filter(file=>/\.pmx$/i.test(file.name)).sort((a,b)=>a.name.localeCompare(b.name,'en'))];
   const picker=useRef<HTMLInputElement>(null);
   const motionPicker=useRef<HTMLInputElement>(null);
   const [move,setMove]=useState<{label:string;motion:HeadMotion}|null>(null);
@@ -150,10 +107,10 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     }
   }
   const [folderError,setFolderError]=useState('');
-  function selectModel(model:File|null,files=local.files){
+  function selectModel(model:Avatar,files=local.files){
     setFolderError('');
     if(model!==local.model){setLoaded(false);setError(null);}
-    selection.current={files,model};
+    selection.current={files,model,chosen:true};
     setLocal(selection.current);
   }
   function openFolder(input:HTMLInputElement){
@@ -170,17 +127,14 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     return receipt?.source==='speaker'||receipt?.state==='ended'?receipt:auditionCursor(roomId,key,now)??receipt;
   };
   const canvas=useRef<HTMLCanvasElement>(null);
-  const servoCanvas=useRef<HTMLCanvasElement>(null);
   const stage=useRef<HTMLDivElement>(null);
   const faceRef=useRef<FaceView|null>(null);
+  const servoPublisherRef=useRef<ReturnType<typeof createWorkbenchServoPublisher>|null>(null);
   const [error,setError]=useState<string|null>(null);
   const [loaded,setLoaded]=useState(false);
   const [hasBody,setHasBody]=useState(false);
   const [modelActions,setModelActions]=useState<readonly ModelMorphAction[]>([]);
   const [actionTab,setActionTab]=useState<ActionTab>('general');
-  const [servosOpen,setServosOpen]=useState(false);
-  const servosOpenRef=useRef(false);
-  servosOpenRef.current=servosOpen;
   const [preset,setPresetState]=useState<CameraPreset>('closeup');
   const presetRef=useRef<CameraPreset>('closeup');
   presetRef.current=preset;
@@ -192,6 +146,9 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const [idlePatrol,setIdlePatrol]=useState(idlePatrolDefault);
   const [perceptionOn,setPerceptionOn]=useState(perceptionDefault);
   const [maai,setMaai]=useState(true);
+  const [semanticListening,setSemanticListening]=useState(false);
+  const [listenerLabel,setListenerLabel]=useState('');
+  const nextListenRequest=useRef(0);
   const [personAngle,setPersonAngle]=useState<number|null>(null);
   const [previewMood,setPreviewMood]=useState<IdleMood|null>(null);
   const [semanticOn,setSemanticOn]=useState(semanticDefault);
@@ -203,16 +160,23 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   settings.current=currentSettings;
   const core=useRef<{timeline:FaceTimeline;clock:PlaybackClock;layer:ExpressionLayer;alive:AliveEngine;
     rooms:Record<string,RoomState>;health:Health|null;command:View['command'];shown:Float32Array;
-    servoFrame:Float32Array;servoHistory:ServoHistory;activeMood:string|null;activeSounds:string[];
+    servoFrame:Float32Array;neckDeg:{yawDeg:number;pitchDeg:number;rollDeg:number};
+    activeMood:string|null;activeSounds:string[];
     lastMoodBeatKey:string|null;lastMoodBeatAt:number;speaking:boolean;source:string|null}|null>(null);
   if(!core.current){
     const startSec=performance.now()/1000;
     core.current={timeline:new FaceTimeline(),clock:new PlaybackClock(),
       layer:new ExpressionLayer(startSec,Math.random,{idlePatrol:idlePatrolDefault}),
       alive:new AliveEngine(startSec),rooms:{},health:null,command:null,shown:new Float32Array(ARKIT_COUNT),
-      servoFrame:new Float32Array(SERVO_COUNT),servoHistory:new ServoHistory(120),
+      servoFrame:new Float32Array(SERVO_COUNT),neckDeg:{yawDeg:0,pitchDeg:0,rollDeg:0},
       activeMood:null,activeSounds:[],lastMoodBeatKey:null,lastMoodBeatAt:-Infinity,speaking:false,source:null};
   }
+
+  useEffect(()=>{
+    const pub=createWorkbenchServoPublisher(robotId);
+    servoPublisherRef.current=pub;
+    return ()=>{pub.close();if(servoPublisherRef.current===pub)servoPublisherRef.current=null;};
+  },[robotId]);
 
   useEffect(()=>{
     if(!edited.current.patrol)setIdlePatrol(idlePatrolDefault);
@@ -250,6 +214,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     if(window.matchMedia('(max-width: 1024px)').matches)stage.current?.parentElement?.scrollIntoView({block:'nearest'});
     const controller=new AbortController();
     const surface=canvas.current!,model=local.model;
+    if(!saved.chosen&&anna===null)return;
+    setLoaded(false);setError(null);
     let disposed=false,frame=0,face:FaceView|null=null;
     const base=new Float32Array(ARKIT_COUNT),sample=new Float32Array(ARKIT_COUNT);
     const jaw=new AuditionJaw();
@@ -323,9 +289,17 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       state.activeMood=mood;state.activeSounds=sounds;
       face.setSemanticMood?.(mood,sounds,nowSec);
       sampleVirtualServos(state.shown,head,state.servoFrame);
-      if(state.servoHistory.record(state.servoFrame,now)&&servosOpenRef.current&&servoCanvas.current){
-        drawServoPlot(servoCanvas.current,state.servoHistory);
-      }
+      state.neckDeg=headPoseToProtocolDeg(head);
+      servoPublisherRef.current?.publish({
+        roomId:roomId??null,
+        tsMs:Date.now(),
+        mode:state.layer.mode,
+        speaking,
+        source,
+        semanticEmotion:mood,
+        head,
+        weights:state.shown as unknown as number[],
+      });
       face.update(state.shown,head,amount);face.render();
       state.speaking=speaking;state.source=source;
       if(state.layer.previewLabel!==lastPreviewLabel){
@@ -351,7 +325,11 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       face.resize(Math.max(1,box?.width??400),Math.max(1,box?.height??440));
       frame=requestAnimationFrame(loop);
     }).catch(reason=>{
-      if(!disposed)setError(modelLabel(model)+'加载失败，请检查模型和贴图。'+(reason instanceof Error?reason.message:String(reason)));
+      if(disposed)return;
+      if(typeof model==='string'){
+        selectModel(null);
+        setFolderError(modelLabel(model)+'加载失败，已切换白模。请检查本机 PMX 与贴图。');
+      }else setError(modelLabel(model)+'加载失败，请检查模型和贴图。'+(reason instanceof Error?reason.message:String(reason)));
     });
     const resize=new ResizeObserver(entries=>{
       const box=entries[0]?.contentRect;
@@ -359,7 +337,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     });
     if(stage.current)resize.observe(stage.current);
     return ()=>{disposed=true;faceRef.current=null;controller.abort();cancelAnimationFrame(frame);resize.disconnect();face?.dispose();};
-  },[local.model,roomId]);
+  },[local.model,roomId,anna===null&&!saved.chosen]);
 
   useEffect(()=>{
     const state=core.current!;
@@ -443,6 +421,35 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const servos=view?.servos??[];
   const mode=view?.mode??(idlePatrol?'patrol':'idle');
   const attention=view?.alive.attention??'rest';
+  const listening=semanticListening&&d3Ready&&perceptionOn&&loaded&&!!view?.alive.userSpeaking&&
+    !view.alive.simulated&&mode==='social_gaze'&&attention==='listen';
+  useEffect(()=>{
+    if(!listening){setListenerLabel('');return;}
+    if(!listeningSeq||generation===undefined)return;
+    const controller=new AbortController();
+    const timer=window.setTimeout(async()=>{
+      if(performance.now()<nextListenRequest.current)return;
+      const start=performance.now();
+      try{
+        const result=await api<{status:string;cue?:string;latency_ms?:number}>(
+          robotPath(robotId)+'/realtime/listening-expression','POST',{generation,seq:listeningSeq},controller.signal);
+        if(controller.signal.aborted)return;
+        const state=core.current!;
+        if(state.speaking||state.layer.mode!=='social_gaze')return;
+        if(result.status!=='ok'){
+          if(result.status==='unavailable')setListenerLabel('本次未收到判定');
+          return;
+        }
+        const cue=result.cue;
+        nextListenRequest.current=start+(cue==='wait'?1250:2500);
+        if(cue==='joy'||cue==='care'){
+          state.layer.trigger(cue==='joy'?'listen_joy':'listen_care',performance.now()/1000,1,'auto','social_gaze');
+        }
+        setListenerLabel((cue==='joy'?'微笑':cue==='care'?'关切':'继续听')+' · '+result.latency_ms+' ms');
+      }catch{if(!controller.signal.aborted)setListenerLabel('本次未收到判定');}
+    },90);
+    return ()=>{window.clearTimeout(timer);controller.abort();};
+  },[listening,listeningSeq,generation,robotId]);
   const mood=view?.alive.idleMood;
   const bcMs=view?.alive.bcInferMs;
   const bcLabel=!perceptionOn?'感知已关闭':!maai?'原有规则':view?.alive.simulated?'模拟使用原规则':
@@ -467,7 +474,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       <select aria-label="预览模型" value={local.model?models.indexOf(local.model):-1}
         onChange={event=>selectModel(models[Number(event.target.value)]??null)}>
         <option value={-1}>白模</option>
-        {models.map((model,i)=><option key={i} value={i}>{modelLabel(model)}</option>)}
+        {models.map((model,i)=><option key={i} value={i}>{modelLabel(model)}{typeof model!=='string'&&anna?.includes(model.name)?' · 手选':''}</option>)}
       </select>
       <button type="button" className="quiet-button" onClick={()=>picker.current?.click()}
         title="选择包含 PMX 和贴图的文件夹，仅在此标签页读取">{models.length?'更换文件夹':'选择本地模型文件夹'}</button>
@@ -476,7 +483,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     </div>
     {folderError&&<span role="alert">{folderError}</span>}
     <div className="face-preview-stage" ref={stage}>
-      <canvas key={local.model?local.files.indexOf(local.model)+':'+local.model.name:'white'} ref={canvas}
+      <canvas key={typeof local.model==='string'?local.model:local.model?'file:'+local.files.indexOf(local.model)+':'+local.model.name:'white'} ref={canvas}
         aria-label={'3D '+modelLabel(local.model)}
         title="滚轮无缝缩放 · 左键拖拽 3D 旋转 · 右键或 Shift 拖拽平移 · 双击复位"/>
       {loaded&&<div className="face-view-controls" role="group" aria-label="视角切换">
@@ -487,10 +494,10 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
           :<button type="button" className="face-view-btn"
             onClick={()=>faceRef.current?.resetView?.()}>复位视角</button>}
       </div>}
-      {local.model&&/^anna(_二阶段)?\.pmx$/i.test(local.model.name)&&
+      {local.model&&/^anna(_二阶段)?\.pmx$/i.test(modelName(local.model))&&
         <span className="face-credit">模型　鸣潮 / 白泽</span>}
       <span className={'face-preview-state '+(view?.speaking?'speaking':'')} role="status" data-attention={attention}>
-        {error??(!loaded?'加载'+modelLabel(local.model)+'…':view?.speaking?'说话中 · '+(SOURCE_LABELS[view.source??'']??'—'):
+        {error??(!loaded?(anna===null?'检查本机模型…':'加载'+modelLabel(local.model)+'…'):view?.speaking?'说话中 · '+(SOURCE_LABELS[view.source??'']??'—'):
           view?.previewLabel?'预览 · '+view.previewLabel:stateLabel)}
       </span>
     </div>
@@ -573,6 +580,12 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         <span title="只调节点头和抬眉时机。毫秒数为最近一次模型推理耗时。勾选后有数据才生效。"
           className={maai&&perceptionOn&&bcMs!=null?'face-focus-angle':''}>{bcLabel}</span>
       </div>
+      <div className="face-focus-title face-bc" title="只在真实倾听时，请在线 D3 判断当前稳定转写。仅在本页做表情，不出声或下发动作。">
+        <label><input type="checkbox" checked={semanticListening} disabled={!perceptionOn}
+          onChange={event=>setSemanticListening(event.target.checked)}/>D3 倾听表情</label>
+        <span>{!perceptionOn?'感知已关闭':!d3Ready?'D3 离线':!semanticListening?'在线 · 未启用':
+          !listening?'等用户说话':listenerLabel||'等稳定转写'}</span>
+      </div>
       <div className="face-alive-grid">
         <span>视觉：<strong>{view?.alive.visionLabel??'未见人'}</strong></span>
         <span>听觉：<strong>{view?.alive.hearingLabel??'安静'}</strong></span>
@@ -623,28 +636,20 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         <input type="checkbox" checked={semanticOn}
           onChange={event=>{edited.current.semantic=true;setSemanticOn(event.target.checked);}}/>云端情绪联动</label>
     </div>
-    <details className="face-servos" open={servosOpen}
-      onToggle={event=>{
-        const open=(event.currentTarget as HTMLDetailsElement).open;
-        setServosOpen(open);
-        if(open&&servoCanvas.current)drawServoPlot(servoCanvas.current,core.current!.servoHistory);
-      }}>
-      <summary>
-        <span>虚拟舵机曲线（30 Hz）</span>
+    <div className="face-servo-launch">
+      <div className="face-servo-launch-info">
+        <span className="face-servo-launch-title">颈部与舵机监控</span>
         <span className="face-servo-summary">
-          颈 Y {formatServoValue(0,servos[0]??0)} · P {formatServoValue(1,servos[1]??0)} · R {formatServoValue(2,servos[2]??0)}
+          颈 Y {formatServoValue(0,servos[0]??0)} · P {formatServoValue(1,-(servos[1]??0))} · R {formatServoValue(2,-(servos[2]??0))}
         </span>
-      </summary>
-      <canvas ref={servoCanvas} className="face-servo-canvas" width={320} height={156}
-        aria-label="脖子与面部 30 Hz 虚拟舵机曲线"/>
-      <div className="face-servo-grid">
-        {SERVO_CHANNELS.map((channel,index)=><span key={channel.id} className="face-servo-cell">
-          <i className="face-servo-dot" style={{background:channel.color}}/>
-          <span>{channel.label}</span>
-          <strong>{formatServoValue(index,servos[index]??0)}</strong>
-        </span>)}
       </div>
-    </details>
+      <a className="face-servo-launch-btn"
+        href={servoMonitorUrl(robotId,roomId,typeof local.model==='string'?local.model:local.model===null?'white':undefined)}
+        target="_blank" rel="noopener noreferrer"
+        title="在新网页打开 3D 表面发力锚点与 30 Hz 目标/回传舵机曲线监控页">
+        打开监控页 ↗
+      </a>
+    </div>
     <div className="face-action-tabs" role="tablist" aria-label="动作分类">
       <button type="button" role="tab" aria-selected={actionTab==='general'}
         className={'face-tab-btn'+(actionTab==='general'?' active':'')}

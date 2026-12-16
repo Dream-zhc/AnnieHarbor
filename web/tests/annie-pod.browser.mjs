@@ -85,7 +85,7 @@ try{
   pcm_samples_published:249939,played_sample_count:0,playback_receipt_age_ms:90000};
  await page.getByRole('button',{name:'表情预览',exact:true}).click();
  const face=page.locator('.face-preview');
- await face.getByRole('button',{name:'复位视角'}).waitFor();
+ await face.getByRole('button',{name:/^(复位视角|特写)$/}).waitFor();
  await face.locator('.face-preview-state[data-attention=rest]').waitFor();
  await page.waitForTimeout(450);
  assert.equal(await face.locator('.face-preview-state').getAttribute('data-attention'),'rest');

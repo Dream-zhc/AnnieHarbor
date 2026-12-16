@@ -9,6 +9,7 @@ import json
 import re
 import unicodedata
 from difflib import SequenceMatcher
+from os.path import commonprefix
 
 WAKE_NAME = re.compile(r"小?安妮")
 
@@ -39,6 +40,42 @@ ADDRESSEE_FOLLOWUP_QUESTION = {
         "self_or_media": "只有“嗯嗯、对对、好嘞”这类附和或自言自语，或者是小安妮自己刚说的话被重复了一遍（回声）",
     },
 }
+
+LISTENING_EXPRESSION = {
+    "type": "choice",
+    "instructions": "用户还在说话。判断听者此刻的非语言反应，只根据当前用户的话。"
+                    "优先看最新的明确意思。问句、指令、反讽、假设、转述、已释怀或语义未明，继续听。",
+    "criteria": {
+        "joy": "已明确分享喜讯或开心，回应微笑",
+        "care": "本人正在诉说遭遇的挫折、失去亲友、难过或害怕，回应关切",
+        "wait": "继续倾听，不表态，包括明确要求别回应",
+    },
+}
+
+
+def listening_text(current, previous):
+    """Only for reversible facial cues. Keep unconfirmed ASR tails out of decisions."""
+    stable = current.get("text") or ""
+    draft = stable + (current.get("stash") or "")
+    if previous and 120 <= current["ts_ms"] - previous["ts_ms"] <= 1600:
+        before = (previous.get("text") or "") + (previous.get("stash") or "")
+        repeated = commonprefix((draft, before))
+        if len(repeated) > len(stable):
+            stable = repeated
+    # A change of direction in the unconfirmed tail can veto but never trigger a cue.
+    if re.search(r"但|不过|其实|结果|可是|并不|不是|别|不要|[?？]", draft[max(0, len(stable)-1):]):
+        return ""
+    return stable.strip()
+
+
+def listening_expression(answer):
+    """Only nonverbal cues. Never infer agreement or hand over the floor."""
+    if isinstance(answer, dict):
+        value = answer.get("confidence")
+        if type(value) in (int, float) and 0.8 <= value <= 1 and answer.get("choice") in ("joy", "care"):
+            return answer["choice"]
+    return "wait"
+
 
 # The five face scripts the robot may choose by itself. Everything else stays an
 # explicit user request handled by Function Calling.

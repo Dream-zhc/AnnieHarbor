@@ -3,7 +3,10 @@ import * as THREE from 'three';
 import {applyShapes,findTexture,type PmxData} from './face-mmd-data.ts';
 import {availableModelActions,MMD_PACK_MORPHS,ModelMorphController,writeMmdMorphs} from './face-mmd-rig.ts';
 import {bindCanvasCamera,type CameraPreset,FaceCamera} from './face-camera.ts';
-import type {FaceView} from './face-scene';
+import type {FaceView,ProjectedAnchor} from './face-scene';
+import type {AnchorSite} from './actuator-protocol';
+import {annaAnchorVertices} from './anna-anchors';
+import {localFile} from './local-avatar';
 
 async function readModel(model:File,signal:AbortSignal):Promise<PmxData>{
   signal.throwIfAborted();
@@ -41,10 +44,10 @@ async function textureFromFile(file:File){
   return map;
 }
 
-export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File[],model:File,
+export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File[],model:File|string,
   signal:AbortSignal=new AbortController().signal,initialPreset:CameraPreset='closeup',
-  onPreset?:(preset:CameraPreset)=>void):Promise<FaceView>{
-  const data=await readModel(model,signal);
+  onPreset?:(preset:CameraPreset)=>void,monitor=false):Promise<FaceView>{
+  const data=await readModel(typeof model==='string'?await localFile(model,signal):model,signal);
   const textures=new Map<string,THREE.Texture>(),materials:THREE.Material[]=[];
   const geometry=new THREE.BufferGeometry();
   let renderer:THREE.WebGLRenderer|undefined,skeleton:THREE.Skeleton|undefined,unbind:(()=>void)|undefined;
@@ -59,10 +62,11 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
     // switch cancels subsequent batches; already-started decodes are closed on exit.
     const paths=[...new Set(data.materials.map(m=>m.texture).filter((path):path is string=>!!path))];
     if(paths.length>48)throw Error('PMX 引用的贴图过多');
-    const images=paths.map(path=>findTexture(files,model,path));
+    const decode=async(path:string)=>textureFromFile(typeof model==='string'
+      ?await localFile(path,signal):findTexture(files,model,path));
     for(let i=0;i<paths.length;i+=3){
       signal.throwIfAborted();
-      const batch=await Promise.allSettled(images.slice(i,i+3).map(textureFromFile));
+      const batch=await Promise.allSettled(paths.slice(i,i+3).map(decode));
       batch.forEach((result,j)=>{if(result.status==='fulfilled')textures.set(paths[i+j],result.value);});
       for(const result of batch)if(result.status==='rejected')throw result.reason;
     }
@@ -106,7 +110,7 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
     const bottom=data.bounds.minY;
     const totalHeight=Math.max(unit*4,top-bottom);
     const hasBody=totalHeight>unit*6;
-    const closeupHalf=unit*2.05,closeupY=data.head[1]+0.48*unit;
+    const closeupHalf=unit*(monitor?2.65:2.05),closeupY=data.head[1]+0.48*unit;
     const halfBottom=top-totalHeight*0.52;
     const halfHalf=(top-halfBottom)*0.54,halfY=(top+halfBottom)*0.5;
     const fullHalf=totalHeight*0.54,fullY=(top+bottom)*0.5;
@@ -132,6 +136,8 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
     const modelActions=availableModelActions(names);
     const morphs=new ModelMorphController();
     const rest=data.position.slice(0,data.animatedSize);
+    const anchorIndices=monitor?annaAnchorVertices(data.position):null;
+    const point=new THREE.Vector3();
     let width=0,height=0;
     applyCamera(0);
     return {
@@ -140,6 +146,18 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
       modelActions,
       setPreset(preset){rigCam.setPreset(preset);},
       resetView(){rigCam.reset();},
+      projectAnchors(sites){
+        const result:Partial<Record<AnchorSite,ProjectedAnchor>>={};
+        if(!anchorIndices||!width||!height)return result;
+        for(const site of sites){
+          const vertex=anchorIndices.get(site);
+          if(vertex===undefined)continue;
+          mesh.getVertexPosition(vertex,point).applyMatrix4(mesh.matrixWorld).project(camera);
+          result[site]={x:(point.x+1)*width/2,y:(1-point.y)*height/2,depth:point.z,
+            visible:Math.abs(point.z)<=1&&Math.abs(point.x)<=1.15&&Math.abs(point.y)<=1.15};
+        }
+        return result;
+      },
       triggerModelAction(id){return morphs.trigger(id,performance.now()/1000);},
       clearModelActions(){morphs.clear();},
       activeModelActions(){return morphs.activeIds(performance.now()/1000);},

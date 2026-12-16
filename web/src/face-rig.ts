@@ -1,6 +1,7 @@
 // 表情预览的动作层：眨眼、皱眉、点头这些不用录，按曲线实时算，叠加在旁路给的嘴型表情上。
 // 对话里她做的动作（reb_main 的 action_trigger）和面板按钮都走这里。
 import {ARKIT_COUNT,ARKIT_INDEX,type ArkitName} from './face-frames.ts';
+import {FaceInertializer} from './face-inertialize.ts';
 import type {AliveDirective,Attention} from './face-perception.ts';
 import type {HeadMotion} from './face-motion.ts';
 import {pickPoolMotion,type MotionPoolKey} from './face-motion-pool.ts';
@@ -60,10 +61,60 @@ export function envelope(t:number,attack:number,hold:number,release:number){
 }
 /** A real blink: closes in ~70 ms, opens slower (~160 ms). */
 export function blinkCurve(t:number){
-  if(t<0||t>0.27)return 0;
-  if(t<0.07)return Math.pow(t/0.07,1.6);
-  if(t<0.11)return 1;
-  return 1-smooth((t-0.11)/0.16);
+  return blinkProfile(t,0.07,0.04,0.16);
+}
+function blinkProfile(t:number,closeS:number,holdS:number,openS:number){
+  if(t<0||t>closeS+holdS+openS)return 0;
+  if(t<closeS)return Math.pow(t/closeS,1.6);
+  if(t<closeS+holdS)return 1;
+  return 1-smooth((t-closeS-holdS)/openS);
+}
+type AutoBlinkKind='full'|'soft'|'double'|'gaze'|'sleepy';
+/** 按生理分布采样自然眨眼间隔：大多数 2.1–4.8 s，夹杂 1.0–1.9 s 短连眨与 4.8–7.2 s 专注凝视。 */
+export function sampleBlinkInterval(
+  random:()=>number,
+  mood?:AliveDirective['idleMood']|null,
+  attention?:Attention,
+):number{
+  const u=Math.min(0.9999,Math.max(0,random()));
+  let sec:number;
+  if(u<0.14)sec=1.0+(u/0.14)*0.9;
+  else if(u<0.84)sec=2.1+Math.pow((u-0.14)/0.7,1.25)*2.7;
+  else sec=4.8+((u-0.84)/0.16)*2.4;
+  if(mood==='sleepy')sec*=1.18;
+  else if(mood==='dreamy')sec*=1.08;
+  else if(attention==='listen'||mood==='curious')sec*=1.12;
+  return sec;
+}
+function makeAutoBlinkClip(kind:AutoBlinkKind,random:()=>number):{name:string;clip:Clip}{
+  const r=()=>random();
+  const asym=(r()*2-1)*0.005;  // 左右眼睑 ±5 ms 极细微生理不同步，打破机械镜像感且不会显得像眨单眼
+  const asymAmp=(r()*2-1)*0.018;
+  if(kind==='double'){
+    const close1=0.058+r()*0.018,hold1=0.024+r()*0.018,open1=0.125+r()*0.035;
+    const gap=0.22+r()*0.055;
+    const close2=0.06+r()*0.018,hold2=0.026+r()*0.018,open2=0.145+r()*0.04;
+    const amp1=0.92+r()*0.08,amp2=amp1*(0.82+r()*0.14);
+    const duration=gap+close2+hold2+open2+Math.abs(asym)+0.01;
+    return {name:'double_blink',clip:{duration,pose:t=>{
+      const l=Math.max(amp1*blinkProfile(t,close1,hold1,open1),amp2*blinkProfile(t-gap,close2,hold2,open2));
+      const rr=Math.max(amp1*blinkProfile(t-asym,close1,hold1,open1),amp2*blinkProfile(t-gap-asym,close2,hold2,open2));
+      const peak=Math.max(l,rr);
+      return {weights:{eyeBlinkLeft:Math.min(1,l),eyeBlinkRight:Math.min(1,rr),
+        eyeSquintLeft:peak*0.09,eyeSquintRight:peak*0.09}};
+    }}};
+  }
+  const closeS=kind==='sleepy'?0.088+r()*0.034:kind==='soft'?0.052+r()*0.018:kind==='gaze'?0.05+r()*0.016:0.058+r()*0.024;
+  const holdS=kind==='sleepy'?0.055+r()*0.038:kind==='soft'?0.014+r()*0.016:kind==='gaze'?0.02+r()*0.016:0.026+r()*0.022;
+  const openS=kind==='sleepy'?0.195+r()*0.085:kind==='soft'?0.105+r()*0.045:kind==='gaze'?0.115+r()*0.04:0.138+r()*0.068;
+  const amp=kind==='soft'?0.58+r()*0.22:kind==='gaze'?0.82+r()*0.16:0.93+r()*0.07;
+  const duration=closeS+holdS+openS+Math.abs(asym)+0.01;
+  return {name:'blink',clip:{duration,pose:t=>{
+    const l=Math.min(1,Math.max(0,(amp+asymAmp)*blinkProfile(t,closeS,holdS,openS)));
+    const rr=Math.min(1,Math.max(0,(amp-asymAmp)*blinkProfile(t-asym,closeS,holdS,openS)));
+    const squint=Math.max(l,rr)*(kind==='sleepy'?0.16:0.10);
+    return {weights:{eyeBlinkLeft:l,eyeBlinkRight:rr,eyeSquintLeft:squint,eyeSquintRight:squint}};
+  }}};
 }
 const scale=(weights:Weights,k:number):Weights=>Object.fromEntries(
   Object.entries(weights).map(([name,value])=>[name,(value??0)*k])) as Weights;
@@ -121,12 +172,23 @@ const CLIPS:Record<string,Clip>={
     head:{pitch:0.17*envelope(t,0.14,0.06,0.23)-0.045*envelope(t-0.32,0.11,0.02,0.17)},
   })},
   listen_brow:held(0.55,{browInnerUp:0.28,...both('browOuterUp',0.18),...both('eyeWide',0.12)},{},0.11,0.31),
+  // D3 只选择听者表情。点头时机仍由 MaAI 决定，保留真实注视方向。
+  listen_joy:held(1.35,{...both('mouthSmile',0.62),...both('cheekSquint',0.55),
+    ...both('eyeSquint',0.25)},{},0.21,0.48),
+  listen_care:held(1.55,{browInnerUp:0.75,...both('mouthFrown',0.43),
+    ...both('eyeSquint',0.16)},{roll:0.055},0.24,0.52),
   // 说话节拍：一句开头、重读的字上眉毛一挑、头轻点一下（像真人说话那样）
   beat_nod:{duration:0.45,pose:t=>{
     const k=Math.sin(Math.PI*Math.min(1,t/0.45));
     return {weights:{browInnerUp:0.3*k,...both('browOuterUp',0.25*k)},head:{pitch:0.07*k}};
   }},
   brow_flash:held(0.6,{browInnerUp:0.55,...both('browOuterUp',0.5),...both('eyeWide',0.15)},{},0.12,0.3),
+  // 待机面部微循环池（绝不占用 jawOpen / mouthPucker，不干说话口型；唤醒/说话立即平滑让位）
+  idle_exhale:held(2.7,{...both('eyeSquint',0.12),...both('eyeBlink',0.22),browInnerUp:0.08,...both('mouthPress',0.07)},{pitch:0.032},0.55,0.85),
+  idle_lip_press:held(2.3,{...both('mouthPress',0.22),...both('mouthDimple',0.12),browInnerUp:0.14,browDownLeft:0.07},{roll:0.038},0.4,0.7),
+  idle_soft_smile:held(2.9,{...both('mouthSmile',0.26),...both('cheekSquint',0.20),...both('eyeSquint',0.10),...both('mouthDimple',0.12)},{roll:-0.028},0.55,0.9),
+  idle_curious_brow:held(2.0,{browOuterUpRight:0.26,browInnerUp:0.15,...both('eyeWide',0.14)},{roll:-0.042,pitch:-0.025},0.3,0.65),
+  idle_gentle_relax:held(2.5,{browInnerUp:0.16,...both('eyeSquint',0.10),mouthShrugLower:0.10},{pitch:0.024,yaw:0.03},0.5,0.8),
   // 语义情绪起势微姿态（只动眉眼与轻度头颈，绝不改动说话嘴型）
   mood_angry:held(1.5,{...both('browDown',0.55),...both('noseSneer',0.35),...both('eyeSquint',0.3)},{pitch:0.09,roll:-0.06},0.16,0.42),
   mood_empathy:held(1.8,{browInnerUp:0.55,...both('eyeLookDown',0.12)},{pitch:0.08,roll:0.13},0.22,0.5),
@@ -177,7 +239,9 @@ export const ACTION_CLIPS:Record<string,string>={
 };
 
 const BLINK_CHANNELS=new Set([ARKIT_INDEX.eyeBlinkLeft,ARKIT_INDEX.eyeBlinkRight]);
+const IDLE_HABIT_CLIPS=['idle_exhale','idle_lip_press','idle_soft_smile','idle_curious_brow','idle_gentle_relax'] as const;
 const FRAMES_BLINK_S=6;  // speech frames that blinked within this long blink by themselves
+const GAZE_BLINK_COOLDOWN_S=0.9;
 const MAX_ACTIVE=6;
 const SHOWCASE=['smile','surprise','skeptical','frown','sad','shy','laugh'] as const;
 const SHOWCASE_STEP=2.25;
@@ -190,9 +254,9 @@ export class ExpressionLayer{
   private preview:Preview|null=null;
   get previewLabel(){return this.preview?.label??null;}
   get previewKind(){return this.preview?.kind??null;}
-  stopPreview(){this.preview=null;}
-  showExpressions(now:number){this.preview={kind:'showcase',start:now,label:'表情演示'};}
-  showMotion(now:number,label:string,motion:HeadMotion){this.preview={kind:'motion',start:now,label,motion};}
+  stopPreview(){if(this.preview)this.transitionPending=true;this.preview=null;}
+  showExpressions(now:number){this.transitionPending=true;this.preview={kind:'showcase',start:now,label:'表情演示'};}
+  showMotion(now:number,label:string,motion:HeadMotion){this.transitionPending=true;this.preview={kind:'motion',start:now,label,motion};}
   previewGain(now:number){
     if(this.preview?.kind==='gain'){
       this.preview.start=Math.max(this.preview.start,now-0.25);
@@ -221,8 +285,12 @@ export class ExpressionLayer{
   private active:{name:string;clip:Clip;start:number;gain:number;source:TriggerSource;
     owner?:ControlMode;releaseAt?:number}[]=[];
   private nextBlink:number;
+  private lastBlinkAt=-Infinity;
   private nextGaze:number;
   private gaze={x:0,y:0,tx:0,ty:0};
+  private prevGazeTarget={tx:0,ty:0};
+  private prevYawGoal=0;
+  private microGaze={x:0,y:0,nextAt:0};
   private random:()=>number;
   private last:number;
   private quiet=0;
@@ -250,6 +318,11 @@ export class ExpressionLayer{
   private lastReactionId:string|null=null;
   private lastWakeStartedAt=-Infinity;
   private nextIdleMotionAt=0;
+  private nextIdleHabitAt=0;
+  private lastIdleHabit:string|null=null;
+  private inertializer=new FaceInertializer();
+  private transitionPending=false;
+  private lastSig='';
   private headSpring={
     pitch:{pos:0,vel:0},
     yaw:{pos:0,vel:0},
@@ -259,10 +332,13 @@ export class ExpressionLayer{
 
   constructor(now=0,random=Math.random,options?:{idlePatrol?:boolean}){
     this.random=random;this.last=now;
-    this.nextBlink=now+2+random()*2;this.nextGaze=now+1.5+random()*2;
+    this.nextBlink=now+1.8+random()*2.2;
+    this.nextGaze=now+1.4+random()*2.0;
+    this.microGaze.nextAt=now+0.6+random()*0.8;
     this.idlePatrol=Boolean(options?.idlePatrol);
     this.nextPatrol=now+1.2+random()*1.8;
     this.nextIdleMotionAt=now+4.5+random()*4.0;
+    this.nextIdleHabitAt=now+5.2+random()*3.8;
   }
 
   get activePoolLabel(){
@@ -304,22 +380,37 @@ export class ExpressionLayer{
   trigger(name:string,now:number,gain=1,source:TriggerSource='manual',owner?:ControlMode){
     const clip=CLIPS[name];
     if(!clip)return false;
+    return this.pushClip(name,clip,now,gain,source,owner);
+  }
+
+  private pushClip(name:string,clip:Clip,now:number,gain:number,source:TriggerSource,owner?:ControlMode){
     if(source==='auto'&&this.active.some(item=>item.name===name&&item.source!=='auto'&&now-item.start<item.clip.duration))return false;
-    // 连续方向指令只保留最后一个，避免同时向左右转。
+    // 连续方向指令只保留最后一个，避免同时向左右转；并标记结构切换由惯性层平滑衔接。
+    const before=this.active.length;
     this.active=this.active.filter(item=>item.name!==name&&
       !(name.startsWith('look_')&&item.name.startsWith('look_'))).slice(-(MAX_ACTIVE-1));
+    if(this.active.length!==before||source!=='auto')this.transitionPending=true;
     this.active.push({name,clip,start:now,gain,source,owner});
+    if(name.includes('blink'))this.lastBlinkAt=now;
     return true;
   }
 
-  clear(){this.active=[];this.poolMotion=null;this.stopPreview();}
+  private triggerAutoBlink(kind:AutoBlinkKind,now:number,mood?:AliveDirective['idleMood']|null,attention?:Attention){
+    const built=makeAutoBlinkClip(kind,this.random);
+    const ok=this.pushClip(built.name,built.clip,now,1,'auto');
+    if(ok)this.nextBlink=now+sampleBlinkInterval(this.random,mood,attention);
+    return ok;
+  }
+
+  clear(){this.active=[];this.poolMotion=null;this.stopPreview();this.transitionPending=true;}
 
   /** `speaking`: speech frames are driving the face; `gain` makes her own beats as exaggerated as the
    * speech. Optional `directive` connects the reachy_alive perception & idle arbiter cleanly. */
   apply(base:Float32Array,now:number,speaking:boolean,out:Float32Array,gain=1,
     directive?:ExternalAliveDirective):HeadPose{
     // 切换标签页或重载模型后，时间轴按实时时间取帧，头眼只推进一小步。
-    const dt=Math.min(directive?0.08:Infinity,Math.max(0,now-this.last));
+    const rawDt=Math.max(0,now-this.last);
+    const dt=Math.min(directive?0.08:Infinity,rawDt);
     const focus=directive?.attention??'rest';
     const age=directive?.attentionAge??0;
     const motion=directive?.reducedMotion?0.3:1;
@@ -330,9 +421,12 @@ export class ExpressionLayer{
     if(speaking)this.beats(base[ARKIT_INDEX.jawOpen]-base[ARKIT_INDEX.mouthClose],now,dt);
     else{this.quiet=0;this.jaw=0;this.rising=false;}
     if(speaking&&Math.max(base[ARKIT_INDEX.eyeBlinkLeft],base[ARKIT_INDEX.eyeBlinkRight])>0.5)this.framesBlinkAt=now;
-    if(now>=this.nextBlink&&!waking&&(!speaking||now-this.framesBlinkAt>FRAMES_BLINK_S)){
-      this.trigger(this.random()<0.15?'double_blink':'blink',now,0.9+this.random()*0.1,'auto');
-      this.nextBlink=now+2.5+this.random()*2.5;
+    const canAutoBlink=!waking&&(!speaking||now-this.framesBlinkAt>FRAMES_BLINK_S);
+    if(now>=this.nextBlink&&canAutoBlink){
+      const roll=this.random();
+      const moodHint=directive?.idleMood;
+      const kind:AutoBlinkKind=roll<0.14?'double':moodHint==='sleepy'||moodHint==='dreamy'?'sleepy':roll<0.30?'soft':'full';
+      this.triggerAutoBlink(kind,now,moodHint,focus);
     }
     if(directive?.triggerClip&&!speaking){
       if(directive.layer==='reflex'){
@@ -354,6 +448,19 @@ export class ExpressionLayer{
     const patrolling=!previewPose&&!directedTarget&&this.idlePatrol&&!speaking&&!hasManual&&!hasCloud;
     const previousMode=this.lastMode;
     this.lastMode=hasManual?'manual':hasCloud?'cloud':speaking?'speaking':directedLayer??(patrolling?'patrol':'idle');
+
+    // 待机面部微循环池（轻呼气、轻抿唇、发呆浅笑、轻挑眉、舒眉），仅在安静待机/巡视时偶尔触发，绝不干扰对话与感知。
+    const calmIdle=(this.lastMode==='patrol'||this.lastMode==='idle')&&!speaking&&!hasManual&&!hasCloud&&!previewPose&&
+      !directedTarget&&!directive?.reducedMotion;
+    if(calmIdle&&now>=this.nextIdleHabitAt&&!this.active.some(item=>item.name.startsWith('idle_'))){
+      const choices=IDLE_HABIT_CLIPS.filter(id=>id!==this.lastIdleHabit);
+      const picked=choices[Math.min(choices.length-1,Math.floor(this.random()*choices.length))]??IDLE_HABIT_CLIPS[0];
+      this.lastIdleHabit=picked;
+      this.trigger(picked,now,0.85+this.random()*0.25,'auto',this.lastMode);
+      this.nextIdleHabitAt=now+5.5+this.random()*5.0;
+    }else if(!calmIdle&&now>=this.nextIdleHabitAt){
+      this.nextIdleHabitAt=now+4.0+this.random()*3.5;
+    }
 
     // 唤醒先抬眉睁眼，倾听时放松，思考时只短暂移开视线。独立于说话口型。
     const attentive=!speaking&&!hasManual&&!hasCloud&&directedLayer==='social_gaze';
@@ -508,12 +615,59 @@ export class ExpressionLayer{
     if(mood==='curious'){basePitch-=0.10*posture;baseRoll+=0.15*posture;}
     if(mood==='dreamy')baseRoll-=0.145*posture;
     if(mood==='sleepy'){basePitch+=0.17*posture;baseYaw*=0.45;}
+
+    // 转视 / 转头伴随眨眼（Gaze-Shift Blink）：大幅扫视或明显转头时自然带一次轻快眨眼，把视线跳变藏在眨眼里。
+    const gazeJump=Math.hypot(this.gaze.tx-this.prevGazeTarget.tx,this.gaze.ty-this.prevGazeTarget.ty);
+    const yawJump=Math.abs(baseYaw-this.prevYawGoal);
+    const blinkBusy=this.active.some(item=>item.name.includes('blink')||item.name.startsWith('wink_'));
+    if(canAutoBlink&&!blinkBusy&&!hasManual&&!previewPose&&now-this.lastBlinkAt>=GAZE_BLINK_COOLDOWN_S&&
+      (gazeJump>0.24||yawJump>0.18)&&this.random()<0.72){
+      this.triggerAutoBlink('gaze',now,mood,focus);
+    }
+    this.prevGazeTarget.tx=this.gaze.tx;
+    this.prevGazeTarget.ty=this.gaze.ty;
+    this.prevYawGoal=baseYaw;
+
+    // 微眼跳（Microsaccade）：注视驻停时每 0.55–1.55 s 极小幅微调焦距，消除“眼珠冻住”的塑料感。
+    if(now>=this.microGaze.nextAt){
+      const microScale=hasManual||hasCloud?0:speaking?0.45:1;
+      this.microGaze.x=(this.random()*2-1)*0.042*microScale;
+      this.microGaze.y=(this.random()*2-1)*0.024*microScale;
+      this.microGaze.nextAt=now+0.55+this.random()*1.0;
+    }
+
     const eyeOffset=mood==='dreamy'?0.11:mood==='sleepy'?-0.1:0;
-    const follow=1-Math.exp(-dt/0.06);  // a saccade settles in ~0.15 s
+    const targetEyeX=this.gaze.tx+this.microGaze.x;
+    const targetEyeY=this.gaze.ty+eyeOffset+this.microGaze.y;
+    const saccadeDist=Math.hypot(targetEyeX-this.gaze.x,targetEyeY-this.gaze.y);
+    // 大幅眼跳采用更快弹道时间常数（~32 ms），小幅微调平滑收拢（~65 ms）。
+    const eyeTau=saccadeDist>0.12?0.032:0.065;
+    const follow=1-Math.exp(-dt/eyeTau);
     this.last=now;
-    this.gaze.x+=(this.gaze.tx-this.gaze.x)*follow;this.gaze.y+=(this.gaze.ty+eyeOffset-this.gaze.y)*follow;
+    this.gaze.x+=(targetEyeX-this.gaze.x)*follow;this.gaze.y+=(targetEyeY-this.gaze.y)*follow;
     const aside=reaction?.kind==='passer'?(baseYaw>0?-1:1)*cue*0.41:0;
-    addGaze(out,this.gaze.x*motion+aside,this.gaze.y*motion);
+    const eyeX=this.gaze.x*motion+aside;
+    const eyeY=this.gaze.y*motion;
+    addGaze(out,eyeX,eyeY);
+
+    // 视线-眼睑 / 视线-眉毛生理耦合（Eyelid-Gaze & Brow-Gaze Coupling）：
+    // 下视时上眼皮自然略垂（上限 0.22，绝不遮瞳孔或误触发 framesBlink）；上视时微抬眼皮与眉梢。
+    if(!hasManual&&!waking){
+      const coupleScale=speaking?0.45:1;
+      if(eyeY<-0.02){
+        const lidDrop=Math.min(0.22,(-eyeY)*0.58)*motion*coupleScale;
+        out[ARKIT_INDEX.eyeBlinkLeft]=Math.max(out[ARKIT_INDEX.eyeBlinkLeft],lidDrop);
+        out[ARKIT_INDEX.eyeBlinkRight]=Math.max(out[ARKIT_INDEX.eyeBlinkRight],lidDrop);
+      }else if(eyeY>0.03&&!speaking){
+        const lidLift=Math.min(0.18,eyeY*0.42)*motion;
+        const browLift=Math.min(0.14,eyeY*0.30)*motion;
+        out[ARKIT_INDEX.eyeWideLeft]+=lidLift;
+        out[ARKIT_INDEX.eyeWideRight]+=lidLift;
+        out[ARKIT_INDEX.browInnerUp]+=browLift*0.85;
+        out[ARKIT_INDEX.browOuterUpLeft]+=browLift;
+        out[ARKIT_INDEX.browOuterUpRight]+=browLift;
+      }
+    }
     const breathScale=0.85+0.3*(directive?.energy??0.85);
     const goal:HeadPose={
       pitch:(Math.sin(now*0.53)*0.015+Math.sin(now*1.31)*0.006)*breathScale+basePitch,
@@ -562,6 +716,19 @@ export class ExpressionLayer{
       goal.roll+=(pose.head?.roll??0)*amplitude;
     }
     for(let i=0;i<ARKIT_COUNT;i++)out[i]=Math.min(1,Math.max(0,out[i]));
+    // 52 维 ARKit 统一惯性化过渡：任何新动作切入、重触发、状态切变或打断均 C1 平滑衔接；
+    // 稳态流式说话口型零延迟直通，实时拖动强度滑块直接跟手。
+    const sig=`${this.lastMode}|${speaking?1:0}|${this.preview?.kind??''}|${this.active.map(a=>`${a.name}@${a.start}`).join(',')}`;
+    const transition=this.transitionPending||(this.lastSig!==''&&sig!==this.lastSig);
+    this.transitionPending=false;
+    this.lastSig=sig;
+    const filterDt=rawDt>0.25?rawDt:dt;
+    this.inertializer.step(out,filterDt,out,{
+      transition,
+      speaking,
+      base,
+      bypass:this.preview?.kind==='gain',
+    });
     // 减少动效也缩放目标，不直接缩放当前姿态，避免切换偏好时瞬移。
     const omega=this.preview?.motion?14:patrolling?(now<this.returningUntil?4:2.8):directedLayer==='social_gaze'?3.6+waking*3.2:full?9:6.2;
     const maxSpeed=patrolling?0.75:directedLayer==='social_gaze'?1.25:2.0;

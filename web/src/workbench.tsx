@@ -257,7 +257,7 @@ export function Workbench(){
   const [memoryOpen,setMemoryOpen]=useState(false);
   const [actionOpen,setActionOpen]=useState(false);
   const [faceOpen,setFaceOpen]=useState(false);
-  const faceFiles=useRef<{files:File[];model:File|null}>({files:[],model:null});
+  const faceFiles=useRef<import('./local-avatar').Selection>({files:[],model:null});
   const [eventsOpen,setEventsOpen]=useState(false);
   const [preferenceOpen,setPreferenceOpen]=useState(false);
   const [micActive,setMicActive]=useState(false);
@@ -288,6 +288,7 @@ export function Workbench(){
   const [pendingAsr,setPendingAsr]=useState('');
   const [ambientPreview,setAmbientPreview]=useState('');
   const [asrStage,setAsrStage]=useState<'idle'|'speech'|'finalizing'>('idle');
+  const [listeningSeq,setListeningSeq]=useState<number|null>(null);
   const [firstAsrDeltaMs,setFirstAsrDeltaMs]=useState<number|null>(null);
   const [finalTranscript,setFinalTranscript]=useState<{turnId:string;text:string}|null>(null);
   const [ambient,setAmbient]=useState<string[]>([]);
@@ -545,7 +546,7 @@ export function Workbench(){
 
   useEffect(()=>{
     setRealtimeEvents([]);setLiveTurn(null);setLiveText('');setPreviewTranscript('');
-    setPendingAsr('');setAmbientPreview('');setAsrStage('idle');setFirstAsrDeltaMs(null);
+    setPendingAsr('');setAmbientPreview('');setAsrStage('idle');setFirstAsrDeltaMs(null);setListeningSeq(null);
     setFinalTranscript(null);setAmbient([]);setDecisions([]);setLastFirstText(null);eventCursor.current=0;
     followLatest.current=true;
     setShowJump(false);
@@ -603,12 +604,15 @@ export function Workbench(){
               setShowJump(false);
             }
             if(item.kind==='speech.started'){
+              setListeningSeq(null);
               setAsrStage('speech');setPreviewTranscript('');setAmbientPreview('');
               setPendingAsr('');setFirstAsrDeltaMs(null);
             }
             if(item.kind==='speech.stopped')setAsrStage('finalizing');
             if(item.kind==='transcript.first_delta')setFirstAsrDeltaMs(item.after_speech_ms??null);
             if(item.kind==='transcript.delta'){
+              // Only send a sequence number. The backend validates the current audio turn and ASR prefix.
+              setListeningSeq(((item.text??'')+(item.stash??'')).trim().length>=8?item.seq:null);
               setPreviewTranscript((item.text??'')+(item.stash??''));
               setAsrStage('speech');
             }
@@ -951,6 +955,8 @@ export function Workbench(){
         {faceOpen?<Suspense fallback={<div role="status">加载表情预览…</div>}><FacePreview key={'face:'+robotId+'\u0000'+(route?.room_id??'')+'\u0000'+(session?.generation??'none')}
           roomId={route?.room_id} urls={route?.urls} selection={faceFiles}
           faceConfig={health?.face_preview}
+          d3Ready={!!realtime?.decision?.d3?.ready}
+          listeningSeq={asrStage==='speech'?listeningSeq:null}
           energyPct={innerLife.energyPct}
           cloudEmotion={speech?.mixed_last_run?.tag??(speech?.speech_style?.emotion&&speech.speech_style.emotion!=='neutral'?speech.speech_style.emotion:null)}
           robotId={robotId} generation={session?.generation} statusRevision={podStatusRevision}

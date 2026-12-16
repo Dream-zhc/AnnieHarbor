@@ -254,3 +254,88 @@ def test_prefer_in_config_decides_whether_d3_is_contacted():
     assert d3_options({"prefer": "d3"}, {})["d3_url"] is None  # not configured: as before
     with pytest.raises(ValueError):
         d3_options({"prefer": "qwen"}, env)
+
+
+def test_listening_preview_scoped_stable_text_only_and_no_actuation(tmp_path):
+    import time
+
+    async def body(_rt, client):
+        client.d3 = ready_route()
+        calls = []
+
+        async def ask(state, questions, *, timeout):
+            calls.append((state, questions, timeout))
+            return {"listen": {"choice": "joy", "confidence": 0.95}}
+
+        client.d3.client.ask = ask
+        client.speech_active = True
+        client.pending_audio_item_id = "i1"
+        client.last_provider_speech_ms = int(time.time() * 1000) - 2000
+        client.publish("transcript.delta", text="我终于收到录取通知书了", stash="未确认内容", item_id="i1")
+        generation, seq = client.robot.generation, client.sequence
+        preview = client.preview_listening_expression
+        assert (await preview(seq, generation + 1))["status"] == "stale"
+        assert (await preview(seq - 1, generation))["status"] == "stale"
+        assert (await preview(seq, generation))["cue"] == "joy"
+        assert (await preview(seq, generation))["status"] == "cooldown"
+        assert len(calls) == 1 and calls[0][0] == {"当前用户的话": "我终于收到录取通知书了"}
+        assert client.sequence == seq and not client.turn_id and client.speech_active
+        client._listening_preview_after = 0
+
+        async def stopped(*args, **kwargs):
+            client.speech_active = False
+            return {"listen": {"choice": "care", "confidence": 0.99}}
+
+        client.d3.client.ask = stopped
+        assert (await preview(seq, generation))["status"] == "stale"
+        client.d3.ready = False
+        assert (await preview(seq, generation))["status"] == "offline"
+    live(tmp_path, body)
+
+
+def test_listening_preview_abstains_on_uncertain_or_non_visual_decisions():
+    from annie_brain.decision_policy import listening_expression
+
+    for cue in ("care", "joy"):
+        assert listening_expression({"choice": cue, "confidence": 0.79}) == "wait"
+        assert listening_expression({"choice": cue, "confidence": 0.9}) == cue
+    for reply in (None, {}, {"choice": "joy", "confidence": True},
+                  {"choice": "speak", "confidence": 1.0}):
+        assert listening_expression(reply) == "wait"
+
+
+def test_listening_text_considers_only_repeated_draft_and_vetoes_a_reversal():
+    from annie_brain.decision_policy import listening_text
+
+    first = {"text": "我", "stash": "终于拿到了第一名", "ts_ms": 100}
+    update = {"text": "我终于", "stash": "拿到了第一名，今晚庆祝", "ts_ms": 730}
+    assert listening_text(first, None) == "我"
+    assert listening_text(update, first) == "我终于拿到了第一名"
+    assert listening_text({**update, "ts_ms": 112}, first) == "我终于"
+    assert listening_text({**update, "ts_ms": 2800}, first) == "我终于"
+    assert listening_text({**update, "stash": "拿到了第一名，不过"}, first) == ""
+    assert listening_text({**update, "stash": "拿到了第三名"}, first) == "我终于拿到了第"
+
+
+def test_newer_draft_or_a_stopped_turn_cancels_the_previous_d3_result(tmp_path):
+    import time
+
+    async def body(_rt, client):
+        client.d3 = ready_route()
+        client.speech_active = True
+        client.pending_audio_item_id = "new"
+        client.last_provider_speech_ms = int(time.time() * 1000) - 2000
+        partial = {"item_id": "new", "text": "我今天终于拿到了第一名"}
+        client.publish("transcript.delta", **partial)
+
+        async def ask(*args, **kwargs):
+            client.publish("transcript.delta", **partial, stash="，其实是倒数第一")
+            return {"listen": {"choice": "joy", "confidence": 0.98}}
+
+        client.d3.client.ask = ask
+        preview = client.preview_listening_expression
+        assert (await preview(client.sequence, client.robot.generation))["status"] == "stale"
+        client.last_provider_stopped_ms = int(time.time() * 1000)
+        assert (await preview(client.sequence, client.robot.generation))["status"] == "stale"
+
+    live(tmp_path, body)

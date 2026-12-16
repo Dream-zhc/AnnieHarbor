@@ -12,7 +12,15 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .local_avatar import avatar_router
+
 logger = logging.getLogger(__name__)
+
+
+class ListeningPreviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seq: int = Field(gt=0)
+    generation: int = Field(ge=0)
 
 
 class TurnInput(BaseModel):
@@ -178,6 +186,7 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
             await runtime.close()
 
     app = FastAPI(title="Annie Harbor — Phase 3 Session Control", lifespan=lifespan)
+    app.include_router(avatar_router(dashboard_dir.parent.parent))
 
     @app.middleware("http")
     async def same_origin_mutations(request: Request, call_next):
@@ -443,6 +452,14 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
             "wakeword": (client.wake.snapshot() if client and client.wake
                          else {"enabled": False}),
         }
+
+    @app.post("/api/robots/{robot_id}/realtime/listening-expression")
+    async def listening_expression(robot_id: str, body: ListeningPreviewInput):
+        require_robot(robot_id)
+        client = runtime.realtime.get(robot_id)
+        if not client:
+            return {"status": "offline"}
+        return await client.preview_listening_expression(body.seq, body.generation)
 
     @app.get("/api/robots/{robot_id}/diagnostics")
     async def realtime_diagnostics(robot_id: str):

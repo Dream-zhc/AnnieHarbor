@@ -129,3 +129,82 @@ export class ServoHistory{
 
   clear(){this.head=0;this.filled=0;this.lastSampleMs=-Infinity;}
 }
+
+/** 30 Hz 双轨环形缓存：同时记录「发往嵌入式的目标值」与「嵌入式回传的实测/影子值」（NaN 表示当前无回传）。 */
+export class DualTrackHistory{
+  readonly capacity:number;
+  readonly channels:number;
+  private targets:Float32Array;
+  private actuals:Float32Array;
+  private head=0;
+  private filled=0;
+  private lastSampleMs=-Infinity;
+
+  constructor(channels=SERVO_COUNT,capacity=150){
+    this.channels=Math.max(1,channels);
+    this.capacity=Math.max(16,capacity);
+    this.targets=new Float32Array(this.capacity*this.channels);
+    this.actuals=new Float32Array(this.capacity*this.channels);
+    this.actuals.fill(Number.NaN);
+  }
+
+  get length(){return this.filled;}
+
+  record(targetValues:ArrayLike<number>,actualValues:ArrayLike<number>|null,nowMs:number,minStepMs=33):boolean{
+    if(nowMs-this.lastSampleMs<minStepMs)return false;
+    this.lastSampleMs=nowMs;
+    const offset=this.head*this.channels;
+    for(let i=0;i<this.channels;i++){
+      this.targets[offset+i]=targetValues[i]??0;
+      this.actuals[offset+i]=actualValues&&Number.isFinite(actualValues[i])?actualValues[i]:Number.NaN;
+    }
+    this.head=(this.head+1)%this.capacity;
+    if(this.filled<this.capacity)this.filled++;
+    return true;
+  }
+
+  targetAt(ageIndex:number,channelIndex:number):number{
+    if(ageIndex<0||ageIndex>=this.filled)return 0;
+    const start=this.filled<this.capacity?0:this.head;
+    const slot=(start+ageIndex)%this.capacity;
+    return this.targets[slot*this.channels+channelIndex];
+  }
+
+  actualAt(ageIndex:number,channelIndex:number):number{
+    if(ageIndex<0||ageIndex>=this.filled)return Number.NaN;
+    const start=this.filled<this.capacity?0:this.head;
+    const slot=(start+ageIndex)%this.capacity;
+    return this.actuals[slot*this.channels+channelIndex];
+  }
+
+  clear(){
+    this.head=0;this.filled=0;this.lastSampleMs=-Infinity;
+    this.actuals.fill(Number.NaN);
+  }
+}
+
+/** 将协议坐标系下的颈部角度与关节回传值投影到与 SERVO_CHANNELS 同序的归一化数组（供双轨示波器叠加对比）。 */
+export function sampleActualJointsToChannels(
+  joints:Record<string,number>,
+  out:Float32Array=new Float32Array(SERVO_COUNT),
+):Float32Array{
+  out.fill(Number.NaN);
+  const maxYawDeg=NECK_LIMITS.yaw*RAD_TO_DEG;
+  const maxPitchDeg=NECK_LIMITS.pitch*RAD_TO_DEG;
+  const maxRollDeg=NECK_LIMITS.roll*RAD_TO_DEG;
+  if(Number.isFinite(joints.neck_yaw))out[0]=clamp(joints.neck_yaw/maxYawDeg,-1,1);
+  // SERVO_CHANNELS[1] follows internal HeadPose.pitch (+down); protocol neck_pitch is (+up)
+  if(Number.isFinite(joints.neck_pitch))out[1]=clamp(-joints.neck_pitch/maxPitchDeg,-1,1);
+  // SERVO_CHANNELS[2] follows internal HeadPose.roll (+left shoulder); protocol neck_roll is (+right shoulder)
+  if(Number.isFinite(joints.neck_roll))out[2]=clamp(-joints.neck_roll/maxRollDeg,-1,1);
+  if(Number.isFinite(joints.eye_x))out[3]=clamp(joints.eye_x,-1,1);
+  if(Number.isFinite(joints.eye_y))out[4]=clamp(joints.eye_y,-1,1);
+  if(Number.isFinite(joints.eyelid_l))out[5]=unit(joints.eyelid_l);
+  if(Number.isFinite(joints.eyelid_r))out[6]=unit(joints.eyelid_r);
+  if(Number.isFinite(joints.brow_l))out[7]=clamp(joints.brow_l,-1,1);
+  if(Number.isFinite(joints.brow_r))out[8]=clamp(joints.brow_r,-1,1);
+  if(Number.isFinite(joints.jaw_open))out[9]=unit(joints.jaw_open);
+  if(Number.isFinite(joints.mouth_smile))out[10]=clamp(joints.mouth_smile,-1,1);
+  if(Number.isFinite(joints.lip_pucker))out[11]=unit(joints.lip_pucker);
+  return out;
+}

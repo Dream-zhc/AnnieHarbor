@@ -89,6 +89,7 @@ class EventPolicy:
     habit_quiet_ms: int = 120_000
     habit: dict = field(default_factory=dict)
     body_recent: deque = field(default_factory=lambda: deque(maxlen=16))
+    _charges: OrderedDict = field(default_factory=OrderedDict)
 
     def snapshot(self, now_ms: int):
         self._prune(now_ms)
@@ -107,6 +108,33 @@ class EventPolicy:
         for key in [key for key, seen in self.habit.items()
                     if now_ms - seen["last_ms"] >= self.habit_quiet_ms]:
             self.habit.pop(key, None)
+
+    def confirm_submitted(self, row: dict):
+        self._charges.pop(id(row), None)
+
+    def release_unsubmitted(self, row: dict):
+        """Undo habituation / cooldown charges for a queued event that never spoke."""
+        charge = self._charges.pop(id(row), None)
+        if not charge:
+            return
+        habit_key = charge.get("habit_key")
+        if habit_key is not None and habit_key in self.habit:
+            seen = self.habit[habit_key]
+            if seen["count"] <= 1:
+                self.habit.pop(habit_key, None)
+            else:
+                seen["count"] -= 1
+        body_entry = charge.get("body_entry")
+        if body_entry is not None:
+            try:
+                self.body_recent.remove(body_entry)
+            except ValueError:
+                pass
+        cooldown = charge.get("cooldown")
+        if cooldown is not None:
+            cooldown_key, cooldown_until = cooldown
+            if self.cooldown.get(cooldown_key) == cooldown_until:
+                self.cooldown.pop(cooldown_key, None)
 
     def _habituated(self, stimulus, now_ms, *, strong=False):
         """The first time "fresh", the next "brief", then "silent" until a quiet gap."""
@@ -153,6 +181,7 @@ class EventPolicy:
 
         decision = "dropped" if reason else "context_only"
         prompt = stimulus = None
+        charge = {}
         if not reason and event.kind in {"sensor.touch", "sensor.pressure", "sensor.gas"}:
             # Touch/pressure 1-5 and gas 1 always get a reply (V1 behavior);
             # level 0 is a release that only updates context and re-arms.
@@ -171,9 +200,11 @@ class EventPolicy:
             else:
                 gas = event.kind == "sensor.gas"
                 stimulus = "gas" if gas else "body"
-                burst = "" if gas else self._body_burst(touch_phrase(event.payload)[0] or "身上", now_ms)
+                part = None if gas else (touch_phrase(event.payload)[0] or "身上")
+                burst = "" if gas else self._body_burst(part, now_ms)
+                habit_key = ("gas",) if gas else ("body", touch_phrase(event.payload)[0] or "")
                 habit = self._habituated(
-                    ("gas",) if gas else ("body", touch_phrase(event.payload)[0] or ""), now_ms,
+                    habit_key, now_ms,
                     strong=not gas and level >= STRONG_LEVEL)
                 if habit == "silent":
                     decision, reason = "habituated", "habituated"
@@ -181,6 +212,10 @@ class EventPolicy:
                     decision = "need_response"
                     prompt = ((GAS_PROMPT if gas else _body_prompt(event.payload))
                               + burst + (BRIEF_AGAIN if habit == "brief" else ""))
+                    if self.habituation:
+                        charge["habit_key"] = habit_key
+                        if not gas:
+                            charge["body_entry"] = (now_ms, part)
         elif not reason and event.kind == "sensor.radar":
             # Embedded already decided the person is too close. Reply once,
             # then ignore repeats until the cooldown so a held trigger cannot spam.
@@ -189,12 +224,16 @@ class EventPolicy:
             else:
                 stimulus = "radar"
                 habit = self._habituated(("radar",), now_ms)
+                cooldown_until = now_ms + 15_000
                 if habit == "silent":
                     decision, reason = "habituated", "habituated"
                 else:
                     decision = "need_response"
                     prompt = RADAR_PROMPT + (BRIEF_AGAIN if habit == "brief" else "")
-                self.cooldown[key] = now_ms + 15_000
+                    charge["cooldown"] = (key, cooldown_until)
+                    if self.habituation:
+                        charge["habit_key"] = ("radar",)
+                self.cooldown[key] = cooldown_until
         elif not reason and event.kind == "vision.known_arrival":
             # A face the vision side recognised and the runtime saw arrive and
             # stay. Gestures (waving) stay context only, by user decision.
@@ -213,7 +252,9 @@ class EventPolicy:
                     "话从你这边起头，说你看到TA的第一反应，不问TA最近怎么样。"
                     "不要提摄像头、识别或画面，不要复述这段说明，不要执行物理动作。"
                 )
-                self.cooldown[greet_key] = now_ms + self.greet_cooldown_ms
+                cooldown_until = now_ms + self.greet_cooldown_ms
+                self.cooldown[greet_key] = cooldown_until
+                charge["cooldown"] = (greet_key, cooldown_until)
         elif not reason and event.kind == "vision.face_registered":
             # The person asked to be remembered and is waiting for the answer.
             name = str(event.payload.get("name") or "").strip()
@@ -290,4 +331,8 @@ class EventPolicy:
             ),
         }
         self.history.append(row)
+        if charge:
+            self._charges[id(row)] = charge
+            if len(self._charges) > 64:
+                self._charges.popitem(last=False)
         return row

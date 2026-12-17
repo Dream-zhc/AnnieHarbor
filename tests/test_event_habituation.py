@@ -147,3 +147,124 @@ def test_the_quiet_reaction_is_allowed_awake_spaced_and_never_over_her_voice():
         await asyncio.gather(*motions.tasks)
         assert len(rt.actions.performed) == 2 and motions.stats["a"]["quiet"] == 2
     asyncio.run(run())
+
+
+def test_expired_queued_events_do_not_consume_habituation_or_cooldown():
+    async def run():
+        identity = {"chat_id": "c", "persona_id": "annie", "session_epoch": 1, "generation": 1}
+        submitted = []
+
+        class BusyClient(Client):
+            ready = True
+            speech_active = True
+            turn_id = None
+            response_id = None
+            speech = None
+            _last_conversation_activity_t = 0.0
+
+            async def submit_text(self, text, **_):
+                submitted.append(text)
+                return {"turn_id": f"t-{len(submitted)}"}
+
+        coordinator = SimpleNamespace(
+            event_block_reason=lambda *, model_busy, playback_active: (
+                "model_busy" if model_busy else "playback_active" if playback_active else None
+            ),
+        )
+        client = BusyClient()
+        rt = SimpleNamespace(
+            robots={"a": SimpleNamespace(session_state=lambda: dict(identity),
+                                         coordinator=coordinator)},
+            realtime={"a": client}, started=True,
+        )
+        service = EventService(rt, habituation=True, greet_cooldown_ms=30 * 60_000)
+        try:
+            # Two touches expire while the model is busy: neither spoke, so
+            # neither should burn habituation toward silence.
+            for _ in range(2):
+                row = service.route("a", NormalizedEvent("sensor.pressure",
+                                                         {"id": 1, "name": "额头", "level": 2},
+                                                         ttl_ms=40), "verified:a")
+                assert row["decision"] == "need_response"
+                await asyncio.sleep(0.08)
+                assert row["status"] == "expired"
+                service.policies["a"].held.clear()
+            client.speech_active = False
+            fresh = service.route("a", NormalizedEvent("sensor.pressure",
+                                                       {"id": 1, "name": "额头", "level": 2},
+                                                       ttl_ms=5000), "verified:a")
+            assert fresh["decision"] == "need_response" and BRIEF_AGAIN not in fresh["prompt"]
+            for _ in range(50):
+                if fresh["status"] == "submitted_unknown":
+                    break
+                await asyncio.sleep(0.01)
+            assert fresh["status"] == "submitted_unknown" and len(submitted) == 1
+
+            # An expired known-person greeting must not lock out the 30-min cooldown.
+            client.speech_active = True
+            missed = service.route("a", NormalizedEvent("vision.known_arrival",
+                                                        {"id": "p1", "name": "张三"},
+                                                        ttl_ms=40), "verified:a")
+            assert missed["decision"] == "need_response"
+            await asyncio.sleep(0.08)
+            assert missed["status"] == "expired"
+            client.speech_active = False
+            again = service.route("a", NormalizedEvent("vision.known_arrival",
+                                                       {"id": "p1", "name": "张三"},
+                                                       ttl_ms=5000), "verified:a")
+            assert again["decision"] == "need_response"
+            for _ in range(50):
+                if again["status"] == "submitted_unknown":
+                    break
+                await asyncio.sleep(0.01)
+            assert again["status"] == "submitted_unknown" and len(submitted) == 2
+        finally:
+            await service.close()
+    asyncio.run(run())
+
+
+def test_playback_active_timer_unblocks_queued_touch_before_ttl():
+    async def run():
+        identity = {"chat_id": "c", "persona_id": "annie", "session_epoch": 1, "generation": 1}
+        playing = {"active": True}
+        submitted = []
+
+        class PlayingClient(Client):
+            ready = True
+            speech_active = False
+            turn_id = None
+            response_id = None
+            speech = SimpleNamespace(output_active=lambda: playing["active"])
+            _last_conversation_activity_t = 0.0
+
+            async def submit_text(self, text, **_):
+                submitted.append(text)
+                return {"turn_id": "t-1"}
+
+        coordinator = SimpleNamespace(
+            event_block_reason=lambda *, model_busy, playback_active: (
+                "model_busy" if model_busy else "playback_active" if playback_active else None
+            ),
+        )
+        rt = SimpleNamespace(
+            robots={"a": SimpleNamespace(session_state=lambda: dict(identity),
+                                         coordinator=coordinator)},
+            realtime={"a": PlayingClient()}, started=True,
+        )
+        service = EventService(rt)
+        try:
+            row = service.route("a", NormalizedEvent("sensor.pressure",
+                                                     {"id": 1, "name": "额头", "level": 2},
+                                                     ttl_ms=5000), "verified:a")
+            await asyncio.sleep(0.05)
+            assert row["status"] == "waiting" and row["reason"] == "playback_active"
+            # Playback clears by timeout (no drained event emitted): _drain still delivers.
+            playing["active"] = False
+            for _ in range(100):
+                if row["status"] == "submitted_unknown":
+                    break
+                await asyncio.sleep(0.02)
+            assert row["status"] == "submitted_unknown" and len(submitted) == 1
+        finally:
+            await service.close()
+    asyncio.run(run())

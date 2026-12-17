@@ -726,6 +726,74 @@ class RealtimeIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resume["turn_id"], hold["turn_id"])
         self.assertFalse(any(event["kind"].startswith("playback.") for event in other.events))
 
+    async def test_no_wake_gate_ignores_late_final_of_invalid_turn(self):
+        # 12-17 small head: smart_turn dropped side talk, its final ASR arrived 0.1 s
+        # later and opened a turn the provider never answered; touches waited behind it.
+        client = self.runtime.realtime["annie-a"]
+        self.assertIsNone(client.wake)
+        generation = client.robot.generation
+        await client.handle({"type": "input_audio_buffer.speech_started",
+                             "item_id": "side-talk"}, generation)
+        await client.handle({"type": "input_audio_buffer.speech_stopped",
+                             "item_id": "side-talk", "reason": "turn_invalid"}, generation)
+        self.assertIsNone(client.pending_audio_item_id)
+        await client.handle({"type": "conversation.item.input_audio_transcription.completed",
+                             "item_id": "side-talk", "transcript": "电机劲不够，换那个"},
+                            generation)
+        self.assertIsNone(client.turn_id)
+        self.assertFalse(client.speech_active)
+        # Even a named non-substantive turn_invalid ("小安妮。") that enters
+        # recoverable=True and is declined by _hold_dropped_call must not open a zombie turn.
+        await client.handle({"type": "input_audio_buffer.speech_started",
+                             "item_id": "bare-call"}, generation)
+        await client.handle({"type": "conversation.item.input_audio_transcription.delta",
+                             "item_id": "bare-call", "text": "小安妮", "stash": ""}, generation)
+        await client.handle({"type": "input_audio_buffer.speech_stopped",
+                             "item_id": "bare-call", "reason": "turn_invalid"}, generation)
+        await client.handle({"type": "conversation.item.input_audio_transcription.completed",
+                             "item_id": "bare-call", "transcript": "小安妮。"}, generation)
+        self.assertIsNone(client.turn_id)
+        self.assertFalse(client.speech_active)
+        self.assertIsNone(client.pending_audio_item_id)
+        # The next real utterance still opens its own turn.
+        await client.handle({"type": "input_audio_buffer.speech_started",
+                             "item_id": "question"}, generation)
+        await client.handle({"type": "input_audio_buffer.speech_stopped",
+                             "item_id": "question"}, generation)
+        await client.handle({"type": "conversation.item.input_audio_transcription.completed",
+                             "item_id": "question", "transcript": "今天天气怎么样"},
+                            generation)
+        self.assertIsNotNone(client.turn_id)
+
+    async def test_event_activity_wakes_when_discarded_speech_clears_busy(self):
+        client = self.runtime.realtime["annie-a"]
+        woken = []
+        client.event_activity = lambda: woken.append(True)
+        for kind in ("transcript.ignored", "transcript.ambient", "transcript.dropped",
+                     "wakeword.transcript_ignored"):
+            before = len(woken)
+            client.publish(kind, text="x")
+            self.assertEqual(len(woken), before + 1, kind)
+
+    async def test_turn_never_answered_by_provider_is_released(self):
+        client = self.runtime.realtime["annie-a"]
+        client._create_turn("没人回答的话", audio=True)
+        self.assertFalse(client._unanswered_turn_due())  # just opened
+        client.began -= 60
+        client.response_id = "resp-live"
+        self.assertFalse(client._unanswered_turn_due())  # a reply is under way
+        client.response_id = None
+        self.assertTrue(client._unanswered_turn_due())
+        # Any provider event wakes the receive loop, which checks before waiting again.
+        await client.socket.inbound.put({"type": "rate_limits.updated"})
+        for _ in range(200):
+            if client.turn_id is None:
+                break
+            await asyncio.sleep(0.02)
+        self.assertIsNone(client.turn_id)
+        done = [event for event in client.events if event["kind"] == "turn.done"]
+        self.assertEqual(done[-1]["cancel_source"], "no_provider_response")
+
     async def test_ambient_only_outcome_resumes_held_audio_without_new_reply(self):
         client = self.runtime.realtime["annie-a"]
         other = self.runtime.realtime["annie-b"]

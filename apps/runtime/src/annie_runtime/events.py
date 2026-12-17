@@ -100,11 +100,13 @@ class EventService:
     async def _drain(self, robot_id):
         pending, wakeup = self.pending[robot_id], self.wakeups[robot_id]
         robot = self.runtime.robots[robot_id]
+        policy = self.policies[robot_id]
         while self.runtime.started and pending:
             row = pending[0]
             now_ms = time.time_ns() // 1_000_000
             if row["expires_at_ms"] <= now_ms:
                 pending.popleft()
+                policy.release_unsubmitted(row)
                 row.update(status="expired", reason="ttl_expired")
                 self._publish(robot_id, row)
                 self._notify_emotion(robot_id, row)
@@ -112,6 +114,7 @@ class EventService:
             if any(row[k] != robot.session_state()[k] for k in
                    ("chat_id", "persona_id", "session_epoch", "generation")):
                 pending.popleft()
+                policy.release_unsubmitted(row)
                 row.update(status="dropped", reason="session_changed")
                 self._publish(robot_id, row)
                 self._notify_emotion(robot_id, row)
@@ -143,17 +146,23 @@ class EventService:
                         source="external", expected_identity=row,
                         listen_after=bool(row.get("listen_after")),
                     )
+                    policy.confirm_submitted(row)
                     row.update(status="submitted_unknown", turn_id=result["turn_id"])
                 except Exception as exc:
+                    policy.release_unsubmitted(row)
                     row.update(status="failed", reason=type(exc).__name__)
                 self._publish(robot_id, row)
                 self._notify_emotion(robot_id, row)
                 continue
+            prev = (row.get("status"), row.get("reason"))
             row.update(status="waiting", reason=blocked)
-            self._publish(robot_id, row)
+            if prev != ("waiting", blocked):
+                self._publish(robot_id, row)
             wakeup.clear()
+            remaining = max(0.0, (row["expires_at_ms"] - now_ms) / 1000)
+            wait_s = min(remaining, 0.5) if blocked in {"playback_active", "conversation_active"} else remaining
             try:
-                await asyncio.wait_for(wakeup.wait(), (row["expires_at_ms"]-now_ms)/1000)
+                await asyncio.wait_for(wakeup.wait(), wait_s)
             except asyncio.TimeoutError:
                 pass
 

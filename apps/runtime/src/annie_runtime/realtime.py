@@ -106,6 +106,8 @@ logger = logging.getLogger(__name__)
 AMBIENT_FILLER = re.compile(r"^[\s嗯啊呃哦唔诶额哎呀哈呵噢,.，。!?！？~～…]+$")
 IDLE_SESSION_GAP_SECONDS = 15 * 60
 IDLE_RECV_CHECK_SECONDS = 30
+UNANSWERED_TURN_SECONDS = 12  # no reply started this long after a turn opened: release it
+UNANSWERED_CHECK_SECONDS = 2
 # Fold turns into the recap two at a time once they leave the provider's window.
 RECAP_FOLD_TURNS = 2
 # Qwen closes a session after 180 s without a reply or input (every 3 min on
@@ -947,7 +949,9 @@ class RealtimeRobot:
                 final=(kind == "turn.done"),
             )
         if kind in {"session.ready", "turn.done", "speech.stopped", "tts.stream_finished", "tts.playback.drained",
-                    "tts.playback.stopped", "tts.output_stopped", "response.done", "session.updated"}:
+                    "tts.playback.stopped", "tts.output_stopped", "response.done", "session.updated",
+                    "transcript.ignored", "transcript.ambient", "transcript.dropped",
+                    "wakeword.transcript_ignored"}:
             callback = getattr(self, "event_activity", None)
             if callback:
                 callback()
@@ -4033,10 +4037,19 @@ class RealtimeRobot:
                     self.speakers.reset()
                 self.audio_task = asyncio.create_task(self._audio_pump(generation))
                 while generation == self.robot.generation and not self._stopping:
+                    if self._unanswered_turn_due():
+                        logger.warning("turn_unanswered robot=%s turn=%s waited_s=%.0f",
+                                       self.robot.config.robot_id, self.turn_id,
+                                       time.perf_counter() - self.began)
+                        self._finish("failed", cancel_source="no_provider_response")
+                        if self.wake:
+                            self.wake.reply_finished(has_speaker=self.speech is not None)
                     recv_task = asyncio.create_task(self.socket.recv())
                     try:
                         done, _ = await asyncio.wait(
-                            (recv_task, self.audio_task), timeout=IDLE_RECV_CHECK_SECONDS,
+                            (recv_task, self.audio_task),
+                            timeout=(UNANSWERED_CHECK_SECONDS if self.turn_id
+                                     else IDLE_RECV_CHECK_SECONDS),
                             return_when=asyncio.FIRST_COMPLETED,
                         )
                         if self.audio_task in done:
@@ -4121,6 +4134,15 @@ class RealtimeRobot:
                 continue
             await asyncio.sleep(retry)
             retry = min(15, retry * 2)
+
+    def _unanswered_turn_due(self):
+        """A turn the provider never started a reply for (no response.created, no text,
+        nothing it waits on): release it so events and the next utterance are not blocked."""
+        return bool(self.turn_id and not self.response_id and not self.text
+                    and self.began is not None
+                    and time.perf_counter() - self.began >= UNANSWERED_TURN_SECONDS
+                    and not self._turn_waiting() and self._look_deciding is None
+                    and not self._pending_tool_ids and not self.followup_needed)
 
     def _idle_recycle_due(self):
         return (self.ready and not self._stopping
@@ -5244,6 +5266,13 @@ class RealtimeRobot:
                                            "at": time.monotonic()} if recoverable else None)
                 if event.get("item_id"):
                     self._dropped_audio_items.append(event["item_id"])
+                    if not recoverable and not self.wake:
+                        # 12-17: without a wake gate nothing refused this item's late
+                        # final ASR; it became a turn the provider never answers, and
+                        # its turn_id blocked touches, greetings and typed text for minutes.
+                        self._obsolete_audio_item(event["item_id"])
+                        if self.pending_audio_item_id == event["item_id"]:
+                            self.pending_audio_item_id = None
                 if not recoverable and self._asr_draft.strip():
                     self.publish("transcript.dropped", text=self._asr_draft[:80],
                                  item_id=event.get("item_id"), reason="turn_invalid")
@@ -5418,6 +5447,20 @@ class RealtimeRobot:
                 await self._drop_self_echo(event.get("item_id"), heard)
                 return
             if not recovering and self._hold_dropped_call(event, generation, background_tools):
+                return
+            if not recovering and event.get("item_id") and event.get("item_id") in self._dropped_audio_items:
+                # smart_turn already dropped this utterance and recovery did not take it:
+                # never open a turn the provider will not answer.
+                await self._reject_wake_response("turn_invalid")
+                if self.wake:
+                    self.wake.speech_stopped(event.get("item_id"), invalid=True)
+                self.transcript = ""
+                self.speech_active = False
+                if self.pending_audio_item_id == event.get("item_id"):
+                    self.pending_audio_item_id = None
+                self._candidate_playback_turn_id = None
+                self.publish("transcript.dropped", text=heard[:80],
+                             item_id=event.get("item_id"), reason="turn_invalid")
                 return
             if recovering:
                 # Smart_turn produced no reply and kept no item for this call:

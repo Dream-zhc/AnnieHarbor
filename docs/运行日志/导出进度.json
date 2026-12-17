@@ -355,12 +355,29 @@
     "logs/runtime-20261210-161003.log": 157893,
     "logs/runtime-20261210-162021.log": 29637,
     "logs/runtime-20261210-165455.log": 370088,
-    "logs/runtime-20261210-175632.log": 77073
+    "logs/runtime-20261210-175632.log": 77073,
+    "logs/runtime-20261211-181121.log": 14089,
+    "logs/runtime-20261211-181201.log": 3445,
+    "logs/runtime-20261211-190604.log": 7563,
+    "logs/runtime-20261211-190629.log": 64622,
+    "logs/runtime-20261211-191447.log": 797,
+    "logs/runtime-20261211-191536.log": 3422,
+    "logs/runtime-20261211-191548.log": 3422,
+    "logs/runtime-20261212-185951.log": 3186,
+    "logs/runtime-20261212-205059.log": 3157,
+    "logs/runtime-20261212-205115.log": 1662,
+    "logs/runtime-20261212-205125.log": 1511,
+    "logs/runtime-20261212-205133.log": 3372,
+    "logs/runtime-20261216-132524.log": 826853,
+    "logs/runtime-20261216-141848.log": 21341,
+    "logs/runtime-20261217-112215.log": 6199,
+    "logs/runtime-20261217-133048.log": 292074,
+    "logs/runtime-20261217-140258.log": 236168
   },
   "table_cursors": {
-    "conversation_turns": 2797,
-    "runtime_events": 119166,
-    "action_requests": 1796893624095
+    "conversation_turns": 2832,
+    "runtime_events": 119245,
+    "action_requests": 1797487071085
   },
-  "last_export": "2026-12-11T15:16:20"
+  "last_export": "2026-12-17T14:29:51"
 }

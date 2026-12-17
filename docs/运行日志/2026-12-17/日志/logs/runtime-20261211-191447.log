@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/Users/dream/Documents/zhc/python/brainv2/apps/runtime/src/annie_runtime/__main__.py", line 559, in <module>
+    main()
+  File "/Users/dream/Documents/zhc/python/brainv2/apps/runtime/src/annie_runtime/__main__.py", line 492, in main
+    **inner_life_options(runtime_defaults.get("inner_life", {}),
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/dream/Documents/zhc/python/brainv2/apps/runtime/src/annie_runtime/__main__.py", line 239, in inner_life_options
+    alice_chat = DiarySummarizer(
+                 ^^^^^^^^^^^^^^^^
+TypeError: DiarySummarizer.__init__() got an unexpected keyword argument 'max_connections'

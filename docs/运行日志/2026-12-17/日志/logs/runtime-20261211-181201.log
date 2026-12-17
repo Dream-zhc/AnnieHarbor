@@ -1,0 +1,29 @@
+2026-12-11 18:12:02,443 WARNING annie.speakers 声纹模型未找到，注册与识别暂不可用: /Users/dream/Documents/zhc/python/brainv2/var/tmp/20261211-safeguards-alice-smoke/root/var/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
+2026-12-11 18:12:02,448 INFO annie_runtime audio_archive_config dir=/Users/dream/Documents/zhc/python/brainv2/var/tmp/20261211-safeguards-alice-smoke/root/var/recordings keep_days=30 min_free_gb=10 pruned=-
+2026-12-11 18:12:02,470 INFO annie_runtime vision_intent_config robots=none route=cloud deadline_ms=3500 tts=False ack=True
+INFO:     Started server process [44222]
+INFO:     Waiting for application startup.
+2026-12-11 18:12:02,513 INFO annie_runtime runtime_event robot=annie-a kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:12:02,515 INFO annie_runtime runtime_event robot=annie-b kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:12:02,517 INFO annie_runtime runtime_event robot=annie-small kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:12:02,523 INFO annie_runtime 嘴型房间 on=roomv2 off=roomv3,roomv4 发到 ws://127.0.0.1:9/robot/annie/reb_viseme
+INFO:     Application startup complete.
+2026-12-11 18:12:02,523 WARNING annie_adapters room_pcm disconnected room=roomv2 url=ws://127.0.0.1:9/robot/roomv2/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=1.0s
+2026-12-11 18:12:02,523 WARNING annie_adapters room_pcm disconnected room=roomv3 url=ws://127.0.0.1:9/robot/roomv3/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=1.0s
+2026-12-11 18:12:02,523 WARNING annie_adapters room_pcm disconnected room=roomv4 url=ws://127.0.0.1:9/robot/roomv4/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=1.0s
+2026-12-11 18:12:02,523 WARNING annie_adapters.playback Room listener room=roomv2 channel=sam: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+2026-12-11 18:12:02,524 WARNING annie_adapters.playback Room listener room=roomv2 channel=visualllm: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+2026-12-11 18:12:02,524 WARNING annie_runtime 嘴型房间控制通道断开 url=ws://127.0.0.1:9/robot/annie/reb_viseme error=ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+INFO:     Uvicorn running on http://127.0.0.1:18796 (Press CTRL+C to quit)
+INFO:     127.0.0.1:58236 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58238 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58240 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58242 - "GET /api/preflight HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58244 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+2026-12-11 18:12:03,130 INFO annie_runtime runtime_event robot=annie-a kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:12:03,131 INFO annie_runtime runtime_event robot=annie-b kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:12:03,131 INFO annie_runtime runtime_event robot=annie-small kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+INFO:     Application shutdown complete.
+INFO:     Finished server process [44222]

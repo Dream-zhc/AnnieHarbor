@@ -1,0 +1,16 @@
+2026-12-12 20:51:16,465 INFO annie_runtime vision_intent_config robots=annie-a,annie-b route=cloud deadline_ms=3500 tts=True ack=True
+2026-12-12 20:51:16,465 INFO annie_runtime vision_look_decision_config scope=cue timeout_ms=700 image=True d3_min_confidence=0.6 frames=annie-a:robot-test
+INFO:     Started server process [87691]
+INFO:     Waiting for application startup.
+2026-12-12 20:51:16,504 INFO annie_runtime runtime_event robot=annie-a kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-12 20:51:16,505 INFO annie_runtime runtime_event robot=annie-b kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-12 20:51:16,547 INFO annie_adapters.livekit_frames livekit_frames status=connecting robot=annie-a room=robot-test source=camera-a error=None
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:18798 (Press CTRL+C to quit)
+2026-12-12 20:51:16,590 INFO annie_adapters room_pcm connected room=roomv3 url=ws://192.168.1.47:8090/robot/roomv3/reb_mic
+2026-12-12 20:51:16,590 INFO annie_adapters room_pcm connected room=roomv2 url=ws://192.168.1.47:8090/robot/roomv2/reb_mic
+INFO:     127.0.0.1:52806 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52815 - "GET / HTTP/1.1" 200 OK
+2026-12-12 20:51:16,678 INFO livekit livekit_signaling::signal_stream:63:livekit_signaling::signal_stream - connecting to ws://192.168.1.13:7880/rtc/v1
+2026-12-12 20:51:16,697 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+INFO:     127.0.0.1:52817 - "GET /api/preflight HTTP/1.1" 200 OK

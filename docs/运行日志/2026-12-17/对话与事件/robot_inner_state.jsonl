@@ -1,0 +1,3 @@
+{"robot_id": "annie-a", "valence": 0.867, "energy": 0.7725, "tone": "happy", "reason": "有人轻轻拍了你的肩膀", "reason_ms": 1797401655096, "last_interaction_ms": 1797401949673, "updated_ms": 1797401949673}
+{"robot_id": "annie-b", "valence": -0.0456, "energy": 0.6142, "tone": "neutral", "reason": "", "reason_ms": null, "last_interaction_ms": 1796896653882, "updated_ms": 1796896653882}
+{"robot_id": "annie-small", "valence": 0.827, "energy": 0.8159, "tone": "happy", "reason": "有人轻轻碰了你的额头", "reason_ms": 1797488096815, "last_interaction_ms": 1797488096815, "updated_ms": 1797488096815}

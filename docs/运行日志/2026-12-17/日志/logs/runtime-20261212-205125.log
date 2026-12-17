@@ -1,0 +1,15 @@
+2026-12-12 20:51:26,486 INFO annie_runtime vision_intent_config robots=annie-a,annie-b route=cloud deadline_ms=3500 tts=True ack=True
+2026-12-12 20:51:26,486 INFO annie_runtime vision_look_decision_config scope=cue timeout_ms=700 image=True d3_min_confidence=0.6 frames=annie-a:robot-test
+INFO:     Started server process [87746]
+INFO:     Waiting for application startup.
+2026-12-12 20:51:26,525 INFO annie_runtime runtime_event robot=annie-a kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-12 20:51:26,527 INFO annie_runtime runtime_event robot=annie-b kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-12 20:51:26,586 INFO annie_adapters.livekit_frames livekit_frames status=connecting robot=annie-a room=robot-test source=camera-a error=None
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:18798 (Press CTRL+C to quit)
+2026-12-12 20:51:26,623 INFO annie_adapters room_pcm connected room=roomv2 url=ws://192.168.1.47:8090/robot/roomv2/reb_mic
+2026-12-12 20:51:26,624 INFO annie_adapters room_pcm connected room=roomv3 url=ws://192.168.1.47:8090/robot/roomv3/reb_mic
+INFO:     127.0.0.1:52900 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52902 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52904 - "GET /api/preflight HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52906 - "GET /api/knowledge-cards?q=%E4%BD%A0%E4%BB%AC%E6%9C%89%E5%87%A0%E7%A7%8D%E6%80%A7%E6%A0%BC HTTP/1.1" 200 OK

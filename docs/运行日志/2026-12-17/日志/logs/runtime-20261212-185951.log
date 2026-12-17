@@ -1,0 +1,25 @@
+2026-12-12 18:59:52,506 INFO annie_runtime vision_intent_config robots=annie-a,annie-b route=cloud deadline_ms=3500 tts=True ack=True
+2026-12-12 18:59:52,506 INFO annie_runtime vision_look_decision_config scope=cue timeout_ms=700 image=True d3_min_confidence=0.6 frames=annie-a:robot-test
+INFO:     Started server process [57015]
+INFO:     Waiting for application startup.
+2026-12-12 18:59:52,543 INFO annie_runtime runtime_event robot=annie-a kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-12 18:59:52,545 INFO annie_runtime runtime_event robot=annie-b kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-12 18:59:52,591 INFO annie_adapters.livekit_frames livekit_frames status=connecting robot=annie-a room=robot-test source=camera-a error=None
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:18797 (Press CTRL+C to quit)
+2026-12-12 18:59:52,673 INFO annie_adapters room_pcm connected room=roomv2 url=ws://192.168.1.47:8090/robot/roomv2/reb_mic
+2026-12-12 18:59:52,675 INFO annie_adapters room_pcm connected room=roomv3 url=ws://192.168.1.47:8090/robot/roomv3/reb_mic
+2026-12-12 18:59:52,783 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-12 18:59:52,802 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 200 OK"
+2026-12-12 18:59:52,835 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=170 history_turns=8 instructions_chars=7122 tools=19 tool_schema_chars=12496 restored_turns=0 memory_bootstrap_chars=0
+2026-12-12 18:59:52,874 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-12 18:59:52,874 INFO annie_runtime.decision_route d3_decision status=down model=d3-NVFP4 error=HTTP 404
+2026-12-12 18:59:52,901 INFO annie_runtime.speech tts_prewarm robot=annie-a connect_ms=65.3
+INFO:     127.0.0.1:61200 - "GET /health HTTP/1.1" 200 OK
+2026-12-12 18:59:52,946 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=281 history_turns=8 instructions_chars=6634 tools=17 tool_schema_chars=10682 restored_turns=0 memory_bootstrap_chars=0
+2026-12-12 18:59:52,957 INFO livekit livekit_signaling::signal_stream:63:livekit_signaling::signal_stream - connecting to ws://192.168.1.13:7880/rtc/v1
+INFO:     127.0.0.1:61204 - "GET /api/preflight HTTP/1.1" 200 OK
+2026-12-12 18:59:52,986 INFO livekit livekit::rtc_engine::rtc_session:2409:livekit::rtc_engine::rtc_session - connection setup took 141 ms
+2026-12-12 18:59:52,986 INFO annie_adapters.livekit_frames livekit_frames status=waiting_track robot=annie-a room=robot-test source=camera-a error=None
+2026-12-12 18:59:53,006 INFO annie_runtime.speech tts_prewarm robot=annie-b connect_ms=59.2
+INFO:     127.0.0.1:61208 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK

@@ -1,0 +1,140 @@
+2026-12-11 18:11:21,967 WARNING annie.speakers 声纹模型未找到，注册与识别暂不可用: /Users/dream/Documents/zhc/python/brainv2/var/tmp/20261211-safeguards-alice-smoke/root/var/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
+2026-12-11 18:11:21,976 INFO annie_runtime audio_archive_config dir=/Users/dream/Documents/zhc/python/brainv2/var/tmp/20261211-safeguards-alice-smoke/root/var/recordings keep_days=30 min_free_gb=10 pruned=-
+2026-12-11 18:11:22,002 INFO annie_runtime vision_intent_config robots=none route=cloud deadline_ms=3500 tts=False ack=True
+INFO:     Started server process [43693]
+INFO:     Waiting for application startup.
+2026-12-11 18:11:22,058 INFO annie_runtime runtime_event robot=annie-a kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:11:22,061 INFO annie_runtime runtime_event robot=annie-b kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:11:22,063 INFO annie_runtime runtime_event robot=annie-small kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:11:22,080 INFO annie_runtime 嘴型房间 on=roomv2 off=roomv3,roomv4 发到 ws://127.0.0.1:9/robot/annie/reb_viseme
+INFO:     Application startup complete.
+2026-12-11 18:11:22,081 WARNING annie_adapters room_pcm disconnected room=roomv2 url=ws://127.0.0.1:9/robot/roomv2/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=1.0s
+2026-12-11 18:11:22,081 WARNING annie_adapters room_pcm disconnected room=roomv3 url=ws://127.0.0.1:9/robot/roomv3/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=1.0s
+2026-12-11 18:11:22,081 WARNING annie_adapters room_pcm disconnected room=roomv4 url=ws://127.0.0.1:9/robot/roomv4/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=1.0s
+2026-12-11 18:11:22,081 WARNING annie_adapters.playback Room listener room=roomv2 channel=sam: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+2026-12-11 18:11:22,081 WARNING annie_adapters.playback Room listener room=roomv2 channel=visualllm: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+2026-12-11 18:11:22,081 WARNING annie_runtime 嘴型房间控制通道断开 url=ws://127.0.0.1:9/robot/annie/reb_viseme error=ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+INFO:     Uvicorn running on http://127.0.0.1:18796 (Press CTRL+C to quit)
+INFO:     127.0.0.1:58034 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58035 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58036 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58037 - "GET /health HTTP/1.1" 503 Service Unavailable
+2026-12-11 18:11:23,082 WARNING annie_adapters room_pcm disconnected room=roomv2 url=ws://127.0.0.1:9/robot/roomv2/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=2.0s
+2026-12-11 18:11:23,082 WARNING annie_adapters room_pcm disconnected room=roomv3 url=ws://127.0.0.1:9/robot/roomv3/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=2.0s
+2026-12-11 18:11:23,082 WARNING annie_adapters room_pcm disconnected room=roomv4 url=ws://127.0.0.1:9/robot/roomv4/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=2.0s
+2026-12-11 18:11:23,082 WARNING annie_adapters.playback Room listener room=roomv2 channel=sam: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+2026-12-11 18:11:23,082 WARNING annie_adapters.playback Room listener room=roomv2 channel=visualllm: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+INFO:     127.0.0.1:58044 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58045 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58046 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58047 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58048 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58049 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58052 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58053 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58054 - "GET /health HTTP/1.1" 503 Service Unavailable
+2026-12-11 18:11:25,091 WARNING annie_adapters room_pcm disconnected room=roomv2 url=ws://127.0.0.1:9/robot/roomv2/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=4.0s
+2026-12-11 18:11:25,091 WARNING annie_adapters room_pcm disconnected room=roomv3 url=ws://127.0.0.1:9/robot/roomv3/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=4.0s
+2026-12-11 18:11:25,092 WARNING annie_adapters room_pcm disconnected room=roomv4 url=ws://127.0.0.1:9/robot/roomv4/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=4.0s
+2026-12-11 18:11:25,092 WARNING annie_adapters.playback Room listener room=roomv2 channel=sam: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+2026-12-11 18:11:25,092 WARNING annie_adapters.playback Room listener room=roomv2 channel=visualllm: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+INFO:     127.0.0.1:58067 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58068 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58069 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58070 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58073 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58075 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58076 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58079 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58080 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58081 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58082 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58083 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58084 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58085 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58086 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58087 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58088 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58089 - "GET /health HTTP/1.1" 503 Service Unavailable
+2026-12-11 18:11:29,093 WARNING annie_adapters room_pcm disconnected room=roomv2 url=ws://127.0.0.1:9/robot/roomv2/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=8.0s
+2026-12-11 18:11:29,093 WARNING annie_adapters room_pcm disconnected room=roomv3 url=ws://127.0.0.1:9/robot/roomv3/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=8.0s
+2026-12-11 18:11:29,093 WARNING annie_adapters room_pcm disconnected room=roomv4 url=ws://127.0.0.1:9/robot/roomv4/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=8.0s
+2026-12-11 18:11:29,093 WARNING annie_adapters.playback Room listener room=roomv2 channel=sam: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+2026-12-11 18:11:29,093 WARNING annie_adapters.playback Room listener room=roomv2 channel=visualllm: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+INFO:     127.0.0.1:58096 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58097 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58099 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58100 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58101 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58102 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58103 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58104 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58105 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58106 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58107 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58108 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58109 - "GET /health HTTP/1.1" 503 Service Unavailable
+2026-12-11 18:11:32,106 WARNING annie_runtime 嘴型服务未在线 robot=annie-a room=roomv2 state=disconnected reason=None：10 秒内未收到可用 viseme_health，请确认 Windows tts_viseme 已启动并监听该房间
+INFO:     127.0.0.1:58110 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58111 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58112 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58113 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58114 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58115 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58116 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58117 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58118 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58119 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58120 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58121 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58122 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58125 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58126 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58127 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58128 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58129 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58130 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58131 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58132 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58133 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58134 - "GET /health HTTP/1.1" 503 Service Unavailable
+2026-12-11 18:11:37,095 WARNING annie_adapters room_pcm disconnected room=roomv2 url=ws://127.0.0.1:9/robot/roomv2/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=15.0s
+2026-12-11 18:11:37,095 WARNING annie_adapters room_pcm disconnected room=roomv3 url=ws://127.0.0.1:9/robot/roomv3/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=15.0s
+2026-12-11 18:11:37,095 WARNING annie_adapters room_pcm disconnected room=roomv4 url=ws://127.0.0.1:9/robot/roomv4/reb_mic error=[Errno 61] Connect call failed ('127.0.0.1', 9) retry=15.0s
+2026-12-11 18:11:37,095 WARNING annie_adapters.playback Room listener room=roomv2 channel=sam: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+2026-12-11 18:11:37,095 WARNING annie_adapters.playback Room listener room=roomv2 channel=visualllm: ConnectionRefusedError: [Errno 61] Connect call failed ('127.0.0.1', 9)
+INFO:     127.0.0.1:58141 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58142 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58143 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58144 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58145 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58146 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58147 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58148 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58149 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58150 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58151 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58152 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58153 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58154 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58155 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58156 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58157 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58158 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58159 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58160 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58161 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58162 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58165 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58166 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58167 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58168 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58169 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:58170 - "GET /health HTTP/1.1" 503 Service Unavailable
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+2026-12-11 18:11:43,495 INFO annie_runtime runtime_event robot=annie-a kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:11:43,495 INFO annie_runtime runtime_event robot=annie-b kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-11 18:11:43,495 INFO annie_runtime runtime_event robot=annie-small kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+INFO:     Application shutdown complete.
+INFO:     Finished server process [43693]

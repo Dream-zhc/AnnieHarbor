@@ -407,3 +407,9 @@
   .cockpit-layout:has(> .face-preview) .stage-header-tools { justify-content: flex-start; }
 }
 .face-preview :is(button, select, input):focus-visible { outline: 2px solid var(--accent-ai); outline-offset: 2px; }
+.face-demeanor { display: flex; align-items: center; gap: 6px; color: var(--text-sub); }
+.face-demeanor .face-sim-btn[aria-pressed="true"] {
+  background: rgba(124, 92, 255, 0.18);
+  border-color: rgba(124, 92, 255, 0.62);
+  color: var(--text-main);
+}

@@ -28,6 +28,9 @@ export type FaceChunk={
   semanticSound:string[];              // paralinguistic sound tags, e.g. ['laughing']
 };
 export type FaceStop={key:string;atSample:number|null;reason:string};
+/** 从播放游标往后看，嘴还要闭多久：到下一次开口（voice）、整段回复结束（end）、
+ * 已收到的帧用完还不知道（unknown），或超过前瞻窗口（horizon）。 */
+export type SpeechLookahead={silentS:number;until:'voice'|'end'|'unknown'|'horizon'};
 
 export const streamKey=(conversationId:string,epoch:number)=>conversationId+'\u0000'+epoch;
 const MAX_FRAMES=90;
@@ -211,6 +214,29 @@ export class FaceTimeline{
       return 'active';
     }
     return 'after';
+  }
+
+  /** 帧通常比播放提前 0.2–1.3 秒到，所以句间停顿能在嘴刚闭上时就知道有多长。 */
+  lookahead(cursor:number,horizon=TTS_RATE,threshold=0.08):SpeechLookahead{
+    const limit=cursor+horizon;
+    let at=cursor;
+    if(this.stoppedAt===null)for(const chunk of this.chunks){
+      const step=chunk.samplesPerFrame,end=chunk.startSample+chunk.count*step;
+      if(end<=at)continue;
+      if(chunk.startSample>at+step)break;
+      for(let frame=Math.max(0,Math.floor((at-chunk.startSample)/step));frame<chunk.count;frame++){
+        const start=chunk.startSample+frame*step;
+        if(start>=limit)return {silentS:horizon/TTS_RATE,until:'horizon'};
+        const offset=frame*ARKIT_COUNT;
+        if(chunk.weights[offset+ARKIT_INDEX.jawOpen]-chunk.weights[offset+ARKIT_INDEX.mouthClose]>threshold){
+          return {silentS:Math.max(0,start-cursor)/TTS_RATE,until:'voice'};
+        }
+      }
+      at=end;
+    }
+    if(at>=limit)return {silentS:horizon/TTS_RATE,until:'horizon'};
+    const ended=this.stoppedAt===null&&this.final&&at>=(this.endSample??Infinity);
+    return {silentS:Math.max(0,at-cursor)/TTS_RATE,until:ended?'end':'unknown'};
   }
 
   /** Drops chunks that ended more than `keep` samples before the cursor. */

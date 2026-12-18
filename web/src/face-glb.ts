@@ -1,0 +1,571 @@
+// 本地 GLB / VRM 角色（如大肥鱼 BlueMaid 6.2）3D 视图：
+// 复用 Three.js 内置 GLTFLoader、同一套相机预设、21 表面发力锚点、实时口型/生理眨眼/视线驱动，
+// 并平滑播放内置全身骨骼动画（待机呼吸、挥手、甩鲸鱼尾、说话手势等），头颈与表情层无缝叠加。
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {MeshoptDecoder} from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {bindCanvasCamera,type CameraPreset,FaceCamera} from './face-camera.ts';
+import type {FaceView,ProjectedAnchor} from './face-scene';
+import type {AnchorSite} from './actuator-protocol';
+import {ARKIT_INDEX} from './face-frames.ts';
+import {envelope} from './face-rig.ts';
+import {
+  arkitMorphIndex,
+  BLUEMAID_ANCHORS_LOCAL,
+  buildGlbModelActions,
+  isArkitRig,
+  GLB_BODY_CLIPS,
+  GLB_FACE_MORPH_NODES,
+  GLB_MORPH_ACTIONS,
+  projectGlbFaceMorphs,
+} from './face-glb-rig.ts';
+import {localFile} from './local-avatar';
+
+const BODY_CLIP_BY_ID=new Map(GLB_BODY_CLIPS.map(item=>[item.id,item]));
+const MORPH_ACTION_BY_ID=new Map(GLB_MORPH_ACTIONS.map(item=>[item.id,item]));
+const TIMED_ATTACK=0.16,TIMED_HOLD=1.8,TIMED_RELEASE=0.44;
+const TIMED_DURATION=TIMED_ATTACK+TIMED_HOLD+TIMED_RELEASE;
+
+function stripFaceMorphTracks(clip:THREE.AnimationClip):THREE.AnimationClip{
+  const tracks=clip.tracks.filter(track=>{
+    if(!track.name.endsWith('.morphTargetInfluences'))return true;
+    const nodeName=track.name.slice(0,track.name.indexOf('.'));
+    return !GLB_FACE_MORPH_NODES.has(nodeName);
+  });
+  return new THREE.AnimationClip(clip.name,clip.duration,tracks);
+}
+
+/** 表情形态推动的顶点（脸）在静止姿态下的世界坐标包围盒。 */
+function faceBounds(meshes:readonly THREE.Mesh[]):THREE.Box3|null{
+  const box=new THREE.Box3(),point=new THREE.Vector3();
+  for(const mesh of meshes){
+    const dict=mesh.morphTargetDictionary!,targets=mesh.geometry.morphAttributes.position;
+    if(!targets)continue;
+    const position=mesh.geometry.getAttribute('position');
+    const relative=mesh.geometry.morphTargetsRelative;
+    for(const name of ['jawOpen','eyeBlinkLeft','eyeBlinkRight','browInnerUp','mouthSmileLeft','mouthSmileRight']){
+      const slot=Object.entries(dict).find(([key])=>arkitMorphIndex(key)===ARKIT_INDEX[name as 'jawOpen'])?.[1];
+      const target=slot===undefined?undefined:targets[slot];
+      if(!target)continue;
+      // 只取位移超过本形态最大位移 15% 的顶点，导出时留在身体上的微小噪声不算脸。
+      const moved=new Float32Array(target.count);
+      let most=0;
+      for(let i=0;i<target.count;i++){
+        const dx=target.getX(i)-(relative?0:position.getX(i)),dy=target.getY(i)-(relative?0:position.getY(i));
+        const dz=target.getZ(i)-(relative?0:position.getZ(i));
+        moved[i]=dx*dx+dy*dy+dz*dz;
+        if(moved[i]>most)most=moved[i];
+      }
+      for(let i=0;i<target.count;i++){
+        if(most>0&&moved[i]>most*0.0225)box.expandByPoint(point.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld));
+      }
+    }
+  }
+  return box.isEmpty()?null:box;
+}
+
+type LocalAnchor={bone:'head'|'neck';pos:readonly [number,number,number]};
+
+/** 从 ARKit 52 形态位移质心自动生成 27 个解剖锚点，转换到 head/neck 局部坐标系（天然兼容 VRM 0.x 旋转）。 */
+function buildArkitAnchors(
+  meshes:readonly THREE.Mesh[],
+  face:THREE.Box3,
+  headBone:THREE.Object3D|null,
+  neckBone:THREE.Object3D|null,
+):Partial<Record<AnchorSite,LocalAnchor>>{
+  const anchors:Partial<Record<AnchorSite,LocalAnchor>>={};
+  const center=face.getCenter(new THREE.Vector3());
+  const size=face.getSize(new THREE.Vector3());
+  const setWorld=(site:AnchorSite,world:THREE.Vector3,boneName:'head'|'neck'='head')=>{
+    const bone=boneName==='neck'?(neckBone??headBone):headBone;
+    if(!bone)return;
+    const local=bone.worldToLocal(world.clone());
+    anchors[site]={bone:boneName==='neck'&&neckBone?'neck':'head',pos:[local.x,local.y,local.z]};
+  };
+  const morphCentroid=(names:readonly string[],filter?:(wx:number,wy:number,wz:number)=>boolean)=>{
+    let sx=0,sy=0,sz=0,sw=0;
+    const pt=new THREE.Vector3();
+    for(const mesh of meshes){
+      const dict=mesh.morphTargetDictionary!,targets=mesh.geometry.morphAttributes.position;
+      if(!targets)continue;
+      const position=mesh.geometry.getAttribute('position');
+      const relative=mesh.geometry.morphTargetsRelative;
+      for(const name of names){
+        const channel=ARKIT_INDEX[name as 'jawOpen'];
+        const slot=Object.entries(dict).find(([key])=>arkitMorphIndex(key)===channel)?.[1];
+        const target=slot===undefined?undefined:targets[slot];
+        if(!target)continue;
+        let most=0;
+        const mag=new Float32Array(target.count);
+        for(let i=0;i<target.count;i++){
+          const dx=target.getX(i)-(relative?0:position.getX(i));
+          const dy=target.getY(i)-(relative?0:position.getY(i));
+          const dz=target.getZ(i)-(relative?0:position.getZ(i));
+          const d=Math.hypot(dx,dy,dz);
+          mag[i]=d;
+          if(d>most)most=d;
+        }
+        if(most<=1e-6)continue;
+        const cutoff=most*0.42;
+        for(let i=0;i<target.count;i++){
+          if(mag[i]<cutoff)continue;
+          pt.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld);
+          if(filter&&!filter(pt.x,pt.y,pt.z))continue;
+          const w=mag[i]*mag[i];
+          sx+=pt.x*w;sy+=pt.y*w;sz+=pt.z*w;sw+=w;
+        }
+      }
+    }
+    return sw>0?new THREE.Vector3(sx/sw,sy/sw,sz/sw):null;
+  };
+  const pick=(site:AnchorSite,names:readonly string[],filter?:(wx:number,wy:number,wz:number)=>boolean)=>{
+    const pt=morphCentroid(names,filter);
+    if(pt)setWorld(site,pt);
+    return pt;
+  };
+  const sideL=(wx:number)=>wx>center.x+size.x*0.02;
+  const sideR=(wx:number)=>wx<center.x-size.x*0.02;
+  const lidLU=pick('eyelid_lu',['eyeBlinkLeft','eyeWideLeft'],sideL);
+  const lidRU=pick('eyelid_ru',['eyeBlinkRight','eyeWideRight'],sideR);
+  const eyeLY=lidLU?lidLU.y-size.y*0.04:center.y+size.y*0.18;
+  const eyeRY=lidRU?lidRU.y-size.y*0.04:center.y+size.y*0.18;
+  const lidLD=pick('eyelid_ld',['eyeSquintLeft'],(wx,wy)=>sideL(wx)&&wy<eyeLY+size.y*0.02);
+  const lidRD=pick('eyelid_rd',['eyeSquintRight'],(wx,wy)=>sideR(wx)&&wy<eyeRY+size.y*0.02);
+  const eyeL=lidLU&&lidLD?lidLU.clone().add(lidLD).multiplyScalar(0.5):
+    lidLU?new THREE.Vector3(lidLU.x,eyeLY,lidLU.z):new THREE.Vector3(center.x+size.x*0.20,eyeLY,face.max.z);
+  const eyeR=lidRU&&lidRD?lidRU.clone().add(lidRD).multiplyScalar(0.5):
+    lidRU?new THREE.Vector3(lidRU.x,eyeRY,lidRU.z):new THREE.Vector3(center.x-size.x*0.20,eyeRY,face.max.z);
+  setWorld('eye_l',eyeL);
+  setWorld('eye_r',eyeR);
+  if(!lidLD)setWorld('eyelid_ld',new THREE.Vector3(eyeL.x,eyeL.y-size.y*0.05,eyeL.z));
+  if(!lidRD)setWorld('eyelid_rd',new THREE.Vector3(eyeR.x,eyeR.y-size.y*0.05,eyeR.z));
+
+  const browIL=pick('brow_inner_l',['browInnerUp','browDownLeft'],(wx,wy)=>wx>center.x+size.x*0.02&&wx<eyeL.x&&wy>eyeL.y);
+  const browIR=pick('brow_inner_r',['browInnerUp','browDownRight'],(wx,wy)=>wx<center.x-size.x*0.02&&wx>eyeR.x&&wy>eyeR.y);
+  if(!browIL)setWorld('brow_inner_l',new THREE.Vector3(center.x+size.x*0.10,eyeL.y+size.y*0.16,eyeL.z));
+  if(!browIR)setWorld('brow_inner_r',new THREE.Vector3(center.x-size.x*0.10,eyeR.y+size.y*0.16,eyeR.z));
+  const browOL=pick('brow_outer_l',['browOuterUpLeft'],(wx,wy)=>sideL(wx)&&wy>eyeL.y);
+  const browOR=pick('brow_outer_r',['browOuterUpRight'],(wx,wy)=>sideR(wx)&&wy>eyeR.y);
+  if(!browOL)setWorld('brow_outer_l',new THREE.Vector3(eyeL.x+size.x*0.10,eyeL.y+size.y*0.17,eyeL.z-size.z*0.08));
+  if(!browOR)setWorld('brow_outer_r',new THREE.Vector3(eyeR.x-size.x*0.10,eyeR.y+size.y*0.17,eyeR.z-size.z*0.08));
+
+  const cheekL=pick('cheek_l',['cheekSquintLeft','cheekPuff'],sideL);
+  const cheekR=pick('cheek_r',['cheekSquintRight','cheekPuff'],sideR);
+  if(!cheekL)setWorld('cheek_l',new THREE.Vector3(eyeL.x+size.x*0.08,center.y-size.y*0.04,eyeL.z-size.z*0.04));
+  if(!cheekR)setWorld('cheek_r',new THREE.Vector3(eyeR.x-size.x*0.08,center.y-size.y*0.04,eyeR.z-size.z*0.04));
+
+  const ulL=pick('lip_ul',['mouthUpperUpLeft'],sideL);
+  const ulR=pick('lip_ur',['mouthUpperUpRight'],sideR);
+  const cornerL=pick('mouth_corner_l',['mouthSmileLeft','mouthStretchLeft'],sideL);
+  const cornerR=pick('mouth_corner_r',['mouthSmileRight','mouthStretchRight'],sideR);
+  const llL=pick('lip_ll',['mouthLowerDownLeft'],sideL);
+  const llR=pick('lip_lr',['mouthLowerDownRight'],sideR);
+  const pucker=pick('lip_pucker',['mouthPucker','mouthFunnel']);
+  const mouthCenter=pucker??(cornerL&&cornerR?cornerL.clone().add(cornerR).multiplyScalar(0.5):
+    new THREE.Vector3(center.x,face.min.y+size.y*0.26,face.max.z));
+  if(!pucker)setWorld('lip_pucker',mouthCenter);
+  if(!ulL)setWorld('lip_ul',new THREE.Vector3(mouthCenter.x+size.x*0.07,mouthCenter.y+size.y*0.035,mouthCenter.z));
+  if(!ulR)setWorld('lip_ur',new THREE.Vector3(mouthCenter.x-size.x*0.07,mouthCenter.y+size.y*0.035,mouthCenter.z));
+  setWorld('lip_um',ulL&&ulR?ulL.clone().add(ulR).multiplyScalar(0.5):new THREE.Vector3(mouthCenter.x,mouthCenter.y+size.y*0.04,mouthCenter.z+size.z*0.02));
+  if(!cornerL)setWorld('mouth_corner_l',new THREE.Vector3(mouthCenter.x+size.x*0.14,mouthCenter.y,mouthCenter.z-size.z*0.03));
+  if(!cornerR)setWorld('mouth_corner_r',new THREE.Vector3(mouthCenter.x-size.x*0.14,mouthCenter.y,mouthCenter.z-size.z*0.03));
+  if(!llL)setWorld('lip_ll',new THREE.Vector3(mouthCenter.x+size.x*0.07,mouthCenter.y-size.y*0.035,mouthCenter.z));
+  if(!llR)setWorld('lip_lr',new THREE.Vector3(mouthCenter.x-size.x*0.07,mouthCenter.y-size.y*0.035,mouthCenter.z));
+  setWorld('lip_lm',llL&&llR?llL.clone().add(llR).multiplyScalar(0.5):new THREE.Vector3(mouthCenter.x,mouthCenter.y-size.y*0.04,mouthCenter.z+size.z*0.02));
+  const tongue=pick('tongue',['tongueOut']);
+  if(!tongue)setWorld('tongue',new THREE.Vector3(mouthCenter.x,mouthCenter.y-size.y*0.01,mouthCenter.z-size.z*0.06));
+
+  const jawOpen=new THREE.Vector3(mouthCenter.x,face.min.y+size.y*0.04,mouthCenter.z-size.z*0.04);
+  setWorld('jaw_open',jawOpen);
+  setWorld('jaw_shift',new THREE.Vector3(center.x-size.x*0.18,face.min.y+size.y*0.12,mouthCenter.z-size.z*0.08));
+
+  const neckBase=neckBone?neckBone.getWorldPosition(new THREE.Vector3()):
+    new THREE.Vector3(center.x,face.min.y-size.y*0.18,center.z);
+  const neckY=Math.min(face.min.y-size.y*0.10,neckBase.y+size.y*0.10);
+  const neckZ=mouthCenter.z-size.z*0.18;
+  setWorld('neck_yaw',new THREE.Vector3(center.x,neckY-size.y*0.04,neckZ),'neck');
+  setWorld('neck_pitch',new THREE.Vector3(center.x-size.x*0.18,neckY,neckZ-size.z*0.05),'neck');
+  setWorld('neck_roll',new THREE.Vector3(center.x+size.x*0.18,neckY,neckZ-size.z*0.05),'neck');
+  return anchors;
+}
+
+export async function createGlbView(
+  canvas:HTMLCanvasElement,
+  model:File|string,
+  signal:AbortSignal=new AbortController().signal,
+  initialPreset:CameraPreset='closeup',
+  onPreset?:(preset:CameraPreset)=>void,
+  monitor=false,
+):Promise<FaceView>{
+  const file=typeof model==='string'?await localFile(model,signal):model;
+  signal.throwIfAborted();
+  if(file.size>64*1024*1024)throw Error('请选择小于 64 MB 的 GLB / VRM 文件');
+  const buffer=await file.arrayBuffer();
+  signal.throwIfAborted();
+
+  const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const gltf=await loader.parseAsync(buffer,'');
+  signal.throwIfAborted();
+
+  let renderer:THREE.WebGLRenderer|undefined,unbind:(()=>void)|undefined;
+  const geometries=new Set<THREE.BufferGeometry>();
+  const materials=new Set<THREE.Material>();
+  const textures=new Set<THREE.Texture>();
+  const root=gltf.scene;
+
+  const dispose=()=>{
+    unbind?.();
+    mixer.stopAllAction();
+    for(const t of textures)t.dispose();
+    for(const m of materials)m.dispose();
+    for(const g of geometries)g.dispose();
+    renderer?.dispose();
+  };
+
+  const mixer=new THREE.AnimationMixer(root);
+  try{
+    let neckBone:THREE.Object3D|null=null;
+    let headBone:THREE.Object3D|null=null;
+    const morphMeshes:THREE.Mesh[]=[];
+    const morphNames=new Set<string>();
+
+    // VRM 0.x 朝向 -Z，转过来面对相机；头颈局部俯仰与歪头轴随之反向。
+    const vrm=(gltf.parser.json as {extensions?:{VRM?:{specVersion?:string}}}).extensions?.VRM;
+    const vrm0=String(vrm?.specVersion??'').startsWith('0');
+    if(vrm0)root.rotation.y=Math.PI;
+    root.traverse(obj=>{
+      // 头颈骨骼：BlueMaid 的 neck/head、Mixamo 的 Neck/Head（可带 mixamorig 前缀）、VRoid 的 J_Bip_C_Neck/Head。
+      if((obj as THREE.Bone).isBone){
+        if(!neckBone&&/(^|[_:])neck$/i.test(obj.name))neckBone=obj;
+        if(!headBone&&/(^|[_:])head$/i.test(obj.name))headBone=obj;
+      }
+      if((obj as THREE.Mesh).isMesh){
+        const mesh=obj as THREE.Mesh;
+        mesh.frustumCulled=false;
+        if(mesh.geometry)geometries.add(mesh.geometry);
+        const mats=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+        for(const mat of mats){
+          if(!mat)continue;
+          materials.add(mat);
+          const anyMat=mat as THREE.MeshStandardMaterial&{map?:THREE.Texture|null};
+          if(anyMat.map)textures.add(anyMat.map);
+        }
+        if(mesh.morphTargetDictionary&&mesh.morphTargetInfluences){
+          morphMeshes.push(mesh);
+          for(const name of Object.keys(mesh.morphTargetDictionary))morphNames.add(name);
+        }
+      }
+    });
+
+    const arkit=isArkitRig(morphNames);
+    const arkitTargets=arkit?morphMeshes.map(mesh=>Object.entries(mesh.morphTargetDictionary!)
+      .map(([name,slot])=>[slot,arkitMorphIndex(name)] as const)
+      .filter((pair):pair is readonly [number,number]=>pair[1]!==undefined)):[];
+    const restNeck=neckBone?(neckBone as THREE.Object3D).quaternion.clone():null;
+    const restHead=headBone?(headBone as THREE.Object3D).quaternion.clone():null;
+
+    const scene=new THREE.Scene();
+    const key=new THREE.DirectionalLight(0xfff8f5,1.0),rim=new THREE.DirectionalLight(0xb8d4ff,1.5);
+    key.position.set(-0.6,1.2,2);rim.position.set(1,1,-1.5);
+    scene.add(root,new THREE.HemisphereLight(0xffffff,0xe1cbcf,2.2),key,rim);
+    scene.updateMatrixWorld(true);
+
+    // Prepare stripped skeletal animations (all 108 bones + hands/hair morphs; face morphs stay live-driven).
+    const actions=new Map<string,THREE.AnimationAction>();
+    const clipNames:string[]=[];
+    for(const rawClip of gltf.animations){
+      const clean=stripFaceMorphTracks(rawClip);
+      const act=mixer.clipAction(clean);
+      actions.set(rawClip.name,act);
+      clipNames.push(rawClip.name);
+    }
+
+    let currentClipName:string|null=null;
+    let manualClipId:string|null=null;
+    let oneShotEndAt=-Infinity;
+    const playClip=(clipName:string,loop:boolean,fadeS=0.3)=>{
+      const next=actions.get(clipName);
+      if(!next)return false;
+      if(currentClipName===clipName&&loop)return true;
+      const prev=currentClipName?actions.get(currentClipName):undefined;
+      next.reset();
+      next.setLoop(loop?THREE.LoopRepeat:THREE.LoopOnce,loop?Infinity:1);
+      next.clampWhenFinished=!loop;
+      next.enabled=true;
+      next.setEffectiveWeight(1);
+      next.play();
+      if(prev&&prev!==next)prev.crossFadeTo(next,fadeS,false);
+      currentClipName=clipName;
+      return true;
+    };
+    if(actions.has('Idle')){
+      playClip('Idle',true,0);
+      mixer.update(0);
+    }
+
+    // Frame camera from rest-pose mesh geometry bounds (immune to SkinnedMesh pose shift) & head/neck geometry.
+    scene.updateMatrixWorld(true);
+    const box=new THREE.Box3();
+    for(const geo of geometries){
+      if(!geo.boundingBox)geo.computeBoundingBox();
+      if(geo.boundingBox)box.union(geo.boundingBox);
+    }
+    if(box.isEmpty())box.setFromObject(root);
+    const neckWorld=new THREE.Vector3(0,box.min.y+(box.max.y-box.min.y)*0.8,0);
+    const headWorld=new THREE.Vector3(0,box.min.y+(box.max.y-box.min.y)*0.85,0);
+    if(neckBone)(neckBone as THREE.Object3D).getWorldPosition(neckWorld);
+    if(headBone)(headBone as THREE.Object3D).getWorldPosition(headWorld);
+    // ARKit 模型的头骨骼位置因模型而异；特写改按会被表情形态推动的顶点（即脸）取景。
+    const face=arkit?faceBounds(morphMeshes):null;
+
+    const unit=Math.max(0.04,Math.abs(headWorld.y-neckWorld.y)||((box.max.y-box.min.y)*0.05));
+    const top=Math.max(box.max.y,headWorld.y+2.6*unit);
+    const bottom=box.min.y;
+    const totalHeight=Math.max(unit*4,top-bottom);
+    const hasBody=totalHeight>unit*6;
+    const faceHeight=face?face.max.y-face.min.y:0;
+    const closeupHalf=face?faceHeight*(monitor?1.15:0.95):unit*(monitor?2.55:2.15);
+    const closeupY=face?(face.min.y+face.max.y)/2+faceHeight*0.12:headWorld.y+0.55*unit;
+    if(face)headWorld.set((face.min.x+face.max.x)/2,headWorld.y,(face.min.z+face.max.z)/2);
+    const halfBottom=top-totalHeight*0.52;
+    const halfHalf=(top-halfBottom)*0.55,halfY=(top+halfBottom)*0.5;
+    const fullHalf=totalHeight*0.57,fullY=(top+bottom)*0.5;
+
+    const camera=new THREE.PerspectiveCamera(26,1,Math.max(0.01,unit*0.3),Math.max(20,totalHeight*30));
+    const rigCam=new FaceCamera({
+      closeupHalf,closeupY,halfHalf,halfY,fullHalf,fullY,
+      minHalf:unit*0.85,maxHalf:fullHalf*1.35,
+      centerX:headWorld.x,centerZ:headWorld.z,hasBody,
+    },initialPreset);
+    const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false;
+    unbind=bindCanvasCamera(canvas,rigCam,onPreset);
+
+    const view=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
+    renderer=view;
+    view.outputColorSpace=THREE.SRGBColorSpace;
+    view.toneMapping=THREE.NoToneMapping;
+    view.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+    if(arkit){
+      // 写实 PBR 材质需要环境光；不少导出把皮肤、牙齿的金属度留成默认 1，没有环境时牙齿发灰发黑。
+      const pmrem=new THREE.PMREMGenerator(view);
+      const environment=pmrem.fromScene(new RoomEnvironment(),0.04).texture;
+      textures.add(environment);
+      pmrem.dispose();
+      scene.environment=environment;
+      scene.environmentIntensity=0.8;
+      for(const mat of materials){
+        const standard=mat as THREE.MeshStandardMaterial;
+        if(standard.isMeshStandardMaterial&&/teeth|tongue|skin|head|body|eye|mouth/i.test(mat.name))standard.metalness=0;
+      }
+    }
+
+    const modelActions=buildGlbModelActions(clipNames,morphNames);
+    const timedMorphs=new Map<string,number>();
+    const toggledMorphs=new Set<string>();
+    const toggleLevels=new Map<string,number>();
+    let semanticMood:string|null=null;
+    let semanticSounds:readonly string[]=[];
+    let lastSpeakAt=-Infinity;
+
+    const qNeck=new THREE.Quaternion(),qHead=new THREE.Quaternion();
+    const euler=new THREE.Euler(0,0,0,'YXZ');
+    const anchorPoint=new THREE.Vector3();
+    let lastUpdate=performance.now(),lastRender=performance.now();
+    let width=0,height=0;
+
+    const applyCamera=(dt:number)=>{
+      rigCam.step(dt,reduced);
+      const eye=rigCam.eye(camera.fov,camera.aspect||1);
+      camera.position.set(eye.x,eye.y,eye.z);
+      camera.lookAt(rigCam.current.targetX,rigCam.current.targetY,rigCam.current.targetZ);
+    };
+    applyCamera(0);
+
+    const anchorMap:Partial<Record<AnchorSite,LocalAnchor>>=
+      monitor&&arkit&&face?buildArkitAnchors(morphMeshes,face,headBone,neckBone):BLUEMAID_ANCHORS_LOCAL;
+
+    return {
+      mapped:morphNames.size,
+      hasBody,
+      modelActions,
+      setPreset(preset){rigCam.setPreset(preset);},
+      resetView(){rigCam.reset();},
+      projectAnchors(sites){
+        const result:Partial<Record<AnchorSite,ProjectedAnchor>>={};
+        if(!width||!height)return result;
+        scene.updateMatrixWorld(true);
+        for(const site of sites){
+          const def=anchorMap[site];
+          if(!def)continue;
+          const bone=def.bone==='neck'?neckBone:headBone;
+          if(!bone)continue;
+          anchorPoint.set(def.pos[0],def.pos[1],def.pos[2]).applyMatrix4((bone as THREE.Object3D).matrixWorld).project(camera);
+          result[site]={
+            x:(anchorPoint.x+1)*width/2,
+            y:(1-anchorPoint.y)*height/2,
+            depth:anchorPoint.z,
+            visible:Math.abs(anchorPoint.z)<=1&&Math.abs(anchorPoint.x)<=1.15&&Math.abs(anchorPoint.y)<=1.15,
+          };
+        }
+        return result;
+      },
+      triggerModelAction(id){
+        const body=BODY_CLIP_BY_ID.get(id);
+        if(body&&actions.has(body.clipName)){
+          if(body.loop){
+            if(manualClipId===id){
+              manualClipId=null;
+              if(actions.has('Idle'))playClip('Idle',true,0.35);
+            }else{
+              manualClipId=id;
+              oneShotEndAt=-Infinity;
+              playClip(body.clipName,true,0.28);
+            }
+          }else{
+            manualClipId=id;
+            const dur=actions.get(body.clipName)!.getClip().duration;
+            oneShotEndAt=performance.now()/1000+dur;
+            playClip(body.clipName,false,0.22);
+          }
+          return true;
+        }
+        const morphAct=MORPH_ACTION_BY_ID.get(id);
+        if(morphAct){
+          if(morphAct.toggle){
+            if(toggledMorphs.has(id))toggledMorphs.delete(id);
+            else toggledMorphs.add(id);
+            if(!toggleLevels.has(id))toggleLevels.set(id,0);
+          }else{
+            timedMorphs.set(id,performance.now()/1000);
+          }
+          return true;
+        }
+        return false;
+      },
+      clearModelActions(){
+        manualClipId=null;
+        oneShotEndAt=-Infinity;
+        timedMorphs.clear();
+        toggledMorphs.clear();
+        if(actions.has('Idle'))playClip('Idle',true,0.35);
+      },
+      activeModelActions(){
+        const nowSec=performance.now()/1000;
+        const active:string[]=[];
+        if(manualClipId)active.push(manualClipId);
+        for(const id of toggledMorphs)active.push(id);
+        for(const [id,start] of timedMorphs){
+          if(nowSec-start<=TIMED_DURATION)active.push(id);
+        }
+        return active;
+      },
+      setSemanticMood(emotion,sounds){
+        semanticMood=emotion;
+        semanticSounds=sounds??[];
+      },
+      update(weights,pose,expressionGain){
+        const nowMs=performance.now();
+        const dt=Math.min(0.1,Math.max(0,(nowMs-lastUpdate)/1000));
+        lastUpdate=nowMs;
+        const nowSec=nowMs/1000;
+
+        // Manage one-shot body completion & gentle Idle <-> Talk auto switching when no manual body clip is pinned.
+        if(manualClipId&&oneShotEndAt>-Infinity&&nowSec>=oneShotEndAt){
+          manualClipId=null;
+          oneShotEndAt=-Infinity;
+          if(actions.has('Idle'))playClip('Idle',true,0.38);
+        }
+        const jawOpen=weights[ARKIT_INDEX.jawOpen]??0;
+        if(jawOpen>0.09)lastSpeakAt=nowSec;
+        if(!manualClipId&&!monitor){
+          if(nowSec-lastSpeakAt<0.55&&actions.has('Talk'))playClip('Talk',true,0.35);
+          else if(nowSec-lastSpeakAt>=0.65&&actions.has('Idle'))playClip('Idle',true,0.45);
+        }
+        mixer.update(reduced?dt*0.35:dt);
+
+        // Additively compose live head/neck tracking over the skeletal animation (30% neck, 70% head).
+        // 没有骨骼动画在播时先回到原姿态，否则每帧乘上去会越转越多。
+        if(!currentClipName){
+          if(restNeck)(neckBone as THREE.Object3D|null)?.quaternion.copy(restNeck);
+          if(restHead)(headBone as THREE.Object3D|null)?.quaternion.copy(restHead);
+        }
+        const flip=vrm0?-1:1;
+        const pitch=THREE.MathUtils.clamp(pose.pitch,-0.33,0.33)*flip;
+        const yaw=THREE.MathUtils.clamp(pose.yaw,-0.55,0.55);
+        const roll=THREE.MathUtils.clamp(-pose.roll,-0.3,0.3)*flip;
+        if(neckBone){
+          euler.set(pitch*0.3,yaw*0.3,roll*0.3,'YXZ');
+          qNeck.setFromEuler(euler);
+          (neckBone as THREE.Object3D).quaternion.multiply(qNeck);
+        }
+        if(headBone){
+          euler.set(pitch*0.7,yaw*0.7,roll*0.7,'YXZ');
+          qHead.setFromEuler(euler);
+          (headBone as THREE.Object3D).quaternion.multiply(qHead);
+        }
+
+        if(arkit){
+          // ARKit 模型：52 个通道同名直写，头、眼、牙、舌、眉、睫毛各个网格一起动。
+          morphMeshes.forEach((mesh,i)=>{
+            const infl=mesh.morphTargetInfluences!;
+            for(const [slot,channel] of arkitTargets[i])infl[slot]=Math.min(1,Math.max(0,weights[channel]??0));
+          });
+          return;
+        }
+        // Write live ARKit 52 -> BlueMaid facial morphs + manual model morph buttons.
+        const projected=projectGlbFaceMorphs(weights,semanticMood,semanticSounds);
+        const extra:Record<string,number>={};
+        for(const [id,start] of [...timedMorphs.entries()]){
+          const elapsed=nowSec-start;
+          if(elapsed>TIMED_DURATION){timedMorphs.delete(id);continue;}
+          const act=MORPH_ACTION_BY_ID.get(id);
+          const k=envelope(elapsed,TIMED_ATTACK,TIMED_HOLD,TIMED_RELEASE)*Math.min(1.4,expressionGain??1);
+          if(act)for(const m of act.morphs)extra[m]=Math.max(extra[m]??0,Math.min(1,k));
+        }
+        const alpha=1-Math.exp(-dt/0.12);
+        for(const [id,level] of [...toggleLevels.entries()]){
+          const target=toggledMorphs.has(id)?1:0;
+          const next=Math.abs(target-level)<1e-3?target:level+(target-level)*alpha;
+          if(next===0&&target===0){toggleLevels.delete(id);continue;}
+          toggleLevels.set(id,next);
+          const act=MORPH_ACTION_BY_ID.get(id);
+          if(act)for(const m of act.morphs)extra[m]=Math.max(extra[m]??0,next);
+        }
+
+        const faceValues:Record<string,number>={
+          ...projected,
+          happy:Math.max(projected.happy,extra.happy??0),
+          smile:Math.max(projected.smile,extra.smile??0),
+        };
+        for(const mesh of morphMeshes){
+          const dict=mesh.morphTargetDictionary!;
+          const infl=mesh.morphTargetInfluences!;
+          if(GLB_FACE_MORPH_NODES.has(mesh.name)){
+            for(const [name,idx] of Object.entries(dict)){
+              infl[idx]=faceValues[name]??0;
+            }
+          }else if(extra.foldPalm!==undefined&&dict.foldPalm!==undefined){
+            infl[dict.foldPalm]=Math.max(infl[dict.foldPalm],extra.foldPalm);
+          }
+        }
+      },
+      render(){
+        const now=performance.now(),dt=(now-lastRender)/1000;lastRender=now;
+        applyCamera(dt);
+        view.render(scene,camera);
+      },
+      resize(w,h){
+        const x=Math.max(1,Math.round(w)),y=Math.max(1,Math.round(h));
+        if(width===x&&height===y)return;
+        width=x;height=y;
+        camera.aspect=x/y;
+        camera.updateProjectionMatrix();
+        applyCamera(0);
+        view.setSize(x,y,false);
+        view.render(scene,camera);
+      },
+      dispose,
+    };
+  }catch(error){dispose();throw error;}
+}

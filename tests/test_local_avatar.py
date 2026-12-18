@@ -47,3 +47,65 @@ def test_anna_linked_file_cannot_leave_user_model_folder(tmp_path):
     local = TestClient(app, base_url="http://localhost", client=("::1", 4500))
     assert local.get("/api/local-avatar/models").json() == []
     assert local.get("/api/local-avatar/asset/anna.pmx").status_code == 404
+
+
+def test_bluemaid_glb_allowlisted_loopback_and_blocks_blend_or_symlink(tmp_path):
+    pack = tmp_path / "sidecars" / "BlueMaid" / "BlueMaid-6.2"
+    pack.mkdir(parents=True)
+    (pack / "BlueMaid-Lite.glb").write_bytes(b"glTF-sample")
+    (pack / "BlueMaid.blend").write_bytes(b"secret-blend")
+    app = FastAPI()
+    app.include_router(avatar_router(tmp_path))
+    local = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 43211))
+    assert local.get("/api/local-avatar/models").json() == ["BlueMaid-Lite.glb"]
+    res = local.get("/api/local-avatar/asset/BlueMaid-Lite.glb")
+    assert res.status_code == 200
+    assert res.content == b"glTF-sample"
+    assert res.headers["content-type"].startswith("model/gltf-binary")
+    assert local.get("/api/local-avatar/asset/BlueMaid.blend").status_code == 404
+    remote = TestClient(app, base_url="http://localhost", client=("192.0.2.9", 54321))
+    assert remote.get("/api/local-avatar/models").json() == []
+    assert remote.get("/api/local-avatar/asset/BlueMaid-Lite.glb").status_code == 404
+
+
+def test_haku_pmx_serves_only_its_diffuse_maps_from_textures_and_spa(tmp_path):
+    base = tmp_path / "sidecars" / "现代都市真实弱音拖鞋"
+    (base / "textures").mkdir(parents=True)
+    (base / "spa").mkdir()
+    (base / "现代都市真实弱音拖鞋_1.pmx").write_bytes(b"haku")
+    (base / "现代都市真实弱音运动休闲鞋_1.pmx").write_bytes(b"other")
+    (base / "textures" / "Eyes Alt.jpg").write_bytes(b"jpg")
+    (base / "spa" / "D1.png").write_bytes(b"png")
+    (base / "spa" / "s.spa").write_bytes(b"sphere")
+    (base / "读我.txt").write_text("readme")
+    app = FastAPI()
+    app.include_router(avatar_router(tmp_path))
+    local = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 43212))
+    asset = "/api/local-avatar/asset/"
+    haku = "?model=%E7%8E%B0%E4%BB%A3%E9%83%BD%E5%B8%82%E7%9C%9F%E5%AE%9E%E5%BC%B1%E9%9F%B3%E6%8B%96%E9%9E%8B_1.pmx"
+    assert local.get("/api/local-avatar/models").json() == ["现代都市真实弱音拖鞋_1.pmx"]
+    assert local.get(asset + "现代都市真实弱音拖鞋_1.pmx").content == b"haku"
+    assert local.get(asset + "Eyes%20Alt.jpg" + haku).content == b"jpg"
+    assert local.get(asset + "D1.png" + haku + "&folder=spa").content == b"png"
+    for denied in ("现代都市真实弱音运动休闲鞋_1.pmx", "s.spa" + haku + "&folder=spa", "读我.txt" + haku,
+                   "D1.png" + haku + "&folder=..", "D1.png" + haku + "&folder=tex", "Eyes%20Alt.jpg",
+                   "Eyes%20Alt.jpg?model=anna.pmx"):
+        assert local.get(asset + denied).status_code == 404, denied
+    remote = TestClient(app, base_url="http://localhost", client=("192.0.2.9", 54322))
+    assert remote.get(asset + "Eyes%20Alt.jpg" + haku).status_code == 404
+
+
+def test_arkit_models_listed_and_vrm_served_as_gltf(tmp_path):
+    base = tmp_path / "sidecars" / "ARKit模型"
+    base.mkdir(parents=True)
+    for name in ("mpfb.glb", "PS_Female.vrm"):
+        (base / name).write_bytes(b"glTF")
+    (base / "来源与许可.txt").write_text("licence")
+    app = FastAPI()
+    app.include_router(avatar_router(tmp_path))
+    local = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 43213))
+    assert local.get("/api/local-avatar/models").json() == ["mpfb.glb", "PS_Female.vrm"]
+    res = local.get("/api/local-avatar/asset/PS_Female.vrm")
+    assert res.content == b"glTF" and res.headers["content-type"].startswith("model/gltf-binary")
+    assert local.get("/api/local-avatar/asset/brunette.glb").status_code == 404
+    assert local.get("/api/local-avatar/asset/%E6%9D%A5%E6%BA%90%E4%B8%8E%E8%AE%B8%E5%8F%AF.txt").status_code == 404

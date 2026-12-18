@@ -5,12 +5,13 @@ import {useEffect,useRef,useState} from 'react';
 import {api,robotPath} from './api';
 import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,decodeFaceFrames,decodeFaceStop,emotionText,FaceTimeline,
   PlaybackClock,semanticEmotionText,streamKey,TTS_RATE} from './face-frames';
-import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,EMOTION_ONSET_CLIPS,
-  ExpressionLayer,FACE_COMMANDS,SOUND_ONSET_CLIPS,type TriggerSource} from './face-rig';
+import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,type Demeanor,DEMEANOR_MOUTH,DEMEANORS,
+  EMOTION_ONSET_CLIPS,ExpressionLayer,FACE_COMMANDS,restrainMouth,saveDemeanor,savedDemeanor,SOUND_ONSET_CLIPS,
+  type SpeechCue,type TriggerSource} from './face-rig';
 import {AliveEngine,ATTENTION_LABELS,IDLE_LABELS,type IdleMood,type PerceptionSnapshot,type SimPerceptionEvent} from './face-perception';
 import {usePodReadout} from './annie-state-pod';
 import {createFaceView,type FaceView} from './face-scene';
-import {modelLabel,modelName,useAnnaLibrary,type Selection,type Avatar} from './local-avatar';
+import {isGlbModel,modelCredit,modelLabel,useAnnaLibrary,type Selection,type Avatar} from './local-avatar';
 import {type CameraPreset} from './face-camera';
 import type {ModelActionGroup,ModelMorphAction} from './face-mmd-rig';
 import {formatServoValue,sampleVirtualServos,SERVO_COUNT} from './face-servos';
@@ -77,7 +78,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const [saved,setLocal]=useState(selection.current);
   const anna=useAnnaLibrary();
   const local=saved.chosen?saved:{...saved,model:anna?.[0]??null};
-  const models=[...(anna??[]),...local.files.filter(file=>/\.pmx$/i.test(file.name)).sort((a,b)=>a.name.localeCompare(b.name,'en'))];
+  const models=[...(anna??[]),...local.files.filter(file=>/\.(pmx|glb|vrm)$/i.test(file.name)).sort((a,b)=>a.name.localeCompare(b.name,'en'))];
   const picker=useRef<HTMLInputElement>(null);
   const motionPicker=useRef<HTMLInputElement>(null);
   const [move,setMove]=useState<{label:string;motion:HeadMotion}|null>(null);
@@ -114,10 +115,12 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     setLocal(selection.current);
   }
   function openFolder(input:HTMLInputElement){
-    const files=Array.from(input.files??[]).filter(file=>/\.(pmx|png|jpe?g|webp)$/i.test(file.name));
+    const files=Array.from(input.files??[]).filter(file=>/\.(pmx|glb|vrm|png|jpe?g|webp)$/i.test(file.name));
     input.value='';
-    const model=files.find(file=>/^anna\.pmx$/i.test(file.name))??files.find(file=>/\.pmx$/i.test(file.name));
-    if(!model){setFolderError('未找到 PMX，请选择含模型和贴图的文件夹');return;}
+    const model=files.find(file=>/^anna\.pmx$/i.test(file.name))
+      ??files.find(file=>/\.pmx$/i.test(file.name))
+      ??files.find(file=>/\.(glb|vrm)$/i.test(file.name));
+    if(!model){setFolderError('未找到 PMX 或 GLB/VRM，请选择含模型的文件夹');return;}
     selectModel(model,files);
   }
   const playback=(key:string,now:number)=>{
@@ -142,6 +145,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const perceptionDefault=faceConfig?.perception_alive??true;
   const semanticDefault=faceConfig?.semantic_emotion??true;
   const [gain,setGain]=useState(1.15);  // 用户：白模可以浮夸一点（旁路已经把下巴放大、闭唇对齐）
+  const [demeanor,setDemeanor]=useState<Demeanor>(savedDemeanor);
   const [follow,setFollow]=useState(true);
   const [idlePatrol,setIdlePatrol]=useState(idlePatrolDefault);
   const [perceptionOn,setPerceptionOn]=useState(perceptionDefault);
@@ -155,7 +159,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const edited=useRef({patrol:false,perception:false,semantic:false});
   const [view,setView]=useState<View|null>(null);
   const previewYaw=personAngle===null?null:personAngle*Math.PI/180;
-  const currentSettings={gain,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion,previewYaw,previewMood,energyPct};
+  const currentSettings={gain,demeanor,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion,previewYaw,previewMood,energyPct};
   const settings=useRef(currentSettings);
   settings.current=currentSettings;
   const core=useRef<{timeline:FaceTimeline;clock:PlaybackClock;layer:ExpressionLayer;alive:AliveEngine;
@@ -166,7 +170,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   if(!core.current){
     const startSec=performance.now()/1000;
     core.current={timeline:new FaceTimeline(),clock:new PlaybackClock(),
-      layer:new ExpressionLayer(startSec,Math.random,{idlePatrol:idlePatrolDefault}),
+      layer:new ExpressionLayer(startSec,Math.random,{idlePatrol:idlePatrolDefault,demeanor}),
       alive:new AliveEngine(startSec),rooms:{},health:null,command:null,shown:new Float32Array(ARKIT_COUNT),
       servoFrame:new Float32Array(SERVO_COUNT),neckDeg:{yawDeg:0,pitchDeg:0,rollDeg:0},
       activeMood:null,activeSounds:[],lastMoodBeatKey:null,lastMoodBeatAt:-Infinity,speaking:false,source:null};
@@ -183,6 +187,11 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     if(!edited.current.perception)setPerceptionOn(perceptionDefault);
     if(!edited.current.semantic)setSemanticOn(semanticDefault);
   },[idlePatrolDefault,perceptionDefault,semanticDefault]);
+
+  useEffect(()=>{
+    core.current!.layer.setDemeanor(demeanor);
+    saveDemeanor(demeanor);
+  },[demeanor]);
 
   useEffect(()=>{
     core.current!.layer.setIdlePatrol(idlePatrol,performance.now()/1000);
@@ -226,12 +235,11 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       if(disposed||!face)return;
       const now=performance.now(),dt=Math.min(0.1,(now-last)/1000);last=now;
       const timeline=state.timeline;
-      let speaking=false,source:string|null=null;
+      let speaking=false,source:string|null=null,cursor:number|null=null;
       const live=liveAudition(roomId,now);
       const key=live?.key??timeline.key;
       if(key&&!timeline.isRetired(key)){
         const receipt=playback(key,now);
-        let cursor:number|null=null;
         if(receipt){cursor=receipt.state==='playing'?receipt.samples:null;source=receipt.source;}
         else if(key===timeline.key&&timeline.firstArrival!==null&&now-timeline.firstArrival>RECEIPT_WAIT_MS){
           cursor=(timeline.firstStart??0)+(now-timeline.firstArrival-RECEIPT_WAIT_MS)*TTS_RATE/1000;
@@ -245,6 +253,16 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
             speaking=true;
           }
         }
+      }
+      const style=settings.current.demeanor;
+      if(speaking)restrainMouth(sample,DEMEANOR_MOUTH[style]);
+      // 往后看表情帧：句间停顿有多长、这段是说完了还是被打断、这句的语义情绪，交给动作层安排神态。
+      let speech:SpeechCue|undefined;
+      if(key&&key===timeline.key){
+        const ahead=speaking&&cursor!==null&&source!=='audition_jaw'?timeline.lookahead(cursor):null;
+        speech={silentAhead:ahead?.silentS??0,
+          until:ahead?.until??(timeline.final&&timeline.stoppedAt===null?'end':'unknown'),
+          interrupted:timeline.stoppedAt!==null,mood:timeline.semanticEmotion??settings.current.cloudEmotion??null};
       }
       const release=1-Math.exp(-dt/(timeline.stoppedAt===null?RELEASE_S:INTERRUPT_RELEASE_S));
       const amount=settings.current.gain;
@@ -264,7 +282,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         previewMood:settings.current.previewMood,
         energyPct:settings.current.energyPct,
       });
-      const head=state.layer.apply(base,nowSec,speaking,state.shown,amount,{...directive,reducedMotion:motion.matches});
+      const head=state.layer.apply(base,nowSec,speaking,state.shown,amount,{...directive,reducedMotion:motion.matches},speech);
       let mood:string|null=null;
       let sounds:string[]=[];
       if(settings.current.semanticOn){
@@ -309,8 +327,12 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       }
       frame=requestAnimationFrame(loop);
     };
-    const loading=model?import('./face-mmd').then(({createMmdView})=>
-      createMmdView(surface,local.files,model,controller.signal,presetRef.current,next=>setPresetState(next)))
+    const loading=model
+      ?isGlbModel(model)
+        ?import('./face-glb').then(({createGlbView})=>
+          createGlbView(surface,model,controller.signal,presetRef.current,next=>setPresetState(next)))
+        :import('./face-mmd').then(({createMmdView})=>
+          createMmdView(surface,local.files,model,controller.signal,presetRef.current,next=>setPresetState(next)))
       :createFaceView(surface,undefined,next=>setPresetState(next));
     loading.then(created=>{
       if(disposed){created.dispose();return;}
@@ -318,7 +340,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       setHasBody(Boolean(created.hasBody));
       const actions=created.modelActions??[];
       setModelActions(actions);
-      if(!actions.length)setActionTab('general');
+      setActionTab(prev=>prev==='general'||actions.some(item=>item.group===prev)?prev:'general');
       if(!created.hasBody)setPresetState('closeup');
       setLoaded(true);
       const box=stage.current?.getBoundingClientRect();
@@ -414,10 +436,12 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const roomsOpen=CORE_CHANNELS.every(channel=>view?.rooms[channel]==='open');
   const activeModelSet=new Set(view?.activeModel??[]);
   const modelByGroup={
+    body:modelActions.filter(item=>item.group==='body'),
     eyes:modelActions.filter(item=>item.group==='eyes'),
     mouth:modelActions.filter(item=>item.group==='mouth'),
     fx:modelActions.filter(item=>item.group==='fx'),
   };
+  const credit=modelCredit(local.model);
   const servos=view?.servos??[];
   const mode=view?.mode??(idlePatrol?'patrol':'idle');
   const attention=view?.alive.attention??'rest';
@@ -494,8 +518,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
           :<button type="button" className="face-view-btn"
             onClick={()=>faceRef.current?.resetView?.()}>复位视角</button>}
       </div>}
-      {local.model&&/^anna(_二阶段)?\.pmx$/i.test(modelName(local.model))&&
-        <span className="face-credit">模型　鸣潮 / 白泽</span>}
+      {credit&&<span className="face-credit" title={credit.title}>{credit.text}</span>}
       <span className={'face-preview-state '+(view?.speaking?'speaking':'')} role="status" data-attention={attention}>
         {error??(!loaded?(anna===null?'检查本机模型…':'加载'+modelLabel(local.model)+'…'):view?.speaking?'说话中 · '+(SOURCE_LABELS[view.source??'']??'—'):
           view?.previewLabel?'预览 · '+view.previewLabel:stateLabel)}
@@ -511,6 +534,11 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         }} aria-label="表情夸张程度"/>
       <output>{Number(gain.toFixed(2))}×</output>
     </label>
+    <div className="face-demeanor" role="group" aria-label="神态风格">
+      <span>神态</span>
+      {DEMEANORS.map(item=><button key={item.id} type="button" className="face-sim-btn" title={item.title}
+        aria-pressed={demeanor===item.id} onClick={()=>setDemeanor(item.id)}>{item.label}</button>)}
+    </div>
     <div className="face-demo-tools" role="group" aria-label="本地动作演示">
       <button type="button" className="face-sim-btn" disabled={busy&&!playingDemo}
         onClick={()=>playingDemo?core.current!.layer.stopPreview():core.current!.layer.showExpressions(performance.now()/1000)}>
@@ -654,6 +682,9 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       <button type="button" role="tab" aria-selected={actionTab==='general'}
         className={'face-tab-btn'+(actionTab==='general'?' active':'')}
         onClick={()=>setActionTab('general')}>通用 ({FACE_COMMANDS.length})</button>
+      {modelByGroup.body.length>0&&<button type="button" role="tab" aria-selected={actionTab==='body'}
+        className={'face-tab-btn'+(actionTab==='body'?' active':'')}
+        onClick={()=>setActionTab('body')}>全身动作 ({modelByGroup.body.length})</button>}
       {modelByGroup.eyes.length>0&&<button type="button" role="tab" aria-selected={actionTab==='eyes'}
         className={'face-tab-btn'+(actionTab==='eyes'?' active':'')}
         onClick={()=>setActionTab('eyes')}>模型眉眼 ({modelByGroup.eyes.length})</button>}

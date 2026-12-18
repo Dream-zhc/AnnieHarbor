@@ -3,7 +3,7 @@
 // 颈部 3 轴置顶展示，支持目标值（虚线）vs 嵌入式回传（实线）双轨 30 Hz 曲线与 3D 表面锚点双向高亮。
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import {api,type Health} from './api';
-import {modelLabel,useAnnaLibrary} from './local-avatar';
+import {isGlbModel,modelCredit,modelLabel,useAnnaLibrary} from './local-avatar';
 import {
   FEEDBACK_MODE_LABELS,
   GROUP_COLORS,
@@ -24,7 +24,8 @@ import {
   type ServoSpec,
 } from './actuator-protocol';
 import {ARKIT_COUNT,FaceTimeline,PlaybackClock,decodeFaceFrames,decodeFaceStop} from './face-frames';
-import {ACTION_CLIPS,CONTROL_MODE_LABELS,ExpressionLayer,type ControlMode,type HeadPose} from './face-rig';
+import {ACTION_CLIPS,CONTROL_MODE_LABELS,DEMEANOR_KEY,DEMEANOR_MOUTH,ExpressionLayer,restrainMouth,savedDemeanor,
+  type ControlMode,type HeadPose,type SpeechCue} from './face-rig';
 import {connectRoomChannel,subscribeRoom,type RoomChannelClient,type RoomState} from './face-room';
 import {createFaceView,type FaceView,type ProjectedAnchor} from './face-scene';
 import {
@@ -236,6 +237,12 @@ export function ServoMonitorPage(){
   const pausedRef=useRef(paused);pausedRef.current=paused;
   const echoRef=useRef(echoMode);echoRef.current=echoMode;
   const simEnabledRef=useRef(simEnabled);simEnabledRef.current=simEnabled;
+  const demeanorRef=useRef(savedDemeanor());
+  useEffect(()=>{
+    const sync=(event:StorageEvent)=>{if(event.key===DEMEANOR_KEY)demeanorRef.current=savedDemeanor();};
+    window.addEventListener('storage',sync);
+    return ()=>window.removeEventListener('storage',sync);
+  },[]);
   const filterRef=useRef(anchorFilter);filterRef.current=anchorFilter;
 
   const coreRef=useRef<{
@@ -258,7 +265,7 @@ export function ServoMonitorPage(){
     coreRef.current={
       timeline:new FaceTimeline(),
       clock:new PlaybackClock(),
-      layer:new ExpressionLayer(startSec,Math.random,{idlePatrol:true}),
+      layer:new ExpressionLayer(startSec,Math.random,{idlePatrol:true,demeanor:savedDemeanor()}),
       history:new DualTrackHistory(SERVO_COUNT,150),
       base:new Float32Array(ARKIT_COUNT),
       shown:new Float32Array(ARKIT_COUNT),
@@ -417,8 +424,12 @@ export function ServoMonitorPage(){
     const observer=new ResizeObserver(resize);
     if(stageRef.current)observer.observe(stageRef.current);
 
-    const loading=avatar?import('./face-mmd').then(({createMmdView})=>
-      createMmdView(surface,[],avatar,controller.signal,'closeup',undefined,true))
+    const loading=avatar
+      ?isGlbModel(avatar)
+        ?import('./face-glb').then(({createGlbView})=>
+          createGlbView(surface,avatar,controller.signal,'closeup',undefined,true))
+        :import('./face-mmd').then(({createMmdView})=>
+          createMmdView(surface,[],avatar,controller.signal,'closeup',undefined,true))
       :createFaceView(surface,undefined,undefined,{framingScale:1.34,verticalBias:-0.02});
     void loading.then(view=>{
       if(!alive){view.dispose();return;}
@@ -448,14 +459,24 @@ export function ServoMonitorPage(){
         }else{
           core.base.fill(0);
           const key=core.timeline.key;
+          let played:number|null=null;
           if(key&&!core.timeline.isRetired(key)){
             const cursor=core.clock.cursor(key,nowMs);
             if(cursor&&cursor.state==='playing'){
+              played=cursor.samples;
               const st=core.timeline.sample(cursor.samples,core.base);
               if(st==='active')speaking=true;
             }
           }
-          head=core.layer.apply(core.base,nowSec,speaking,core.shown,1.15);
+          // 没开工作台时自己驱动，神态和工作台记住的选择一致。
+          const style=demeanorRef.current;
+          core.layer.setDemeanor(style);
+          if(speaking)restrainMouth(core.base,DEMEANOR_MOUTH[style]);
+          const ahead=speaking&&played!==null?core.timeline.lookahead(played):null;
+          const speech:SpeechCue|undefined=key?{silentAhead:ahead?.silentS??0,
+            until:ahead?.until??(core.timeline.final&&core.timeline.stoppedAt===null?'end':'unknown'),
+            interrupted:core.timeline.stoppedAt!==null,mood:core.timeline.semanticEmotion}:undefined;
+          head=core.layer.apply(core.base,nowSec,speaking,core.shown,1.15,undefined,speech);
           mode=core.layer.mode;
         }
 
@@ -536,7 +557,7 @@ export function ServoMonitorPage(){
       raf=requestAnimationFrame(tick);
     }).catch(err=>{
       if(!alive)return;
-      if(avatar){setWarning('安娜资源加载失败，已切换白模');setChoice('white');}
+      if(avatar){setWarning(modelLabel(avatar)+'加载失败，已切换白模');setChoice('white');}
       else setError(err instanceof Error?err.message:'3D 模型加载失败');
     });
 
@@ -659,6 +680,7 @@ export function ServoMonitorPage(){
   const feedbackTone=realState?'good':simEnabled?'sky':'warn';
   const anchorBySite=useMemo(()=>new Map(uiSnap.anchors.map(a=>[a.site,a])),[uiSnap.anchors]);
 
+  const credit=modelCredit(avatar);
   return <div className="sm-shell">
     <header className="sm-header">
       <div className="sm-brand">
@@ -767,7 +789,7 @@ export function ServoMonitorPage(){
                 onClick={()=>{setWarning('');setChoice(name);}}>
                 {modelLabel(name==='white'?null:name)}</button>)}
             </div>
-            {avatar&&<span>模型　鸣潮 / 白泽</span>}
+            {credit&&<span title={credit.title}>{credit.text}</span>}
             {warning&&<span role="status">{warning}</span>}
           </div>
           <div className="sm-owners">

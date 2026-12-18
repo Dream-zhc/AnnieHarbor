@@ -17,8 +17,11 @@ var/*
 web/var/
 !var/.gitkeep
 sidecars/**/output*/
-# 用户本机 MMD 文件，仅由浏览器文件选择器读取，不随仓库或工作台分发
+# 用户本机 MMD / GLB / VRM 模型文件，仅本机读取预览，不随仓库或工作台分发
 /sidecars/安娜/
+/sidecars/BlueMaid/
+/sidecars/现代都市真实弱音拖鞋/
+/sidecars/ARKit模型/
 
 # room-speaker 板端本地配置（房间/设备），只在板子上
 room-speaker/room-audio.env

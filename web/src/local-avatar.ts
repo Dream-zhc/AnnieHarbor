@@ -1,12 +1,43 @@
 import {useEffect,useState} from 'react';
 
-const ANNA=['anna.pmx','anna_二阶段.pmx'];
+const HAKU='现代都市真实弱音拖鞋_1.pmx';
+// 带 ARKit 52 形态的模型（sidecars/ARKit模型/）：A2F 的 52 个通道直接驱动，咬字细节不丢。
+const ARKIT_MODELS:Record<string,{label:string;credit:string;title:string}>={
+  'mpfb.glb':{label:'写实 · MPFB（CC0）',credit:'模型　TalkingHead 示例 · MPFB/MakeHuman（CC0）',
+    title:'met4citizen/TalkingHead avatars/mpfb.glb，CC0，可商用'},
+  'PS_Female.vrm':{label:'VRoid · 完美同步（可商用）',credit:'模型　hinzka 52blendshapes-for-VRoid-face',
+    title:'作者说明：个人与商用均可，可再配布与改变，无需署名'},
+  'brunette.glb':{label:'RPM 棕发（非商用）',credit:'模型　Ready Player Me · TalkingHead 示例（CC BY-NC 4.0）',
+    title:'仅限非商业用途'},
+  'avaturn.glb':{label:'Avaturn 写实（非商用）',credit:'模型　Avaturn · TalkingHead 示例（非商用）',
+    title:'仅限非商业用途'},
+};
+const LOCAL_MODELS=['anna.pmx','anna_二阶段.pmx',HAKU,...Object.keys(ARKIT_MODELS),'BlueMaid-Lite.glb'];
 export type Avatar=File|string|null;
 export type Selection={files:File[];model:Avatar;chosen?:boolean};
 export const modelName=(model:Avatar)=>typeof model==='string'?model:model?.name??'';
+export const isGlbModel=(model:Avatar)=>/\.(glb|vrm)$/i.test(modelName(model));
 export function modelLabel(model:Avatar){
   const name=modelName(model);
-  return !name?'白模':/^anna(_二阶段)?\.pmx$/i.test(name)?(name.includes('二阶段')?'安娜 · 二阶段':'安娜'):name;
+  if(!name)return '白模';
+  if(/^anna(_二阶段)?\.pmx$/i.test(name))return name.includes('二阶段')?'安娜 · 二阶段':'安娜';
+  if(/^bluemaid(-lite)?\.(glb|vrm)$/i.test(name))return '大肥鱼 · BlueMaid';
+  if(name===HAKU)return '弱音 · 写实';
+  return ARKIT_MODELS[name]?.label??name;
+}
+export function modelCredit(model:Avatar):{text:string;title?:string}|null{
+  const name=modelName(model);
+  if(/^anna(_二阶段)?\.pmx$/i.test(name))return {text:'模型　鸣潮 / 白泽'};
+  if(name===HAKU)return {text:'模型　现代都市真实弱音 · 编辑 优秀O1O',title:'作者要求：请勿二次配布、请勿商用。只在本机预览，不入库、不上传'};
+  const arkit=ARKIT_MODELS[name];
+  if(arkit)return {text:arkit.credit,title:arkit.title};
+  if(/^bluemaid(-lite)?\.(glb|vrm)$/i.test(name)){
+    return {
+      text:'模型　大肥鱼 6.2 · BlueMaid（CC BY-NC-SA 4.0）',
+      title:'原型「溟月」@上善无形 / 女仆设计 @ZipZipPipe / 3D 建模 BlueMaid（CC BY-NC-SA 4.0 非商业使用）',
+    };
+  }
+  return null;
 }
 
 // No filesystem paths, model bytes or user-selected handles in browser storage.
@@ -17,18 +48,21 @@ export function useAnnaLibrary(){
     const timeout=window.setTimeout(()=>controller.abort(),2500);
     let active=true;
     fetch('/api/local-avatar/models',{signal:controller.signal}).then(r=>r.ok?r.json():[])
-      .then(list=>{if(active)setNames(ANNA.filter(name=>Array.isArray(list)&&list.includes(name)));})
+      .then(list=>{if(active)setNames(LOCAL_MODELS.filter(name=>Array.isArray(list)&&list.includes(name)));})
       .catch(()=>{if(active)setNames([]);}).finally(()=>window.clearTimeout(timeout));
     return ()=>{active=false;window.clearTimeout(timeout);controller.abort();};
   },[]);
   return names;
 }
 
-export async function localFile(path:string,signal:AbortSignal){
+/** `model`: the local model whose textures/ (or spa/) folder holds `path`. */
+export async function localFile(path:string,signal:AbortSignal,model?:string){
   const relative=path.replaceAll('\\','/');
-  if(!ANNA.includes(relative)&&!/^textures\/[^/:]+\.png$/i.test(relative))throw Error('模型引用的贴图不在安娜目录内');
+  const texture=/^(textures|spa)\/([^/:]+\.(?:png|jpe?g))$/i.exec(relative);
+  if(!LOCAL_MODELS.includes(relative)&&!texture)throw Error('模型引用的资源不在允许的本机模型目录内');
   const name=relative.split('/').at(-1)!;
-  const response=await fetch('/api/local-avatar/asset/'+encodeURIComponent(name),{signal,mode:'same-origin'});
+  const query=texture&&model?'?'+new URLSearchParams({model,folder:texture[1]}):'';
+  const response=await fetch('/api/local-avatar/asset/'+encodeURIComponent(name)+query,{signal,mode:'same-origin'});
   if(!response.ok)throw Error('缺少本机模型资源 '+name);
   return new File([await response.blob()],name);
 }

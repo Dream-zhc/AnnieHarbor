@@ -1,7 +1,9 @@
 // 本地 MMD 预览与白模共用播放游标、动作层和渲染循环，按当前音频采样点直接更新形态。
 import * as THREE from 'three';
 import {applyShapes,findTexture,type PmxData} from './face-mmd-data.ts';
-import {availableModelActions,MMD_PACK_MORPHS,ModelMorphController,writeMmdMorphs} from './face-mmd-rig.ts';
+import {availableModelActions,hasGazeMorphs,MMD_PACK_MORPHS,ModelMorphController,mouthProfile,
+  writeMmdMorphs} from './face-mmd-rig.ts';
+import {ARKIT_INDEX} from './face-frames.ts';
 import {bindCanvasCamera,type CameraPreset,FaceCamera} from './face-camera.ts';
 import type {FaceView,ProjectedAnchor} from './face-scene';
 import type {AnchorSite} from './actuator-protocol';
@@ -63,7 +65,7 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
     const paths=[...new Set(data.materials.map(m=>m.texture).filter((path):path is string=>!!path))];
     if(paths.length>48)throw Error('PMX 引用的贴图过多');
     const decode=async(path:string)=>textureFromFile(typeof model==='string'
-      ?await localFile(path,signal):findTexture(files,model,path));
+      ?await localFile(path,signal,model):findTexture(files,model,path));
     for(let i=0;i<paths.length;i+=3){
       signal.throwIfAborted();
       const batch=await Promise.allSettled(paths.slice(i,i+3).map(decode));
@@ -94,10 +96,14 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
 
     const mesh=new THREE.SkinnedMesh(geometry,materials);
     const body=new THREE.Bone(),neck=new THREE.Bone(),head=new THREE.Bone();
+    const eyeL=new THREE.Bone(),eyeR=new THREE.Bone();
     neck.position.fromArray(data.neck);
     head.position.fromArray(data.head).sub(neck.position);
-    mesh.add(body);body.add(neck);neck.add(head);
-    skeleton=new THREE.Skeleton([body,neck,head]);
+    const headAt=new THREE.Vector3().fromArray(data.head);
+    eyeL.position.fromArray(data.eyes?.[0]??data.head).sub(headAt);
+    eyeR.position.fromArray(data.eyes?.[1]??data.head).sub(headAt);
+    mesh.add(body);body.add(neck);neck.add(head);head.add(eyeL,eyeR);
+    skeleton=new THREE.Skeleton([body,neck,head,eyeL,eyeR]);
     mesh.bind(skeleton);
     mesh.frustumCulled=false;
     const scene=new THREE.Scene();
@@ -133,7 +139,16 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
     renderer=view;
     view.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
     const names=data.shapes.map(s=>s.name),levels=new Float32Array(names.length);
-    const modelActions=availableModelActions(names);
+    const turnEyes=Boolean(data.eyes)&&!hasGazeMorphs(names);
+    const drop=(name:string)=>{
+      const shape=data.shapes.find(item=>item.name.normalize('NFKC')===name.normalize('NFKC'));
+      let most=0;
+      for(let j=1;shape&&j<shape.delta.length;j+=3)most=Math.max(most,-shape.delta[j]);
+      return most;
+    };
+    const mouth=mouthProfile(drop);
+    // 「ワ」被当成大张嘴时就不是猫嘴了，不再作为按钮。
+    const modelActions=availableModelActions(names).filter(action=>!(mouth.open2==='ワ'&&action.morphs.includes('ワ')));
     const morphs=new ModelMorphController();
     const rest=data.position.slice(0,data.animatedSize);
     const anchorIndices=monitor?annaAnchorVertices(data.position):null;
@@ -163,7 +178,7 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
       activeModelActions(){return morphs.activeIds(performance.now()/1000);},
       setSemanticMood(emotion,sounds,now){morphs.setMood(emotion,sounds,now);},
       update(weights,pose,expressionGain){
-        writeMmdMorphs(names,weights,levels);
+        writeMmdMorphs(names,weights,levels,mouth);
         morphs.apply(names,weights,levels,performance.now()/1000,expressionGain);
         applyShapes(data.position,rest,data.shapes,levels);
         position.clearUpdateRanges();
@@ -175,6 +190,16 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
         const roll=THREE.MathUtils.clamp(-pose.roll,-0.3,0.3);
         neck.rotation.set(pitch*0.3,yaw*0.3,roll*0.3,'YXZ');
         head.rotation.set(pitch*0.7,yaw*0.7,roll*0.7,'YXZ');
+        if(turnEyes){
+          // ARKit 视线：x>0 看她自己的左边，y>0 往上看。约 0.5 弧度对应权重 1。
+          const w=(i:number)=>weights[i]??0;
+          const up=w(ARKIT_INDEX.eyeLookUpLeft)+w(ARKIT_INDEX.eyeLookUpRight)-w(ARKIT_INDEX.eyeLookDownLeft)-w(ARKIT_INDEX.eyeLookDownRight);
+          const xL=w(ARKIT_INDEX.eyeLookOutLeft)-w(ARKIT_INDEX.eyeLookInLeft);
+          const xR=w(ARKIT_INDEX.eyeLookInRight)-w(ARKIT_INDEX.eyeLookOutRight);
+          const pitchEye=THREE.MathUtils.clamp(-0.2*up,-0.35,0.35);
+          eyeL.rotation.set(pitchEye,THREE.MathUtils.clamp(0.5*xL,-0.45,0.45),0,'YXZ');
+          eyeR.rotation.set(pitchEye,THREE.MathUtils.clamp(0.5*xR,-0.45,0.45),0,'YXZ');
+        }
       },
       render(){
         const now=performance.now(),dt=(now-lastRender)/1000;lastRender=now;

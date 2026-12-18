@@ -178,3 +178,31 @@ test('face_frames carry cloud semantic emotion and sound tags aligned to the pla
   assert.equal(timeline.semanticEmotion,null);
   assert.deepEqual(timeline.semanticSound,[]);
 });
+
+test('lookahead tells a phrase pause from the end of the reply and from frames not received yet',()=>{
+  // 30 fps → 800 samples per frame. Voice, 0.6 s closed (18 frames), voice again.
+  const open=(frame,index)=>index===24&&(frame<6||frame>=24)?160:0;
+  const timeline=new FaceTimeline();
+  timeline.add(decodeFaceFrames(message(1,0,30,open)),0);
+  assert.deepEqual(timeline.lookahead(0),{silentS:0,until:'voice'});
+  const pause=timeline.lookahead(6*800);
+  assert.equal(pause.until,'voice');
+  assert.ok(Math.abs(pause.silentS-0.6)<1e-9,`pause ${pause.silentS}`);
+  assert.equal(timeline.lookahead(6*800,0.3*24000).until,'horizon');
+  // The last received frames are closed but the reply is not final: the pause length is unknown.
+  assert.equal(timeline.lookahead(26*800).until,'voice');
+  const tail=new FaceTimeline();
+  tail.add(decodeFaceFrames(message(1,0,10,(frame,index)=>index===24&&frame<4?160:0)),0);
+  assert.equal(tail.lookahead(4*800).until,'unknown');
+  tail.add(decodeFaceFrames(message(2,8000,5,()=>0,{final:true})),0);
+  const end=tail.lookahead(4*800);
+  assert.equal(end.until,'end');
+  assert.ok(Math.abs(end.silentS-0.366667)<1e-3);
+  // A missing chunk in the middle is not silence.
+  const gap=new FaceTimeline();
+  gap.add(decodeFaceFrames(message(1,0,4,()=>0)),0);
+  gap.add(decodeFaceFrames(message(3,8000,4,()=>0,{final:true})),0);
+  assert.equal(gap.lookahead(0).until,'unknown');
+  gap.stop(streamKey('turn-a',1),0);
+  assert.equal(gap.lookahead(0).until,'unknown');
+});

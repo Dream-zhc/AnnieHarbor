@@ -3,7 +3,7 @@
 import {ARKIT_COUNT,ARKIT_INDEX,type ArkitName} from './face-frames.ts';
 import {envelope} from './face-rig.ts';
 
-export type ModelActionGroup='eyes'|'mouth'|'fx';
+export type ModelActionGroup='eyes'|'mouth'|'fx'|'body';
 export type ModelMorphAction={
   id:string;
   label:string;
@@ -103,6 +103,8 @@ function project(weights:ArrayLike<number>):Record<string,number>{
 
   return {
     あ:a*(1-wide),あ２:a*wide,い:ie*(1-e),え:ie*e,う:uo*(1-o),お:uo*o,
+    // b/p/m 闭唇时用「ん」把嘴唇抿实，张嘴后立即让开。
+    ん:unit(0.75*(w('mouthPressLeft')+w('mouthPressRight')))*(1-unit(gap*10)),
     口横狭げ:0.64*round*(1-open),口角前:0.3*w('mouthPucker')*(1-open),
     口横広げ左:0.65*w('mouthStretchLeft')*corners,口横広げ右:0.65*w('mouthStretchRight')*corners,
     口角上げ左:unit(cornerL)*corners,口角上げ右:unit(cornerR)*corners,
@@ -127,20 +129,65 @@ function project(weights:ArrayLike<number>):Record<string,number>{
   };
 }
 
+// 只有不分左右的合并形态时，用左右两份的平均值驱动它（有左右分开的形态就不动它，免得叠加）。
+const SPLIT_FALLBACK:Record<string,readonly [string,string]>={
+  怒り:['怒り左','怒り右'],上:['上左','上右'],真面目:['真面目左','真面目右'],困る:['困る左','困る右'],
+  口角上げ:['口角上げ左','口角上げ右'],口角下げ:['口角下げ左','口角下げ右'],口横広げ:['口横広げ左','口横広げ右'],
+  びっくり:['びっくり左','びっくり右'],じと目:['じと目左','じと目右'],悲しい目:['悲しい目左','悲しい目右'],
+  にこり:['にこり２左','にこり２右'],
+};
 export const MMD_MORPHS:ReadonlySet<string>=new Set(Object.keys(project(new Float32Array(ARKIT_COUNT))));
 export const MMD_PACK_MORPHS:ReadonlySet<string>=new Set([
   ...MMD_MORPHS,
   ...MMD_MODEL_ACTIONS.flatMap(action=>action.morphs),
+  ...Object.keys(SPLIT_FALLBACK),
 ]);
-
-export function availableModelActions(shapeNames:readonly string[]):ModelMorphAction[]{
-  const present=new Set(shapeNames);
-  return MMD_MODEL_ACTIONS.filter(action=>action.morphs.every(name=>present.has(name)));
+const norm=(name:string)=>name.normalize('NFKC');
+const CANONICAL=new Map([...MMD_PACK_MORPHS].map(name=>[norm(name),name]));
+type MorphPlan={keys:(string|null)[];pairs:(readonly [string,string]|null)[]};
+const plans=new WeakMap<readonly string[],MorphPlan>();
+/** Model morph i is driven by `keys[i]` (same name up to NFKC) or by the average of `pairs[i]`. */
+function planFor(names:readonly string[]):MorphPlan{
+  let plan=plans.get(names);
+  if(!plan){
+    const present=new Set(names.map(norm));
+    plan={keys:names.map(name=>CANONICAL.get(norm(name))??null),pairs:names.map(name=>{
+      const key=norm(name),pair=Object.hasOwn(SPLIT_FALLBACK,key)?SPLIT_FALLBACK[key]:null;
+      return pair&&!pair.some(part=>present.has(norm(part)))?pair:null;
+    })};
+    plans.set(names,plan);
+  }
+  return plan;
 }
 
-export function writeMmdMorphs(names:readonly string[],weights:ArrayLike<number>,out:Float32Array){
+export function availableModelActions(shapeNames:readonly string[]):ModelMorphAction[]{
+  const present=new Set(shapeNames.map(norm));
+  return MMD_MODEL_ACTIONS.filter(action=>action.morphs.every(name=>present.has(norm(name))));
+}
+
+/** 大张嘴放在哪个形态：多数模型是比「あ」开得更大的「あ２」；有的模型「あ２」和「あ」一样，
+ * 更大的是「ワ」；两个都没有就并回「あ」。按形态里嘴唇往下的最大位移判断。 */
+export type MouthProfile={open2:'あ２'|'ワ'|'あ'};
+export function mouthProfile(drop:(name:string)=>number):MouthProfile{
+  const a=drop('あ');
+  return {open2:drop('あ２')>=a*1.4?'あ２':drop('ワ')>=a*1.4?'ワ':'あ'};
+}
+
+/** Models without gaze morphs turn the eyeball bones instead. */
+export const hasGazeMorphs=(names:readonly string[])=>names.some(name=>/^(?:Out|In|Up|Down)_[LR]$/.test(name));
+
+export function writeMmdMorphs(names:readonly string[],weights:ArrayLike<number>,out:Float32Array,
+  mouth:MouthProfile={open2:'あ２'}){
   const frame=project(weights);
-  for(let i=0;i<names.length;i++)out[i]=Object.hasOwn(frame,names[i])?frame[names[i]]:0;
+  if(mouth.open2!=='あ２'){
+    frame[mouth.open2]=(mouth.open2==='あ'?frame.あ:0)+frame.あ２;
+    frame.あ２=0;
+  }
+  const {keys,pairs}=planFor(names);
+  for(let i=0;i<names.length;i++){
+    const key=keys[i],pair=pairs[i];
+    out[i]=key!==null&&Object.hasOwn(frame,key)?frame[key]:pair?((frame[pair[0]]??0)+(frame[pair[1]]??0))/2:0;
+  }
 }
 
 const ACTION_BY_ID=new Map(MMD_MODEL_ACTIONS.map(action=>[action.id,action]));
@@ -389,9 +436,11 @@ export class ModelMorphController{
       put('涙',1);
     }
     if(!overlay.size)return;
+    const {keys,pairs}=planFor(names);
     for(let i=0;i<names.length;i++){
-      const extra=overlay.get(names[i]);
-      if(extra!==undefined)out[i]=Math.min(1,Math.max(out[i],extra));
+      const pair=pairs[i];
+      const extra=Math.max(overlay.get(keys[i]??names[i])??0,pair?Math.max(overlay.get(pair[0])??0,overlay.get(pair[1])??0):0);
+      if(extra>0)out[i]=Math.min(1,Math.max(out[i],extra));
     }
   }
 }

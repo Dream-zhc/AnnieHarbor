@@ -22,16 +22,21 @@ export function packPmx(pmx:Pmx,enabled:ReadonlySet<string>){
   const {vertices,bones,faces}=pmx;
   const head=bones.findIndex(b=>b.name==='頭'),neck=bones.findIndex(b=>b.name==='首');
   if(head<0||neck<0||bones[head].position[1]<=bones[neck].position[1])throw Error('PMX 缺少标准头颈骨骼');
-  // Collapse each descendant to its moving ancestor. Eyes use the model's gaze morphs.
-  // Hair, earrings and hat keep their authored weights without a second simulation clock.
+  const eyeL=bones.findIndex(b=>b.name==='左目'),eyeR=bones.findIndex(b=>b.name==='右目');
+  // Collapse each descendant to its moving ancestor. Eyeballs keep their own joints for models
+  // without gaze morphs. Hair, earrings and hat keep their authored weights without a second clock.
   const joints=bones.map((_,id)=>{
     for(let steps=0;id>=0&&steps<bones.length;steps++){
+      if(id===eyeL)return 3;
+      if(id===eyeR)return 4;
       if(id===head)return 2;
       if(id===neck)return 1;
       id=bones[id].parentIndex;
     }
     return 0;
   });
+  // 形态名按 NFKC 比较：有的模型用半角片假名（ｳｨﾝｸ２右）或全角数字。
+  const wanted=new Set([...enabled].map(name=>name.normalize('NFKC')));
 
   // Put just the animated vertices at the beginning of the position buffer. Some eye
   // highlights are stored after all the clothes, far from the face vertices on disk.
@@ -39,7 +44,7 @@ export function packPmx(pmx:Pmx,enabled:ReadonlySet<string>){
   let next=0;
   const shapes:Shape[]=[];
   for(const morph of pmx.morphs){
-    if(morph.type!==1||!enabled.has(morph.name))continue;
+    if(morph.type!==1||!wanted.has(morph.name.normalize('NFKC')))continue;
     const offsets=new Uint32Array(morph.elements.length),delta=new Float32Array(offsets.length*3);
     morph.elements.forEach(({index,position},i)=>{
       if(index<0||index>=vertices.length)throw Error('PMX 表情顶点越界');
@@ -80,7 +85,8 @@ export function packPmx(pmx:Pmx,enabled:ReadonlySet<string>){
   });
   if(!materials.length||materials.reduce((n,m)=>n+m.count,0)!==indices.length)throw Error('PMX 材质与三角面数量不一致');
   return {position,normal,uv,skinIndex,skinWeight,indices,animatedSize,shapes,materials,
-    head:bones[head].position,neck:bones[neck].position,bounds:{minX,maxX,minY,maxY}};
+    head:bones[head].position,neck:bones[neck].position,
+    eyes:eyeL>=0&&eyeR>=0?[bones[eyeL].position,bones[eyeR].position]:null,bounds:{minX,maxX,minY,maxY}};
 }
 
 /** Apply deltas to the bind pose, never to the previous frame. No dense morph textures. */

@@ -1,11 +1,32 @@
-"""Local-only, read-only preview of the owner's optional Anna files."""
+"""Local-only, read-only preview of the owner's optional local avatar files (PMX, GLB and VRM)."""
 
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-_MODELS = ("anna.pmx", "anna_二阶段.pmx")
+_MODELS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
+    ("anna.pmx", (("安娜", "anna.pmx"),)),
+    ("anna_二阶段.pmx", (("安娜", "anna_二阶段.pmx"),)),
+    ("现代都市真实弱音拖鞋_1.pmx", (("现代都市真实弱音拖鞋", "现代都市真实弱音拖鞋_1.pmx"),)),
+    ("mpfb.glb", (("ARKit模型", "mpfb.glb"),)),
+    ("PS_Female.vrm", (("ARKit模型", "PS_Female.vrm"),)),
+    ("brunette.glb", (("ARKit模型", "brunette.glb"),)),
+    ("avaturn.glb", (("ARKit模型", "avaturn.glb"),)),
+    (
+        "BlueMaid-Lite.glb",
+        (
+            ("BlueMaid", "BlueMaid-6.2", "BlueMaid-Lite.glb"),
+            ("BlueMaid", "BlueMaid-Lite.glb"),
+        ),
+    ),
+)
+# PMX diffuse maps each model may reference: folder -> (subfolders, extensions). Never other files.
+_TEXTURES = {
+    "anna.pmx": ("安娜", ("textures",), (".png",)),
+    "anna_二阶段.pmx": ("安娜", ("textures",), (".png",)),
+    "现代都市真实弱音拖鞋_1.pmx": ("现代都市真实弱音拖鞋", ("textures", "spa"), (".png", ".jpg", ".jpeg")),
+}
 _HEADERS = {"Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin",
             "X-Content-Type-Options": "nosniff"}
 
@@ -21,31 +42,52 @@ def _local(request: Request) -> bool:
 
 def avatar_router(root: Path) -> APIRouter:
     router = APIRouter(prefix="/api/local-avatar", include_in_schema=False)
-    base = root / "sidecars" / "安娜"
+    sidecars = root / "sidecars"
 
-    def exists(path: Path) -> bool:
-        return (path.is_file() and not path.is_symlink() and not path.parent.is_symlink()
-                and not base.is_symlink() and not base.parent.is_symlink()
-                and path.resolve().is_relative_to(base.resolve()))
+    def safe_file(base: Path, path: Path) -> bool:
+        if not path.is_file() or path.is_symlink() or base.is_symlink() or sidecars.is_symlink():
+            return False
+        cur = path.parent
+        while cur != base and cur != cur.parent:
+            if cur.is_symlink():
+                return False
+            cur = cur.parent
+        return cur == base and path.resolve().is_relative_to(base.resolve())
+
+    def resolve_model(name: str) -> Path | None:
+        for model_name, candidates in _MODELS:
+            if model_name != name:
+                continue
+            for rel in candidates:
+                base = sidecars / rel[0]
+                path = sidecars.joinpath(*rel)
+                if safe_file(base, path):
+                    return path
+        return None
 
     @router.get("/models")
     def models(request: Request):
-        names = [name for name in _MODELS if _local(request) and exists(base / name)]
+        if not _local(request):
+            return JSONResponse([], headers=_HEADERS)
+        names = [name for name, _ in _MODELS if resolve_model(name) is not None]
         return JSONResponse(names, headers=_HEADERS)
 
     @router.get("/asset/{name}")
-    def asset(request: Request, name: str):
-        # Do not mount sidecars or accept a caller-supplied path. PMX files are never in dist.
+    def asset(request: Request, name: str, model: str = "anna.pmx", folder: str = "textures"):
+        # Do not mount sidecars or accept a caller-supplied path. Model files are never in dist.
         if not _local(request) or any(c in name for c in "/\\:\x00"):
             raise HTTPException(404)
-        if name in _MODELS:
-            path = base / name
-        elif name.lower().endswith(".png") and not name.startswith("."):
-            path = base / "textures" / name
-        else:
-            raise HTTPException(404)
-        if not exists(path):
-            raise HTTPException(404)
-        return FileResponse(path, headers=_HEADERS)
+        path = resolve_model(name)
+        if path is not None:
+            media = "model/gltf-binary" if name.lower().endswith((".glb", ".vrm")) else None
+            return FileResponse(path, headers=_HEADERS, media_type=media)
+        allowed = _TEXTURES.get(model)
+        if allowed and resolve_model(model) is not None and not name.startswith("."):
+            base_name, folders, suffixes = allowed
+            base = sidecars / base_name
+            tex = base / folder / name
+            if folder in folders and name.lower().endswith(suffixes) and safe_file(base, tex):
+                return FileResponse(tex, headers=_HEADERS)
+        raise HTTPException(404)
 
     return router

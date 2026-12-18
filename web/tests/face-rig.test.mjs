@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {ARKIT_COUNT,ARKIT_INDEX} from '../src/face-frames.ts';
+import {ARKIT_COUNT,ARKIT_INDEX,decodeFaceFrames,FaceTimeline,streamKey} from '../src/face-frames.ts';
 import {decaySpringDamper,FaceInertializer} from '../src/face-inertialize.ts';
-import {ACTION_CLIPS,blinkCurve,envelope,ExpressionLayer,FACE_COMMANDS,sampleBlinkInterval} from '../src/face-rig.ts';
+import {ACTION_CLIPS,blinkCurve,DEMEANOR_MOUTH,envelope,ExpressionLayer,FACE_COMMANDS,restrainMouth,
+  sampleBlinkInterval} from '../src/face-rig.ts';
 
 const sequence=values=>{let i=0;return ()=>values[i++%values.length];};
 
@@ -255,4 +256,117 @@ test('physiological blinks vary naturally in timing, depth and L/R micro-asymmet
     if(gLayer.activeNames.some(n=>n.includes('blink')))firedGazeBlink=true;
   }
   assert.ok(firedGazeBlink,'sharp gaze/head shift naturally evokes a gaze-shift blink');
+});
+
+test('the restrained mouth opens a little less but keeps b/p/m sealed and rounding intact',()=>{
+  const w=new Float32Array(ARKIT_COUNT);
+  w[ARKIT_INDEX.jawOpen]=0.5;w[ARKIT_INDEX.mouthClose]=0.2;w[ARKIT_INDEX.mouthFunnel]=0.3;
+  w[ARKIT_INDEX.mouthPressLeft]=0.4;w[ARKIT_INDEX.mouthLowerDownLeft]=0.4;
+  restrainMouth(w,DEMEANOR_MOUTH.restrained);
+  assert.ok(Math.abs(w[ARKIT_INDEX.jawOpen]-w[ARKIT_INDEX.mouthClose]-0.27)<1e-6,'the opening shrinks to 90%');
+  assert.ok(Math.abs(w[ARKIT_INDEX.mouthLowerDownLeft]-0.38)<1e-6,'lips shrink half as much');
+  assert.ok(Math.abs(w[ARKIT_INDEX.mouthFunnel]-0.3)<1e-6&&Math.abs(w[ARKIT_INDEX.mouthPressLeft]-0.4)<1e-6);
+  const sealed=new Float32Array(ARKIT_COUNT);
+  sealed[ARKIT_INDEX.jawOpen]=sealed[ARKIT_INDEX.mouthClose]=0.17;
+  restrainMouth(sealed,DEMEANOR_MOUTH.restrained);
+  assert.equal(sealed[ARKIT_INDEX.jawOpen],sealed[ARKIT_INDEX.mouthClose]);
+  const same=new Float32Array(ARKIT_COUNT).fill(0.4);
+  restrainMouth(same,DEMEANOR_MOUTH.lively);
+  assert.ok(same.every(v=>Math.abs(v-0.4)<1e-6));
+});
+
+/** Plays a reply through the timeline like the workbench does: voice 0–1 s, a 0.9 s breath, voice 1.9–2.9 s. */
+function playReply(style,{stopAt=null,mood=null,until=4}={}){
+  const timeline=new FaceTimeline();
+  const voiced=frame=>frame<30||(frame>=57&&frame<87);
+  const fill=(frame,index)=>index===24&&voiced(frame)?Math.round(255*(0.32+0.16*Math.sin(frame))):0;
+  timeline.add(decodeFaceFrames({type:'face_frames',robot_id:'annie-a',conversation_id:'turn-a',stream_epoch:1,seq:1,
+    start_sample:0,sample_rate:24000,fps:30,frame_count:90,layout:'arkit52',encoding:'u8',final:true,
+    weights:Buffer.from(Array.from({length:90*ARKIT_COUNT},(_,i)=>fill(Math.floor(i/ARKIT_COUNT),i%ARKIT_COUNT))).toString('base64')}),0);
+  const layer=new ExpressionLayer(0,()=>0.3,{demeanor:style});
+  const sample=new Float32Array(ARKIT_COUNT),out=new Float32Array(ARKIT_COUNT);
+  const trace=[];
+  for(let t=0;t<until;t+=1/60){
+    if(stopAt!==null&&t>=stopAt&&timeline.stoppedAt===null)timeline.stop(streamKey('turn-a',1),Math.round(t*24000));
+    const cursor=t*24000;
+    sample.fill(0);
+    const speaking=timeline.sample(cursor,sample)==='active';
+    if(speaking)restrainMouth(sample,DEMEANOR_MOUTH[style]);
+    const ahead=speaking?timeline.lookahead(cursor):null;
+    const speech={silentAhead:ahead?.silentS??0,until:ahead?.until??(timeline.final&&timeline.stoppedAt===null?'end':'unknown'),
+      interrupted:timeline.stoppedAt!==null,mood};
+    const head=layer.apply(sample,t,speaking,out,1.15,undefined,speech);
+    trace.push({t,speaking,head:{...head},out:out.slice(),active:layer.activeNames});
+  }
+  return trace;
+}
+const at=(trace,t)=>trace.reduce((best,row)=>Math.abs(row.t-t)<Math.abs(best.t-t)?row:best);
+const seenIn=(trace,from,to,name)=>trace.some(row=>row.t>=from&&row.t<to&&row.active.includes(name));
+
+test('a breath between sentences lowers the eyes and lids, then she looks up just before the next sentence',()=>{
+  const trace=playReply('restrained');
+  const before=at(trace,0.95),pause=at(trace,1.62),resumed=at(trace,1.95);
+  const down=row=>row.out[ARKIT_INDEX.eyeLookDownLeft];
+  assert.ok(down(pause)>0.18,`eyes lowered during the breath (${down(pause).toFixed(3)})`);
+  assert.ok(pause.out[ARKIT_INDEX.eyeBlinkLeft]>0.15&&pause.out[ARKIT_INDEX.eyeBlinkLeft]<0.4,'lids follow, eyes stay open');
+  assert.ok(pause.head.pitch-before.head.pitch>0.015,'the head dips a little');
+  assert.ok(seenIn(trace,1.0,1.4,'deep_blink'),'a slow deep blink at the start of the breath');
+  assert.ok(seenIn(trace,1.62,1.9,'speak_lift'),'looks up (brows lift) before speaking again');
+  assert.ok(down(resumed)<down(pause)*0.5,'eyes are back on the listener when the sentence starts');
+  const blink=trace.find(row=>row.active.includes('deep_blink'));
+  const blinkEnd=trace.findLast(row=>row.active.includes('deep_blink'));
+  assert.ok(blinkEnd.t-blink.t>0.33&&blinkEnd.t-blink.t<0.5,`deep blink lasts ~0.4 s (${(blinkEnd.t-blink.t).toFixed(2)})`);
+  // The lively style keeps the old behaviour: no breath gesture.
+  const lively=playReply('lively');
+  assert.ok(at(lively,1.62).out[ARKIT_INDEX.eyeLookDownLeft]<0.08);
+  assert.ok(!seenIn(lively,0,4,'speak_lift')&&!seenIn(lively,0,4,'deep_blink'));
+});
+
+test('a finished reply leaves a short smile; an interrupted one does not; a sad one only relaxes',()=>{
+  const done=playReply('restrained');
+  assert.ok(seenIn(done,2.9,3.2,'afterglow_smile'));
+  const smile=at(done,3.4).out[ARKIT_INDEX.mouthSmileLeft];
+  assert.ok(smile>0.15&&smile<0.4,`lingering smile (${smile.toFixed(3)})`);
+  assert.ok(at(done,3.99).out[ARKIT_INDEX.mouthSmileLeft]<smile,'and it fades');
+  const cut=playReply('restrained',{stopAt:2.4});
+  assert.ok(!seenIn(cut,2.3,4,'afterglow_smile')&&!seenIn(cut,2.3,4,'afterglow_soft'),'no smile after a barge-in');
+  const sad=playReply('restrained',{mood:'sad'});
+  assert.ok(seenIn(sad,2.9,3.2,'afterglow_soft')&&!seenIn(sad,2.9,4,'afterglow_smile'));
+  assert.ok(!seenIn(playReply('lively'),2.9,4,'afterglow_smile'));
+});
+
+test('restrained: no blink in the middle of an open syllable, the eyelids rest slightly lower, the head moves less',()=>{
+  const run=(style,closedFrom)=>{
+    const layer=new ExpressionLayer(0,()=>0.3,{demeanor:style}),base=new Float32Array(ARKIT_COUNT),out=new Float32Array(ARKIT_COUNT);
+    let firstBlink=null;
+    for(let t=0;t<4.5;t+=1/60){
+      const closed=t>=closedFrom&&t<closedFrom+0.15;
+      base[ARKIT_INDEX.jawOpen]=closed?0:0.4;
+      layer.apply(base,t,true,out,1.15,undefined,{silentAhead:0,until:'voice',interrupted:false,mood:null});
+      if(firstBlink===null&&layer.activeNames.some(name=>name.includes('blink')))firstBlink=t;
+    }
+    return firstBlink;
+  };
+  // The natural blink is due at ~2.46 s.
+  assert.ok(run('lively',9)<2.5);
+  const waited=run('restrained',2.8);
+  assert.ok(waited>=2.79&&waited<2.85,`blinks when the lips close (${waited})`);
+  const overdue=run('restrained',9);
+  assert.ok(overdue>3.6&&overdue<3.75,`never waits more than 1.2 s (${overdue})`);
+
+  const idle=style=>{
+    const layer=new ExpressionLayer(0,()=>0.3,{demeanor:style}),base=new Float32Array(ARKIT_COUNT),out=new Float32Array(ARKIT_COUNT);
+    for(let t=0;t<=1;t+=1/60)layer.apply(base,t,false,out,1.15);
+    return out[ARKIT_INDEX.eyeBlinkLeft];
+  };
+  assert.ok(Math.abs(idle('restrained')-0.1)<0.02&&idle('lively')<0.02);
+
+  const tilt=style=>{
+    const layer=new ExpressionLayer(0,()=>0.3,{demeanor:style}),base=new Float32Array(ARKIT_COUNT),out=new Float32Array(ARKIT_COUNT);
+    layer.trigger('tilt_left',0,1,'manual');
+    let peak=0;
+    for(let t=0;t<1.8;t+=1/60)peak=Math.max(peak,layer.apply(base,t,false,out,1.15).roll);
+    return peak;
+  };
+  assert.ok(tilt('restrained')<tilt('lively')*0.8,'commanded head moves are smaller and slower');
 });

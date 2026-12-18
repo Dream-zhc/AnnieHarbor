@@ -327,6 +327,9 @@
   font-size: 11px;
   color: #a7b6ce;
 }
+.sm-avatars .sm-seg {
+  flex-wrap: wrap;
+}
 .sm-owners {
   display: flex;
   align-items: center;

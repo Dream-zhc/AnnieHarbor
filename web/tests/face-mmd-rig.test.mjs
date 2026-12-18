@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ARKIT_COUNT,ARKIT_INDEX} from '../src/face-frames.ts';
 import {ExpressionLayer} from '../src/face-rig.ts';
-import {availableModelActions,MMD_MORPHS,ModelMorphController,writeMmdMorphs} from '../src/face-mmd-rig.ts';
+import {availableModelActions,MMD_MORPHS,ModelMorphController,mouthProfile,writeMmdMorphs} from '../src/face-mmd-rig.ts';
 
 const names=[...MMD_MORPHS];
 const vowels=['あ','あ２','い','え','う','お'];
@@ -214,4 +214,49 @@ test('leaving shy for showcase laugh, curious reflex or idle clears blush immedi
     cHigh.apply(shapes,weights,high,i/60,1.8);
   }
   assert.ok(high[3]>low[3]*1.6,`higher gain visibly strengthens non-sticker morphs (${low[3].toFixed(2)} vs ${high[3].toFixed(2)})`);
+});
+
+test('a PMX with half-width names and unsplit brows or corners is still driven, without double-driving split models',()=>{
+  const haku=['あ','まばたき','ｳｨﾝｸ２右','怒り','口角上げ','にこり','上'];
+  const weights=new Float32Array(ARKIT_COUNT),out=new Float32Array(haku.length);
+  weights[ARKIT_INDEX.eyeBlinkRight]=0.9;weights[ARKIT_INDEX.browDownLeft]=1;
+  weights[ARKIT_INDEX.mouthSmileLeft]=weights[ARKIT_INDEX.mouthSmileRight]=0.6;
+  weights[ARKIT_INDEX.browInnerUp]=weights[ARKIT_INDEX.browOuterUpLeft]=weights[ARKIT_INDEX.browOuterUpRight]=0.5;
+  writeMmdMorphs(haku,weights,out);
+  assert.ok(out[2]>0.9,'ｳｨﾝｸ２右 follows the right eye blink');
+  assert.ok(out[3]>0.3&&out[3]<0.5,'unsplit 怒り takes the average of a one-sided frown');
+  assert.ok(out[4]>0.2,'unsplit 口角上げ follows the smile');
+  assert.ok(out[6]>0.2,'unsplit 上 follows raised brows');
+  // A model that has both the combined and the split morph keeps driving only the split one.
+  const anna=['怒り','怒り左','怒り右'],annaOut=new Float32Array(3);
+  writeMmdMorphs(anna,weights,annaOut);
+  assert.equal(annaOut[0],0);
+  assert.ok(annaOut[1]>0.7&&annaOut[2]===0);
+  assert.deepEqual(availableModelActions(['ん','ワ','怒り']).map(a=>a.id).sort(),['mmd_brow_angry','mmd_cat_mouth','mmd_hmm_mouth']);
+});
+
+test('the big open vowel goes to whichever morph really opens wider, and b/p/m press the lips with ん',()=>{
+  const shapes={'あ':0.09,'あ２':0.09,'ワ':0.24};
+  const haku=mouthProfile(name=>shapes[name]??0);
+  assert.equal(haku.open2,'ワ');
+  assert.equal(mouthProfile(name=>({'あ':0.06,'あ２':0.137,'ワ':0.057})[name]??0).open2,'あ２');
+  assert.equal(mouthProfile(name=>({'あ':0.06})[name]??0).open2,'あ');
+  const names=['あ','あ２','ワ','ん'],weights=new Float32Array(ARKIT_COUNT);
+  weights[ARKIT_INDEX.jawOpen]=0.6;
+  const anna=new Float32Array(4),hakuOut=new Float32Array(4),plain=new Float32Array(4);
+  writeMmdMorphs(names,weights,anna);
+  writeMmdMorphs(names,weights,hakuOut,haku);
+  writeMmdMorphs(names,weights,plain,{open2:'あ'});
+  assert.ok(anna[1]>0.4&&anna[2]===0);
+  assert.equal(hakuOut[1],0);
+  assert.ok(Math.abs(hakuOut[2]-anna[1])<1e-6&&Math.abs(hakuOut[0]-anna[0])<1e-6,'あ２ moves to ワ unchanged');
+  assert.ok(Math.abs(plain[0]-(anna[0]+anna[1]))<1e-6&&plain[1]===0,'without a bigger morph the budget stays on あ');
+  weights.fill(0);
+  weights[ARKIT_INDEX.jawOpen]=weights[ARKIT_INDEX.mouthClose]=0.1;
+  weights[ARKIT_INDEX.mouthPressLeft]=weights[ARKIT_INDEX.mouthPressRight]=0.3;
+  writeMmdMorphs(names,weights,anna);
+  assert.ok(anna[3]>0.4,'closed lips press with ん');
+  weights[ARKIT_INDEX.mouthClose]=0;
+  writeMmdMorphs(names,weights,anna);
+  assert.equal(anna[3],0,'ん lets go once the mouth opens');
 });

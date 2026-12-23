@@ -1,0 +1,190 @@
+2026-12-17 16:18:30,958 WARNING annie_runtime ANNIE_CLOUD_AEC_ROBOTS=annie-a is ignored; robots.toml aec_enabled selects annie-a,annie-small
+2026-12-17 16:18:30,981 INFO annie_runtime audio_archive_config dir=/Users/dream/Documents/zhc/python/brainv2/var/recordings keep_days=30 min_free_gb=10 pruned=-
+2026-12-17 16:18:31,407 INFO annie_runtime vision_intent_config robots=annie-a,annie-b,annie-small route=cloud deadline_ms=3500 tts=True ack=True
+2026-12-17 16:18:31,407 INFO annie_runtime vision_look_decision_config scope=cue timeout_ms=700 image=True d3_min_confidence=0.6 frames=annie-a:robot-test,annie-b:robot-test,annie-small:robot-test
+[INFO] stopping existing Annie Harbor pid=20577 on 0.0.0.0:8780 ...
+[INFO] old Annie Harbor pid=20577 stopped; starting replacement.
+INFO:     Started server process [36684]
+INFO:     Waiting for application startup.
+2026-12-17 16:18:31,809 INFO annie_runtime runtime_event robot=annie-a kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:18:31,814 INFO annie_runtime runtime_event robot=annie-b kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:18:31,818 INFO annie_runtime runtime_event robot=annie-small kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:18:31,826 INFO annie_runtime 嘴型房间 on=roomv2 off=roomv3,roomv4 发到 ws://192.168.1.47:8090/robot/annie/reb_viseme
+2026-12-17 16:18:31,883 INFO annie_adapters.livekit_frames livekit_frames status=connecting robot=annie-a room=robot-test source=camera-a error=None
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8780 (Press CTRL+C to quit)
+2026-12-17 16:18:32,016 INFO annie_adapters room_pcm connected room=roomv2 url=ws://192.168.1.47:8090/robot/roomv2/reb_mic
+2026-12-17 16:18:32,016 INFO annie_runtime.cloud_aec cloud_aec status=idle_no_tts processed=0 bypassed=1 missing_reference=0 receipts=0 drops=0 errors=0 receipt_age_ms=None
+2026-12-17 16:18:32,016 INFO annie_runtime runtime_event robot=annie-a kind=pcm_stream_started request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:18:32,017 INFO annie_adapters room_pcm connected room=roomv4 url=ws://192.168.1.47:8090/robot/roomv4/reb_mic
+2026-12-17 16:18:32,017 INFO annie_adapters room_pcm connected room=roomv3 url=ws://192.168.1.47:8090/robot/roomv3/reb_mic
+2026-12-17 16:18:32,106 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:18:32,118 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:18:32,119 INFO annie_runtime decision_warm_failed error=HTTPStatusError
+2026-12-17 16:18:32,140 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=150 history_turns=8 instructions_chars=4855 tools=14 tool_schema_chars=8960 restored_turns=8 memory_bootstrap_chars=0
+2026-12-17 16:18:32,185 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:18:32,186 INFO annie_runtime.decision_route d3_decision status=down model=d3-NVFP4 error=HTTP 404
+2026-12-17 16:18:32,210 INFO annie_runtime runtime_event robot=annie-a kind=robot_head_online request_id=None source=room_audio elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:18:32,210 INFO annie_runtime.face_emotion face_emotion camera_route_switch trigger=annie-a(online) active=annie-a group=annie-a,annie-b,annie-small
+2026-12-17 16:18:32,246 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=257 history_turns=8 instructions_chars=5165 tools=14 tool_schema_chars=8960 restored_turns=8 memory_bootstrap_chars=161
+2026-12-17 16:18:32,262 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=273 history_turns=8 instructions_chars=6314 tools=18 tool_schema_chars=11748 restored_turns=5 memory_bootstrap_chars=277
+2026-12-17 16:18:32,323 INFO livekit livekit_signaling::signal_stream:63:livekit_signaling::signal_stream - connecting to ws://192.168.1.13:7880/rtc/v1
+INFO:     127.0.0.1:49661 - "GET /health HTTP/1.1" 200 OK
+2026-12-17 16:18:32,351 INFO annie_adapters.livekit_frames livekit_frames status=waiting_track robot=annie-a room=robot-test source=camera-a error=None
+2026-12-17 16:18:32,358 INFO livekit livekit::rtc_engine::rtc_session:2409:livekit::rtc_engine::rtc_session - connection setup took 146 ms
+INFO:     127.0.0.1:49662 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49663 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49664 - "GET / HTTP/1.1" 200 OK
+2026-12-17 16:18:34,388 INFO annie_runtime 嘴型服务在线 robot=annie-a room=roomv2 heartbeat_age_ms=425
+2026-12-17 16:19:02,272 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:19:02,351 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:19:32,428 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:19:32,503 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:20:02,580 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:20:02,655 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:20:32,736 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:20:32,810 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:21:02,896 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:21:02,991 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:21:32,190 WARNING annie_runtime.realtime Realtime robot=annie-small disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 16:21:32,190 INFO annie_runtime.realtime realtime_cleanup robot=annie-small begin
+2026-12-17 16:21:32,191 INFO annie_runtime.realtime realtime_cleanup robot=annie-small audio_done
+2026-12-17 16:21:32,191 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_begin
+2026-12-17 16:21:32,191 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_done
+2026-12-17 16:21:32,312 WARNING annie_runtime.realtime Realtime robot=annie-a disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 16:21:32,312 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-17 16:21:32,313 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-17 16:21:32,313 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-17 16:21:32,313 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-17 16:21:32,373 WARNING annie_runtime.realtime Realtime robot=annie-b disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 16:21:32,373 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-17 16:21:32,373 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-17 16:21:32,373 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-17 16:21:32,373 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-17 16:21:32,462 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=267 history_turns=8 instructions_chars=4855 tools=14 tool_schema_chars=8960 restored_turns=8 memory_bootstrap_chars=0
+2026-12-17 16:21:32,532 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=157 history_turns=8 instructions_chars=5165 tools=14 tool_schema_chars=8960 restored_turns=8 memory_bootstrap_chars=161
+2026-12-17 16:21:32,580 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=264 history_turns=8 instructions_chars=6314 tools=18 tool_schema_chars=11748 restored_turns=5 memory_bootstrap_chars=277
+2026-12-17 16:21:33,072 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:21:33,147 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:22:03,330 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:22:03,439 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:22:33,527 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:22:33,612 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-17 16:23:03,707 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+2026-12-17 16:23:03,785 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+INFO:     127.0.0.1:50459 - "GET / HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:50459 - "GET /assets/index-Bbsra_8U.css HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:50460 - "GET /assets/index-D8K4N3Uz.js HTTP/1.1" 304 Not Modified
+INFO:     127.0.0.1:50461 - "GET /favicon.ico HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:50462 - "GET /apple-touch-icon.png HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:50460 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/personas HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots//voices HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:50466 - "GET /favicon.ico HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:50467 - "GET /apple-touch-icon.png HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:50460 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50460 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/session HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50460 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/persona-instances HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/social-state HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/conversations/%E8%A1%A8%E6%83%85%E6%B5%8B%E8%AF%95?persona_id=annie&limit=80 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/actions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50460 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/conversations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50460 - "GET /api/robots/annie-a/realtime/stream?after=0 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/inner-life HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/voices HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+2026-12-17 16:23:33,879 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 404 Not Found"
+INFO:     127.0.0.1:50468 - "GET /api/robots/annie-a/room-observations HTTP/1.1" 200 OK
+2026-12-17 16:23:33,965 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 404 Not Found"
+INFO:     127.0.0.1:50459 - "GET /api/robots/annie-a/speech-expression HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50470 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50465 - "GET /api/robots/annie-a/realtime HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50469 - "GET /api/robots/annie-a/wakeword HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50567 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50568 - "GET /health HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for connections to close. (CTRL+C to force quit)
+INFO:     Waiting for application shutdown.
+2026-12-17 16:23:35,657 INFO annie_runtime runtime_event robot=annie-a kind=cloud_aec_overloaded request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,658 INFO annie_runtime runtime_event robot=annie-a kind=cloud_aec_overloaded request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,658 INFO annie_runtime runtime_event robot=annie-a kind=cloud_aec_overloaded request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,658 INFO annie_runtime runtime_event robot=annie-a kind=cloud_aec_overloaded request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,658 INFO annie_runtime runtime_event robot=annie-a kind=cloud_aec_overloaded request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,658 INFO annie_runtime runtime_event robot=annie-a kind=cloud_aec_overloaded request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,658 INFO annie_runtime runtime_event robot=annie-a kind=cloud_aec_overloaded request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,660 INFO annie_runtime runtime_event robot=annie-a kind=cloud_aec_overloaded request_id=None source=room:roomv2:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,665 INFO annie_runtime.realtime realtime_shutdown robot=annie-a opening=False ready=True
+2026-12-17 16:23:35,665 INFO annie_runtime.realtime realtime_shutdown robot=annie-a awaiting_tasks
+2026-12-17 16:23:35,670 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-17 16:23:35,672 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-17 16:23:35,673 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-17 16:23:35,674 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-17 16:23:35,675 INFO annie_runtime.realtime realtime_shutdown robot=annie-a complete
+2026-12-17 16:23:35,682 INFO annie_runtime.realtime realtime_shutdown robot=annie-b opening=False ready=True
+2026-12-17 16:23:35,683 INFO annie_runtime.realtime realtime_shutdown robot=annie-b awaiting_tasks
+2026-12-17 16:23:35,685 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-17 16:23:35,685 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-17 16:23:35,685 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-17 16:23:35,685 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-17 16:23:35,686 INFO annie_runtime.realtime realtime_shutdown robot=annie-b complete
+2026-12-17 16:23:35,686 INFO annie_runtime.realtime realtime_shutdown robot=annie-small opening=False ready=True
+2026-12-17 16:23:35,686 INFO annie_runtime.realtime realtime_shutdown robot=annie-small awaiting_tasks
+2026-12-17 16:23:35,686 INFO annie_runtime.realtime realtime_cleanup robot=annie-small begin
+2026-12-17 16:23:35,686 INFO annie_runtime.realtime realtime_cleanup robot=annie-small audio_done
+2026-12-17 16:23:35,686 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_begin
+2026-12-17 16:23:35,686 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_done
+2026-12-17 16:23:35,686 INFO annie_runtime.realtime realtime_shutdown robot=annie-small complete
+2026-12-17 16:23:35,719 INFO livekit livekit::room:1835:livekit::room - Disconnected from room "robot-test" with reason: ClientInitiated
+2026-12-17 16:23:35,737 INFO annie_runtime runtime_event robot=annie-a kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,738 INFO annie_runtime runtime_event robot=annie-b kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-17 16:23:35,738 INFO annie_runtime runtime_event robot=annie-small kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+INFO:     Application shutdown complete.
+INFO:     Finished server process [36684]

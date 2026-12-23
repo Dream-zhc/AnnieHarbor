@@ -1,0 +1,12 @@
+2026-12-23 10:27:04,644 WARNING annie_runtime ANNIE_CLOUD_AEC_ROBOTS=annie-a is ignored; robots.toml aec_enabled selects annie-a,annie-small
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/Users/dream/Documents/zhc/python/brainv2/apps/runtime/src/annie_runtime/__main__.py", line 637, in <module>
+    main()
+  File "/Users/dream/Documents/zhc/python/brainv2/apps/runtime/src/annie_runtime/__main__.py", line 567, in main
+    **inner_life_options(runtime_defaults.get("inner_life", {}),
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/dream/Documents/zhc/python/brainv2/apps/runtime/src/annie_runtime/__main__.py", line 231, in inner_life_options
+    from annie_adapters.diary_summary import DiarySummarizer
+ModuleNotFoundError: No module named 'annie_adapters.diary_summary'

@@ -1,0 +1,63 @@
+2026-12-23 10:28:11,429 WARNING annie_runtime ANNIE_CLOUD_AEC_ROBOTS=annie-a is ignored; robots.toml aec_enabled selects annie-a,annie-small
+2026-12-23 10:28:11,820 INFO annie_runtime vision_intent_config robots=annie-a,annie-b,annie-small route=cloud deadline_ms=3500 tts=True ack=True
+2026-12-23 10:28:11,820 INFO annie_runtime vision_look_decision_config scope=cue timeout_ms=700 image=True d3_min_confidence=0.6 frames=annie-a:robot-test,annie-b:robot-test,annie-small:robot-test
+INFO:     Started server process [40888]
+INFO:     Waiting for application startup.
+2026-12-23 10:28:11,858 INFO annie_runtime runtime_event robot=annie-a kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-23 10:28:11,860 INFO annie_runtime runtime_event robot=annie-b kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-23 10:28:11,863 INFO annie_runtime runtime_event robot=annie-small kind=started request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-23 10:28:11,866 INFO annie_runtime 嘴型房间 on=roomv2 off=roomv3,roomv4 发到 ws://192.168.1.47:8090/robot/annie/reb_viseme
+2026-12-23 10:28:11,913 INFO annie_adapters.livekit_frames livekit_frames status=connecting robot=annie-a room=robot-test source=camera-a error=None
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:18781 (Press CTRL+C to quit)
+2026-12-23 10:28:12,043 INFO annie_runtime runtime_event robot=annie-b kind=pcm_stream_started request_id=None source=room:roomv3:reb_mic elapsed_ms=None queue_wait_ms=None error=None
+2026-12-23 10:28:12,043 INFO annie_adapters room_pcm connected room=roomv3 url=ws://192.168.1.47:8090/robot/roomv3/reb_mic
+2026-12-23 10:28:12,053 INFO annie_adapters room_pcm connected room=roomv4 url=ws://192.168.1.47:8090/robot/roomv4/reb_mic
+INFO:     127.0.0.1:55903 - "GET / HTTP/1.1" 200 OK
+2026-12-23 10:28:12,073 INFO annie_adapters room_pcm connected room=roomv2 url=ws://192.168.1.47:8090/robot/roomv2/reb_mic
+2026-12-23 10:28:12,175 INFO httpx HTTP Request: POST https://<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone "HTTP/1.1 404 Not Found"
+2026-12-23 10:28:12,175 INFO annie_runtime decision_warm_failed error=HTTPStatusError
+2026-12-23 10:28:12,191 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=175 history_turns=8 instructions_chars=4446 tools=14 tool_schema_chars=8960 restored_turns=0 memory_bootstrap_chars=0
+2026-12-23 10:28:12,197 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=182 history_turns=8 instructions_chars=4406 tools=14 tool_schema_chars=8960 restored_turns=0 memory_bootstrap_chars=0
+2026-12-23 10:28:12,205 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=190 history_turns=8 instructions_chars=5282 tools=18 tool_schema_chars=11748 restored_turns=0 memory_bootstrap_chars=0
+2026-12-23 10:28:12,238 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-23 10:28:12,372 INFO livekit livekit_signaling::signal_stream:63:livekit_signaling::signal_stream - connecting to ws://192.168.1.13:7880/rtc/v1
+2026-12-23 10:28:12,510 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-23 10:28:12,512 INFO annie_runtime.decision_route d3_decision status=ready model=d3-NVFP4 error=None
+2026-12-23 10:28:12,516 INFO annie_adapters.livekit_frames livekit_frames status=waiting_track robot=annie-a room=robot-test source=camera-a error=None
+2026-12-23 10:28:12,517 INFO livekit livekit::rtc_engine::rtc_session:2409:livekit::rtc_engine::rtc_session - connection setup took 286 ms
+2026-12-23 10:28:12,760 INFO annie_adapters.livekit_frames livekit_frames status=connected robot=annie-a room=robot-test source=camera-a error=None
+2026-12-23 10:28:12,916 INFO annie_runtime 嘴型服务在线 robot=annie-a room=roomv2 heartbeat_age_ms=354
+2026-12-23 10:28:14,021 INFO annie_runtime runtime_event robot=annie-b kind=robot_head_online request_id=None source=room_audio elapsed_ms=None queue_wait_ms=None error=None
+2026-12-23 10:28:14,021 INFO annie_runtime.face_emotion face_emotion camera_route_switch trigger=annie-b(online) active=annie-b group=annie-a,annie-b,annie-small
+INFO:     127.0.0.1:55929 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55930 - "GET /health HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+2026-12-23 10:28:14,482 INFO annie_runtime.realtime realtime_shutdown robot=annie-a opening=False ready=True
+2026-12-23 10:28:14,482 INFO annie_runtime.realtime realtime_shutdown robot=annie-a awaiting_tasks
+2026-12-23 10:28:14,482 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-23 10:28:14,482 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-23 10:28:14,482 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-23 10:28:14,482 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-23 10:28:14,482 INFO annie_runtime.realtime realtime_shutdown robot=annie-a complete
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_shutdown robot=annie-b opening=False ready=True
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_shutdown robot=annie-b awaiting_tasks
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_shutdown robot=annie-b complete
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_shutdown robot=annie-small opening=False ready=True
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_shutdown robot=annie-small awaiting_tasks
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_cleanup robot=annie-small begin
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_cleanup robot=annie-small audio_done
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_begin
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_done
+2026-12-23 10:28:14,483 INFO annie_runtime.realtime realtime_shutdown robot=annie-small complete
+2026-12-23 10:28:14,487 INFO livekit livekit::room:1835:livekit::room - Disconnected from room "robot-test" with reason: ClientInitiated
+2026-12-23 10:28:14,492 INFO annie_runtime runtime_event robot=annie-a kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-23 10:28:14,492 INFO annie_runtime runtime_event robot=annie-b kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+2026-12-23 10:28:14,492 INFO annie_runtime runtime_event robot=annie-small kind=stopped request_id=None source=None elapsed_ms=None queue_wait_ms=None error=None
+INFO:     Application shutdown complete.
+INFO:     Finished server process [40888]

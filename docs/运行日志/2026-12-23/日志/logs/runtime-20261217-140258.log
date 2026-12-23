@@ -1,0 +1,170 @@
+2026-12-17 14:30:03,139 WARNING annie_runtime.realtime Realtime robot=annie-b disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:30:03,140 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-17 14:30:03,141 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-17 14:30:03,141 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-17 14:30:03,142 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-17 14:30:03,264 WARNING annie_runtime.realtime Realtime robot=annie-a disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:30:03,264 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-17 14:30:03,266 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-17 14:30:03,266 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-17 14:30:03,266 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-17 14:30:03,392 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=245 history_turns=8 instructions_chars=5160 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=161
+2026-12-17 14:30:03,571 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=298 history_turns=8 instructions_chars=6186 tools=18 tool_schema_chars=11725 restored_turns=8 memory_bootstrap_chars=277
+2026-12-17 14:30:39,009 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:30:39,130 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:31:39,221 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:31:39,344 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:32:39,432 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:32:39,554 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:33:03,439 WARNING annie_runtime.realtime Realtime robot=annie-b disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:33:03,440 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-17 14:33:03,441 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-17 14:33:03,441 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-17 14:33:03,442 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-17 14:33:03,626 WARNING annie_runtime.realtime Realtime robot=annie-a disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:33:03,626 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-17 14:33:03,627 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-17 14:33:03,627 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-17 14:33:03,627 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-17 14:33:03,663 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=217 history_turns=8 instructions_chars=5160 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=161
+2026-12-17 14:33:03,881 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=250 history_turns=8 instructions_chars=6186 tools=18 tool_schema_chars=11725 restored_turns=8 memory_bootstrap_chars=277
+2026-12-17 14:33:10,624 WARNING annie_runtime.realtime Realtime robot=annie-small disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:33:10,624 INFO annie_runtime.realtime realtime_cleanup robot=annie-small begin
+2026-12-17 14:33:10,625 INFO annie_runtime.realtime realtime_cleanup robot=annie-small audio_done
+2026-12-17 14:33:10,626 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_begin
+2026-12-17 14:33:10,626 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_done
+2026-12-17 14:33:11,070 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=438 history_turns=8 instructions_chars=4994 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=0
+2026-12-17 14:33:39,642 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:33:39,793 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:34:39,876 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:34:39,993 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:63117 - "GET /api/robots/annie-small/inputs HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63118 - "GET /api/phase2/rooms HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63117 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63120 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63121 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63122 - "GET /health HTTP/1.1" 200 OK
+2026-12-17 14:35:40,082 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:35:40,204 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:36:03,712 WARNING annie_runtime.realtime Realtime robot=annie-b disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:36:03,713 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-17 14:36:03,715 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-17 14:36:03,715 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-17 14:36:03,715 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-17 14:36:03,951 WARNING annie_runtime.realtime Realtime robot=annie-a disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:36:03,951 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-17 14:36:03,952 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-17 14:36:03,952 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-17 14:36:03,952 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-17 14:36:03,990 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=270 history_turns=8 instructions_chars=5160 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=161
+2026-12-17 14:36:04,128 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=174 history_turns=8 instructions_chars=6186 tools=18 tool_schema_chars=11725 restored_turns=8 memory_bootstrap_chars=277
+2026-12-17 14:36:11,110 WARNING annie_runtime.realtime Realtime robot=annie-small disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:36:11,111 INFO annie_runtime.realtime realtime_cleanup robot=annie-small begin
+2026-12-17 14:36:11,112 INFO annie_runtime.realtime realtime_cleanup robot=annie-small audio_done
+2026-12-17 14:36:11,112 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_begin
+2026-12-17 14:36:11,112 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_done
+2026-12-17 14:36:11,378 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=263 history_turns=8 instructions_chars=4994 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=0
+2026-12-17 14:36:40,287 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:36:40,408 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:37:40,497 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:37:40,615 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:38:40,872 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:38:41,009 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:39:04,043 WARNING annie_runtime.realtime Realtime robot=annie-b disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:39:04,043 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-17 14:39:04,044 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-17 14:39:04,044 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-17 14:39:04,045 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-17 14:39:04,172 WARNING annie_runtime.realtime Realtime robot=annie-a disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:39:04,172 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-17 14:39:04,172 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-17 14:39:04,172 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-17 14:39:04,172 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-17 14:39:04,332 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=282 history_turns=8 instructions_chars=5160 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=161
+2026-12-17 14:39:04,379 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=205 history_turns=8 instructions_chars=6186 tools=18 tool_schema_chars=11725 restored_turns=8 memory_bootstrap_chars=277
+2026-12-17 14:39:11,442 WARNING annie_runtime.realtime Realtime robot=annie-small disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:39:11,442 INFO annie_runtime.realtime realtime_cleanup robot=annie-small begin
+2026-12-17 14:39:11,443 INFO annie_runtime.realtime realtime_cleanup robot=annie-small audio_done
+2026-12-17 14:39:11,443 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_begin
+2026-12-17 14:39:11,444 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_done
+2026-12-17 14:39:11,729 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=282 history_turns=8 instructions_chars=4994 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=0
+2026-12-17 14:39:42,516 INFO annie_runtime.decision_route d3_decision status=down model=d3-NVFP4 error=ReadTimeout
+2026-12-17 14:40:12,653 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:40:12,777 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:40:12,778 INFO annie_runtime.decision_route d3_decision status=ready model=d3-NVFP4 error=None
+2026-12-17 14:41:14,284 INFO annie_runtime.decision_route d3_decision status=down model=d3-NVFP4 error=ReadTimeout
+2026-12-17 14:41:44,414 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:41:44,542 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:41:44,545 INFO annie_runtime.decision_route d3_decision status=ready model=d3-NVFP4 error=None
+2026-12-17 14:42:04,383 WARNING annie_runtime.realtime Realtime robot=annie-b disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:42:04,384 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-17 14:42:04,385 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-17 14:42:04,385 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-17 14:42:04,385 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-17 14:42:04,422 WARNING annie_runtime.realtime Realtime robot=annie-a disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:42:04,422 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-17 14:42:04,423 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-17 14:42:04,423 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-17 14:42:04,423 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-17 14:42:04,578 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=153 history_turns=8 instructions_chars=6186 tools=18 tool_schema_chars=11725 restored_turns=8 memory_bootstrap_chars=277
+2026-12-17 14:42:04,616 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=227 history_turns=8 instructions_chars=5160 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=161
+2026-12-17 14:42:11,801 WARNING annie_runtime.realtime Realtime robot=annie-small disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:42:11,801 INFO annie_runtime.realtime realtime_cleanup robot=annie-small begin
+2026-12-17 14:42:11,803 INFO annie_runtime.realtime realtime_cleanup robot=annie-small audio_done
+2026-12-17 14:42:11,803 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_begin
+2026-12-17 14:42:11,803 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_done
+2026-12-17 14:42:12,061 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=255 history_turns=8 instructions_chars=4994 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=0
+2026-12-17 14:42:44,629 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:42:44,749 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:43:44,834 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:43:44,950 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:44:45,040 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:44:45,159 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:45:04,627 WARNING annie_runtime.realtime Realtime robot=annie-a disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:45:04,627 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-17 14:45:04,629 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-17 14:45:04,629 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-17 14:45:04,629 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-17 14:45:04,669 WARNING annie_runtime.realtime Realtime robot=annie-b disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:45:04,669 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-17 14:45:04,669 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-17 14:45:04,669 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-17 14:45:04,669 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-17 14:45:04,818 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=148 history_turns=8 instructions_chars=5160 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=161
+2026-12-17 14:45:04,931 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=297 history_turns=8 instructions_chars=6186 tools=18 tool_schema_chars=11725 restored_turns=8 memory_bootstrap_chars=277
+2026-12-17 14:45:12,143 WARNING annie_runtime.realtime Realtime robot=annie-small disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:45:12,144 INFO annie_runtime.realtime realtime_cleanup robot=annie-small begin
+2026-12-17 14:45:12,144 INFO annie_runtime.realtime realtime_cleanup robot=annie-small audio_done
+2026-12-17 14:45:12,145 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_begin
+2026-12-17 14:45:12,145 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_done
+2026-12-17 14:45:12,366 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=217 history_turns=8 instructions_chars=4994 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=0
+2026-12-17 14:45:45,249 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:45:45,375 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:46:45,460 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:46:45,581 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:47:45,673 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:47:45,824 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:48:04,870 WARNING annie_runtime.realtime Realtime robot=annie-b disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:48:04,871 INFO annie_runtime.realtime realtime_cleanup robot=annie-b begin
+2026-12-17 14:48:04,872 INFO annie_runtime.realtime realtime_cleanup robot=annie-b audio_done
+2026-12-17 14:48:04,872 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_begin
+2026-12-17 14:48:04,872 INFO annie_runtime.realtime realtime_cleanup robot=annie-b socket_close_done
+2026-12-17 14:48:04,998 WARNING annie_runtime.realtime Realtime robot=annie-a disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:48:04,998 INFO annie_runtime.realtime realtime_cleanup robot=annie-a begin
+2026-12-17 14:48:04,998 INFO annie_runtime.realtime realtime_cleanup robot=annie-a audio_done
+2026-12-17 14:48:04,998 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_begin
+2026-12-17 14:48:04,998 INFO annie_runtime.realtime realtime_cleanup robot=annie-a socket_close_done
+2026-12-17 14:48:05,197 INFO annie_runtime.realtime realtime_ready robot=annie-a model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=197 history_turns=8 instructions_chars=6186 tools=18 tool_schema_chars=11725 restored_turns=8 memory_bootstrap_chars=277
+2026-12-17 14:48:05,201 INFO annie_runtime.realtime realtime_ready robot=annie-b model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=326 history_turns=8 instructions_chars=5160 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=161
+2026-12-17 14:48:12,420 WARNING annie_runtime.realtime Realtime robot=annie-small disconnected: RuntimeError: response_idle_timeout: Your session was closed because no response was generated for 180 seconds.
+2026-12-17 14:48:12,420 INFO annie_runtime.realtime realtime_cleanup robot=annie-small begin
+2026-12-17 14:48:12,422 INFO annie_runtime.realtime realtime_cleanup robot=annie-small audio_done
+2026-12-17 14:48:12,422 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_begin
+2026-12-17 14:48:12,422 INFO annie_runtime.realtime realtime_cleanup robot=annie-small socket_close_done
+2026-12-17 14:48:12,630 INFO annie_runtime.realtime realtime_ready robot=annie-small model=qwen-audio-3.1-realtime-plus host=<已脱敏:ALIYUN_WORKSPACE_ID>.cn-beijing.maas.aliyuncs.com handshake_ms=203 history_turns=8 instructions_chars=4994 tools=14 tool_schema_chars=8937 restored_turns=8 memory_bootstrap_chars=0
+2026-12-17 14:48:45,913 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:48:46,026 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:49:46,117 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:49:46,246 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"
+2026-12-17 14:50:46,329 INFO httpx HTTP Request: GET <已脱敏:ANNIE_D3_URL>/health "HTTP/1.1 200 OK"
+2026-12-17 14:50:46,456 INFO httpx HTTP Request: POST <已脱敏:ANNIE_D3_URL>/v1/systemone "HTTP/1.1 200 OK"

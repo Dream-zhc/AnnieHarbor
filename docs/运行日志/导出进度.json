@@ -372,12 +372,22 @@
     "logs/runtime-20261216-141848.log": 21341,
     "logs/runtime-20261217-112215.log": 6199,
     "logs/runtime-20261217-133048.log": 292074,
-    "logs/runtime-20261217-140258.log": 236168
+    "logs/runtime-20261217-140258.log": 260316,
+    "logs/runtime-20261217-145048.log": 435010,
+    "logs/runtime-20261217-151219.log": 254689,
+    "logs/runtime-20261217-151815.log": 431952,
+    "logs/runtime-20261217-153925.log": 782047,
+    "logs/runtime-20261217-154223.log": 1831,
+    "logs/runtime-20261217-161829.log": 21078,
+    "logs/runtime-20261217-162330.log": 33111,
+    "logs/runtime-20261223-102703.log": 908,
+    "logs/runtime-20261223-102810.log": 7588,
+    "logs/runtime-20261223-102854.log": 94176
   },
   "table_cursors": {
-    "conversation_turns": 2832,
-    "runtime_events": 119245,
-    "action_requests": 1797487071085
+    "conversation_turns": 2872,
+    "runtime_events": 119402,
+    "action_requests": 1797493076638
   },
-  "last_export": "2026-12-17T14:29:51"
+  "last_export": "2026-12-23T10:33:27"
 }

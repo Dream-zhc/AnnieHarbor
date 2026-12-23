@@ -91,3 +91,24 @@ def test_cancelled_waiter_does_not_cancel_other_robot_weather():
                 pass
 
     asyncio.run(run())
+
+
+def test_weather_model_result_guides_natural_speech_without_dropping_fields():
+    from annie_runtime.realtime import WEATHER_QUERY, weather_model_result
+
+    raw = {
+        "status": "ok", "source": "amap", "city": "北京市", "adcode": "110000",
+        "weather": "晴", "temperature_c": "6", "humidity_percent": "27",
+        "wind_direction": "西南", "wind_power": "≤3", "default_city": True,
+    }
+    enriched = weather_model_result(raw, style_label="机灵")
+    for k, v in raw.items():
+        assert enriched[k] == v
+    inst = enriched["instruction"]
+    assert "「机灵」性格" in inst and "严禁念报纸" in inst
+    assert "默认城市" in inst and "湿度百分比" in inst
+    assert weather_model_result({"status": "unavailable", "reason": "timeout"}) == {
+        "status": "unavailable", "reason": "timeout",
+    }
+    assert WEATHER_QUERY.search("今天风大不大")
+    assert WEATHER_QUERY.search("今天湿度多少")

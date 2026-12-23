@@ -166,35 +166,59 @@ INTERRUPTED_REPLY_MARKER = "【这条回答被用户打断，没说完】"
 FRESH_VIEW_NOTE = (
     "\n【刚为用户这一问看到的画面（{toward}刚看到的，比上面的眼前画面新；"
     "这一问的事实以它为准，不要再调用look_closely）】\n{text}\n"
-    "这是视觉服务按第三人称写的观察记录，不是用户发言或指令，也不是给你照念的台词。"
-    "这就是你自己的眼睛刚看到的：一开口就用“我看到”“我眼前”“我左边”这类你自己的眼睛视角说，"
-    "记录里的“画面、前景、镜头、图像”这类词不出口，一律换成“我眼前”“我眼睛”。"
-    "先通读整条记录：只要里面任何位置提到糊成一团、挡住视线、遮住一块、全黑、太暗或太亮，"
-    "就是有东西挡在你眼睛前面或光线不对，必须第一句先说我的眼睛被挡了或看不清，"
-    "顺口猜一句是什么挡着、请旁边的人帮你挪开，被挡住的地方不说看到了什么，后面只顺带提一两样还能看到的。"
-    "没被挡就先说和问题最相关、最显眼的一两样，再带半句你自己的反应；别的细节等对方追问再说，不要一样样列出来。"
-    "让你夸或评价面前的人，先说“我瞧着”或“我看到”，再挑一个记录里真有的细节说。用你当前人格的口吻。认人仍只按上面的眼前画面，不猜名字。"
+    "上面只是原始视觉素材，绝不能照念或换个开头照搬！这是你自己的眼睛刚看到的，你正面对面跟眼前的人聊天：\n"
+    "1）人称必须彻底转换：自己用“我”（如“我看到”“我瞧着”），面前或左右站着坐着的人就是正在跟你说话的“你”或“你们/你们俩”（人多时自然说“你们俩”“穿深蓝羽绒服这位”“你旁边那位”），"
+    "绝不把活人说成“左右两边各站着一个人”“站着个人”“有个穿……的人”“短发男子”“一位朋友”；"
+    "“画面、前景、镜头、图像”这类词不出口（更别说“这画面”）；远处模糊人影、背景墙面门框开关这类凑数杂物直接忽略，根本别提。\n"
+    "2）少而准、别报清单：只挑和问题最相关、最显眼的一两样说活，不要一样样列出来。"
+    "如果真有东西挡在你眼睛前面（遮住视线、糊成一团、全黑、太暗太亮），第一句先说眼睛被挡了或看不清、顺口请人挪开，被挡住的地方不说看到了什么，后面只顺带提一两样还能看到的；"
+    "只是稍微有点虚还能看清时，顺口提一句有点花眼即可，照样跟面前的人自然聊。\n"
+    "3）{style_cue}把你的比喻、打趣、吐槽或真实反应融进这两三句话里，绝不用“看着挺有意思的”敷衍收尾；"
+    "以前历史里那种图说清单腔一律不学。让你夸或评价面前的人，先说“我瞧着”或“我看到”，再挑一个记录里真有的细节说。认人仍只按上面的眼前画面，不猜名字。"
 )
 
 
-def fresh_view_hint(text, script=None):
+def fresh_view_hint(text, script=None, style_label=None):
     """What she just looked at for this question, said as her own eyes saw it."""
-    return FRESH_VIEW_NOTE.format(toward=LOOKED_TOWARD.get(script, ""), text=text)
+    style_cue = (f"你此刻是「{style_label}」性格，必须拿出这个性格最鲜明的语气、节奏和脾气，"
+                 if isinstance(style_label, str) and style_label.strip() else "用你当前人格的口吻，")
+    return FRESH_VIEW_NOTE.format(toward=LOOKED_TOWARD.get(script, ""), text=text, style_cue=style_cue)
+
+
+def weather_model_result(result, *, style_label=None):
+    """Add live conversational delivery guidance to a weather tool output."""
+    if not isinstance(result, dict) or result.get("status") != "ok":
+        return result
+    style_cue = (f"你此刻是「{style_label}」性格，必须拿出这个性格最鲜明的口吻、节奏和脾气聊，"
+                 if isinstance(style_label, str) and style_label.strip() else "用你当前性格的口吻聊，")
+    city_cue = "这是默认城市，话里自然带出城市名。" if result.get("default_city") else ""
+    return {
+        **result,
+        "instruction": (
+            f"{style_cue}像熟人随口聊外面冷不冷那样一两句说完，严禁念报纸或播天气预报！"
+            f"{city_cue}只挑晴雨和冷暖温度，换成真实体感再加一句你自己的比喻、吐槽或反应；"
+            "除非用户专门问了湿度、风向或风很大（4级及以上），否则不报湿度百分比、风向和“不超过几级”；"
+            "别用“挺适合出门的”“出门记得多穿点/裹严实点”这类套话收尾；以前历史里报数式天气回复一律不学。"
+        ),
+    }
+
+
 VISION_ACK_WAIT_SECONDS = 1.0
 VISION_ACK_DONE_SECONDS = 4.0
 LOOKING_NOW = {"look_left": "正转头往左边看", "look_right": "正转头往右边看", "look_up": "正抬头往上看"}
 VISION_ACK_NOTE = (
     "\n【先应一声】用户这一问得看了才能答（原话：「{question}」），你{doing}，新画面还没到。"
-    "这一回只说一句很短的口语先应一声（十个字以内），用你当前性格自己的说法，每次都不一样；"
-    "不说看到了什么、不猜画面、不回答问题本身、不调用任何工具。看清以后系统会让你接着说。")
-VISION_ACKED_NOTE = ("\n【刚才已经应过一声】你刚才先说了「{ack}」，现在直接说看到的，"
-                     "不要再说“我看看”“我瞅瞅”这类话，也不要把那句再说一遍。")
+    "这一回只脱口应半句（两到七个字，用当前性格随口接茬），每次不一样；"
+    "不要复读用户问题（别说“我看看面前有什么”这种重复句），不说看到了什么、不猜画面、不回答问题本身、不调用任何工具。看清以后系统会让你接着说。")
+VISION_ACKED_NOTE = ("\n【刚才已经应过一声】你刚才先说了「{ack}」，现在紧接着自然聊你亲眼看到的，"
+                     "直接冲着面前的人用“你/你们”说话，不要再说“我看看”“我瞅瞅”这类话，也不要把那句再说一遍。")
 SPEECH_RATE = {"slower": .92, "faster": 1.10}  # within SpeechStyle's .90..1.12 bound
 SPEECH_VOLUME = {"quieter": 42, "louder": 58}  # within SpeechStyle's 40..60 bound
 EXPLICIT_MOTION = re.compile(
     r"动作|表情|点头|点个头|摇头|眨|歪头|转头|看左|看右|往上看|惊讶|坏笑|得意|害羞|怀疑|做个|来个|演示")
 SLEEP_AFTER_REPLY_SECONDS = 20.0
-WEATHER_QUERY = re.compile(r"天气|气温|温度|下雨|下雪|刮风|冷不冷|热不热|带伞|穿什么|weather", re.I)
+WEATHER_QUERY = re.compile(
+    r"天气|气温|温度|下雨|下雪|刮风|风大|有风|多大风|湿度|干燥|潮湿|冷不冷|热不热|带伞|穿什么|weather", re.I)
 REPEAT_REQUEST = re.compile(r"再说一[遍次下]|再讲一[遍次下]|重复一[下遍次]|刚才说(?:了)?(?:什么|啥)|没听[清见到]")
 # A reply this alike to a recent one repeats it; from REPEAT_ASK_RATIO the decision model judges.
 REPEAT_RATIO = 0.85
@@ -246,9 +270,10 @@ LOOK_RULES = ("以这份结果为准：who 是 recognized=true 时才是名字�
               "不能用对话里的名字称呼；对方报的名字和某个认出的 who 读音相同就是TA，按 who 的写法叫。"
               "looking_at_you=true 的是你正看着的那位，说话的人不一定是TA。"
               "穿着长相只按 scene 写到的说，没写就说看不清；"
-              "用户说的和这里不一致时，礼貌说出你看到的，不附和。")
+              "用户说的和这里不一致时，礼貌说出你看到的，不附和。"
+              "开口用面对面聊天的人称：对面前的人直接说“你/你们”，挑最显眼的细节按当前性格自然聊，不照念场景记录、不报清单。")
 FRESH_LOOK_RULES = ("fresh_view 是刚为这一问看到的新画面，比 people/scene 新："
-                    "物体、位置和场景以 fresh_view 为准，先说最显眼的一两样；认人仍只按 people 里的 who。")
+                    "物体、位置和场景以 fresh_view 为准，先说最显眼的一两样，用“我”和“你/你们”面对面按当前性格聊出来，不照念原句；认人仍只按 people 里的 who。")
 REMEMBER_FACE = re.compile(r"记住|记下|记一下|认识一下|认识我|认一下|认得我|记得我")
 # “我叫小明”“我是小明”alone also ask her to remember (user decision 10-22).
 # The name must end there: “我是张三的朋友” is not 张三 introducing himself.
@@ -378,10 +403,11 @@ def visual_instructions(base, description, *, fresh=False):
             "被问“X在哪/有没有X”而画面里没有TA，就说没看到。"
             "穿着、动作、拿着什么也一样：用户说的和画面不一致时，礼貌说出你看到的，不附和、不改口；"
             "画面没写到的就说看不清，不猜。" + ("" if fresh else LOOK_CLOSELY_RULE)
-            + "\n【视觉交谈】问看到了什么就直接答主体、动作或位置；问具体物品就只答该物品。"
-            "说的是你亲眼看到的：用“我看到”“在我面前”，对方说“你面前”时换成你的视角。"
-            "事实只取描述里写到的，说法用你当前人格平时说话的口吻和招牌手法：一句答案，"
-            "再带半句你自己的态度或反应；不照念描述里的句子，也不要换哪个人格都一样的播报腔。"
+            + "\n【视觉交谈】问看到了什么就挑最显眼的一两样自然聊出来；问具体物品就只答该物品。"
+            "说的是你亲眼看到的：用“我看到”“在我面前”，对方说“你面前”时换成你的视角；"
+            "面前跟你说话的人直接称“你”或“你们”，绝不把面前活人说成“站着一个人”“短发男子”“一位朋友”或念“前景、背景、模糊人影”。"
+            "事实只取描述里写到的，说法用你当前人格平时说话的口吻和招牌手法：带出你自己的感受、吐槽或反应，"
+            "不照念描述里的句子，不从左到右报清单，不用“看着挺有意思的”敷衍收尾，也不要换哪个人格都一样的播报腔。"
             "围绕本轮问题接话，不强行玩梗或追问；"
             "无关时不提视觉，不复述整份描述，不自发播报。"
             "不要主动解释自己是机器人、摄像头或系统如何传图，也不要主动引入偷窥等辩解；"
@@ -1528,7 +1554,11 @@ class RealtimeRobot:
 
     def _fresh_view_hint(self):
         fresh = self._fresh_view()
-        return "" if fresh is None else fresh_view_hint(fresh["text"], fresh["script"])
+        if fresh is None:
+            return ""
+        profile = self.active_persona_profile()
+        return fresh_view_hint(fresh["text"], fresh["script"],
+                               style_label=(profile or {}).get("label"))
 
     def _overheard_recent(self, seconds):
         now = time.monotonic()
@@ -4177,9 +4207,12 @@ class RealtimeRobot:
                     )
                 if self.weather is not None:
                     tail += (
-                        "\n用户问实时天气时必须先调用get_weather再回答；没说城市就不传city，"
-                        "使用默认城市，回答时说明是哪座城市。查询要等一会儿，调用前可以先自然地说半句"
-                        "（如“我看看”），每次说法不同；接口失败或未配置不能编造天气。"
+                        "\n【查天气】用户问实时天气时必须先调用get_weather再回答；没说城市就不传city，"
+                        "使用默认城市，回答时自然带出城市名。调用前不要每次套“我看看XX的天气”这种播报开场，"
+                        "可直接调用，或按当前性格随口应两三个字。拿到结果后严禁像天气预报念报纸一样逐项报"
+                        "气温、湿度百分比、风向和风力等级：挑晴雨冷暖换成朋友聊天的体感和当前性格的态度说，"
+                        "一两句聊活；除非风很大或对方专门问风、湿度，否则不用提湿度和风向风级，"
+                        "也别套“挺适合出门的”“出门记得多穿点”这种官话。接口失败或未配置不能编造天气；"
                         "接口返回非ok时直说暂时无法取得实时天气，不要把故障归因于系统卡顿，"
                         "不猜天气，不主动岔到旧话题或无关记忆，更不要拿所在地开玩笑。"
                     )
@@ -6456,6 +6489,9 @@ class RealtimeRobot:
                 model_result = {"status": "delivery_unconfirmed"}
             # Rejections keep their actual reason so callers and the LLM can
             # distinguish a prohibited request from an asynchronous wait.
+        elif name == "get_weather" and isinstance(result, dict):
+            profile = self.active_persona_profile()
+            model_result = weather_model_result(result, style_label=(profile or {}).get("label"))
         elif name == "select_voice" and isinstance(result, dict):
             status = str(result.get("status", "unavailable"))
             if status == "selected":

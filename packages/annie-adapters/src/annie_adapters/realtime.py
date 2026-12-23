@@ -263,7 +263,8 @@ def session_update(instructions: str, history_turns: int = 20, *,
                     "Use ONLY when the CURRENT user asks about current weather. Pass the city "
                     "the user named. If they named no city, omit city: the robot's configured "
                     "home city is used and the result names it, so say which city it is. "
-                    "Never invent weather."
+                    "Reply in natural casual speech matching your active persona rather than "
+                    "reciting raw weather metrics. Never invent weather."
                 ),
                 "parameters": {
                     "type": "object",

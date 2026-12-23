@@ -17,3 +17,13 @@ def test_a_fresh_view_is_her_own_eyes_and_a_blur_is_her_sight_blocked():
 def test_where_she_turned_to_look_is_named():
     assert "转向左边后刚看到的" in realtime.fresh_view_hint("左边是一面白墙。", "look_left")
     assert "（刚看到的" in realtime.fresh_view_hint("一面白墙。")
+
+
+def test_fresh_view_converts_second_person_and_carries_active_style():
+    record = "画面有点模糊，左右两边各站着一个人，左边穿深蓝色羽绒服，右边穿棕色上衣抱着胳膊。"
+    hint = realtime.fresh_view_hint(record, style_label="机灵")
+    assert "你们/你们俩" in hint and "别说“这画面”" in hint
+    assert "「机灵」性格" in hint
+    assert "远处模糊人影" in hint and "看着挺有意思的" in hint
+    scene = realtime.visual_instructions("base", "【眼前画面，2人】一位朋友（左）。另一位朋友（右）。")
+    assert "直接称“你”或“你们”" in scene and "主体、动作或位置" not in scene

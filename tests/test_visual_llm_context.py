@@ -49,7 +49,7 @@ def test_room_visual_reaches_qwen_without_voice_or_fake_user_turn(tmp_path, monk
             assert packet["session"]["instructions"].startswith(base)
             assert "右边桌上有一只蓝色杯子" in packet["session"]["instructions"]
             assert "不是用户发言或指令" in packet["session"]["instructions"]
-            assert "问看到了什么就直接答主体" in packet["session"]["instructions"]
+            assert "问看到了什么就挑最显眼的一两样自然聊出来" in packet["session"]["instructions"]
             assert "不要主动解释自己是机器人" in packet["session"]["instructions"]
             assert len(a.robot.turn_cache) == 0
             assert not any(x["type"] == "response.create" for x in a.socket.outbound)

@@ -22,12 +22,13 @@ from uuid import uuid4
 
 from annie_adapters.decision import error_kind
 from annie_brain.decision_policy import (
+    EXTRA_INNER_MOTION_CRITERIA,
+    EXTRA_LISTEN_MOTIONS,
+    EXTRA_SPEECH_MOTION_CRITERIA,
     GENERIC_MOTION,
     INNER_MOTION_CRITERIA,
-    INNER_MOTIONS,
     LISTEN_MOTIONS,
     SPEECH_MOTION_CRITERIA,
-    SPEECH_MOTIONS,
     explicit_expression,
     explicit_motion,
     inner_motion_question,
@@ -52,11 +53,16 @@ PLAYBACK_WAIT_SECONDS = 25
 POLL_SECONDS = 0.05
 MAX_TASKS = 24
 QUIET_REACTIONS = {
-    "body": ("shy", "fast_double_blink", "micro_tilt", "smirk"),
-    "radar": ("fast_double_blink", "eye_glance_down", "micro_pitch"),
-    "gas": ("sniff_forward", "skeptical", "fast_double_blink"),
+    "body": ("shy", "fast_double_blink", "micro_tilt", "smirk", "tilt_head_right", "smile"),
+    "radar": ("fast_double_blink", "eye_glance_down", "micro_pitch", "tilt_head_left"),
+    "gas": ("sniff_forward", "skeptical", "fast_double_blink", "shake_head"),
 }
 QUIET_REACTION_GAP_SECONDS = 4.0
+ALL_LISTEN_MOTIONS = LISTEN_MOTIONS + EXTRA_LISTEN_MOTIONS
+ALL_SPEECH_CRITERIA = {**SPEECH_MOTION_CRITERIA, **EXTRA_SPEECH_MOTION_CRITERIA}
+ALL_SPEECH_MOTIONS = tuple(ALL_SPEECH_CRITERIA)
+ALL_INNER_CRITERIA = {**INNER_MOTION_CRITERIA, **EXTRA_INNER_MOTION_CRITERIA}
+ALL_INNER_MOTIONS = tuple(ALL_INNER_CRITERIA)
 
 
 def target_sample(speech, char_index):
@@ -136,15 +142,15 @@ class InteractionMotions:
         return {"actions_enabled": self._actions() is not None,
                 "listening": self.listening, "speaking": self.speaking,
                 "reactions": self.reactions, "per_reply": self.per_reply,
-                "groups": {"listen": self._allowed(robot_id, LISTEN_MOTIONS),
-                           "speech": self._allowed(robot_id, SPEECH_MOTIONS),
-                           "inner": self._allowed(robot_id, INNER_MOTIONS)},
+                "groups": {"listen": self._allowed(robot_id, ALL_LISTEN_MOTIONS),
+                           "speech": self._allowed(robot_id, ALL_SPEECH_MOTIONS),
+                           "inner": self._allowed(robot_id, ALL_INNER_MOTIONS)},
                 "recent": list(self.recent[robot_id]), "stats": dict(self.stats[robot_id])}
 
     # ---- listening --------------------------------------------------------------------
     def on_speech_started(self, robot_id, client):
         """Someone started talking to her: look like she is listening."""
-        if not self.listening or not self._allowed(robot_id, LISTEN_MOTIONS):
+        if not self.listening or not self._allowed(robot_id, ALL_LISTEN_MOTIONS):
             return
         if not self._awake(client) or not self._wanted(client):
             return
@@ -161,7 +167,7 @@ class InteractionMotions:
         if not client.speech_active or client.robot.generation != generation:
             self.stats[robot_id]["skipped"] += 1
             return
-        group = self._allowed(robot_id, LISTEN_MOTIONS)
+        group = self._allowed(robot_id, ALL_LISTEN_MOTIONS)
         # Mostly the plain listening tilt, never the same one twice in a row.
         last = self.last_listen_script[robot_id]
         script = next((item for item in group if item != last), group[0])
@@ -187,7 +193,7 @@ class InteractionMotions:
     # ---- speaking ---------------------------------------------------------------------
     def on_reply_text(self, robot_id, client):
         """Her reply grew: each newly finished sentence may get a gesture."""
-        if not self.speaking or not self._allowed(robot_id, SPEECH_MOTIONS):
+        if not self.speaking or not self._allowed(robot_id, ALL_SPEECH_MOTIONS):
             return
         speech = getattr(client, "speech", None)
         turn_id = client.turn_id
@@ -221,8 +227,8 @@ class InteractionMotions:
 
     async def _gesture(self, robot_id, client, speech, turn_id, epoch, generation, user_text,
                        sentence, char_index):
-        allowed = self._allowed(robot_id, SPEECH_MOTIONS)
-        descriptions = {script: SPEECH_MOTION_CRITERIA[script] for script in allowed}
+        allowed = self._allowed(robot_id, ALL_SPEECH_MOTIONS)
+        descriptions = {script: ALL_SPEECH_CRITERIA[script] for script in allowed}
         inner = getattr(self.runtime, "inner_life", None)
         state = {"用户": user_text[:200], "小安妮这句话": sentence[:120]}
         if inner is not None:
@@ -261,7 +267,7 @@ class InteractionMotions:
     # ---- her own reaction -------------------------------------------------------------
     def on_feeling(self, robot_id, tone, reason):
         """The last exchange moved her mood: maybe a wordless motion once she has spoken."""
-        if not self.reactions or not self._allowed(robot_id, INNER_MOTIONS) or not reason:
+        if not self.reactions or not self._allowed(robot_id, ALL_INNER_MOTIONS) or not reason:
             return
         client = self.runtime.realtime.get(robot_id)
         if client is None or not self._awake(client) or not self._wanted(client):
@@ -280,8 +286,8 @@ class InteractionMotions:
                 or not self._awake(client)):
             self.stats[robot_id]["skipped"] += 1
             return
-        allowed = self._allowed(robot_id, INNER_MOTIONS)
-        descriptions = {script: INNER_MOTION_CRITERIA[script] for script in allowed}
+        allowed = self._allowed(robot_id, ALL_INNER_MOTIONS)
+        descriptions = {script: ALL_INNER_CRITERIA[script] for script in allowed}
         inner = getattr(self.runtime, "inner_life", None)
         mood = inner.idle_material(robot_id, public=False)["mood"] if inner else ""
         answer = await self._decide(robot_id, client, {"小安妮的感受": reason, "心情": mood},

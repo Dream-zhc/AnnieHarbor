@@ -1361,9 +1361,12 @@ class FaceEmotionService:
             detail["latency_ms"] = round((self.clock() - started) * 1000, 1)
             # If streaming timed out after already producing perception & thinking lines, salvage them!
             if parser.raw:
-                salvaged = parse_brain_plan(
-                    parser.raw, allowed_actions=allowed, decision_hint=decision_hint,
-                )
+                try:
+                    salvaged = parse_brain_plan(
+                        parser.raw, allowed_actions=allowed, decision_hint=decision_hint,
+                    )
+                except Exception:
+                    salvaged = None
                 if salvaged is not None:
                     detail.update({
                         "used_fallback": False,

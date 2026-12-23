@@ -311,7 +311,7 @@ def _top_emotions(answer: dict | None, limit: int = 4) -> list[dict]:
         if type(conf) in (int, float):
             if choice == "none":
                 items.append({"id": "none", "label": "无人/看不清", "emoji": "👀", "prob": round(float(conf), 4)})
-            elif choice in EMOTIONS:
+            elif isinstance(choice, str) and choice in EMOTIONS:
                 meta = emotion_meta(choice)
                 items.append({"id": choice, "label": meta["label"], "emoji": meta["emoji"], "prob": round(float(conf), 4)})
     return items
@@ -362,18 +362,20 @@ def parse_decision_answers(
                 for k, ans in answers.items() if isinstance(ans, dict)
             },
         }
-    if choice not in EMOTIONS:
+    if not isinstance(choice, str) or choice not in EMOTIONS:
         return None
     int_ans = answers.get("intensity") if isinstance(answers.get("intensity"), dict) else {}
-    intensity = int_ans.get("choice") if int_ans.get("choice") in INTENSITIES else "moderate"
+    int_choice = int_ans.get("choice")
+    intensity = int_choice if isinstance(int_choice, str) and int_choice in INTENSITIES else "moderate"
     intensity_conf = _clean_conf(int_ans.get("confidence"))
     mode_ans = answers.get("output_mode") if isinstance(answers.get("output_mode"), dict) else {}
-    output_mode = mode_ans.get("choice") if mode_ans.get("choice") in OUTPUT_MODES else "observe"
+    mode_choice = mode_ans.get("choice")
+    output_mode = mode_choice if isinstance(mode_choice, str) and mode_choice in OUTPUT_MODES else "observe"
     output_mode_conf = _clean_conf(mode_ans.get("confidence"))
     act_ans = answers.get("action_script") if isinstance(answers.get("action_script"), dict) else {}
     act_choice = act_ans.get("choice")
     act_conf = _clean_conf(act_ans.get("confidence"))
-    action_script = act_choice if act_choice in set(allowed_actions or ()) else None
+    action_script = act_choice if isinstance(act_choice, str) and act_choice in set(allowed_actions or ()) else None
     action_name = ((catalog or {}).get(action_script) or {}).get("name") if action_script else None
     return {
         "person_visible": True,
@@ -635,15 +637,17 @@ def parse_brain_plan(
     emotion = normalize_emotion(data.get("emotion") or hint.get("emotion"))
     meta = emotion_meta(emotion)
     raw_intensity = data.get("intensity") or hint.get("intensity")
-    intensity = raw_intensity if raw_intensity in INTENSITIES else "moderate"
+    intensity = raw_intensity if isinstance(raw_intensity, str) and raw_intensity in INTENSITIES else "moderate"
     raw_mode = data.get("output_mode") or hint.get("output_mode")
-    output_mode = raw_mode if raw_mode in OUTPUT_MODES else "observe"
+    output_mode = raw_mode if isinstance(raw_mode, str) and raw_mode in OUTPUT_MODES else "observe"
     allowed_set = set(allowed_actions or ())
     action_script = data.get("action_script") if "action_script" in data else hint.get("action_script")
-    if action_script not in allowed_set:
+    if isinstance(action_script, list):
+        action_script = next((item for item in action_script if isinstance(item, str) and item in allowed_set), None)
+    elif not isinstance(action_script, str) or action_script not in allowed_set:
         action_script = None
     expression = data.get("expression")
-    if expression not in {"喜", "怒", "哀", "乐", "中"}:
+    if not isinstance(expression, str) or expression not in {"喜", "怒", "哀", "乐", "中"}:
         expression = EXPRESSIONS_BY_EMOTION.get(emotion, "中")
 
     perception_text = tagged_perception or _clean_str(data.get("perception_text"), 200)
@@ -704,7 +708,7 @@ def fallback_brain_plan(*, emotion: str, intensity: str = "moderate", subject_la
         "neutral": f"看到{who}神情很平静自然{doing}，整体状态挺平稳的。",
     }
     perception_text = perception_templates[emotion]
-    mode = preferred_mode if preferred_mode in OUTPUT_MODES else None
+    mode = preferred_mode if isinstance(preferred_mode, str) and preferred_mode in OUTPUT_MODES else None
     if mode is None:
         if emotion in {"neutral", "focused"} or busy_talking:
             mode = "observe"
@@ -718,7 +722,7 @@ def fallback_brain_plan(*, emotion: str, intensity: str = "moderate", subject_la
             mode = "action"
 
     allowed_set = set(allowed_actions or ())
-    action_script = (preferred_action if preferred_action in allowed_set
+    action_script = (preferred_action if isinstance(preferred_action, str) and preferred_action in allowed_set
                      else pick_fallback_action(emotion, allowed_actions))
     if "action" not in output_mode_meta(mode)["channels"]:
         action_script = None
@@ -740,7 +744,7 @@ def fallback_brain_plan(*, emotion: str, intensity: str = "moderate", subject_la
     return {
         "emotion": emotion,
         "emotion_label": meta["label"],
-        "intensity": intensity if intensity in INTENSITIES else "moderate",
+        "intensity": intensity if isinstance(intensity, str) and intensity in INTENSITIES else "moderate",
         "perception_text": perception_text,
         "thinking_text": thinking_text,
         "output_mode": mode,
@@ -815,10 +819,13 @@ def apply_output_policy(plan: dict, *, allowed_actions: list[str] | tuple[str, .
         emotion = decision_emotion
         result["emotion_label"] = emotion_meta(emotion)["label"]
     result["emotion"] = emotion
-    mode = result.get("output_mode") if result.get("output_mode") in OUTPUT_MODES else "observe"
+    raw_mode = result.get("output_mode")
+    mode = raw_mode if isinstance(raw_mode, str) and raw_mode in OUTPUT_MODES else "observe"
     allowed_set = set(allowed_actions or ())
     action_script = result.get("action_script")
-    if action_script not in allowed_set:
+    if isinstance(action_script, list):
+        action_script = next((item for item in action_script if isinstance(item, str) and item in allowed_set), None)
+    if not isinstance(action_script, str) or action_script not in allowed_set:
         action_script = pick_fallback_action(emotion, allowed_actions) if "action" in output_mode_meta(mode)["channels"] else None
     gate_reason = None
 

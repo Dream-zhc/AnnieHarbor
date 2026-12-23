@@ -212,7 +212,7 @@ def test_body_and_gas_sensors_reply_once_per_stimulus():
 
     gas = route("sensor.gas", {"level": 1}, now)
     assert gas["decision"] == "need_response"
-    assert "一股气味" in gas["prompt"] and "不猜它是什么味" in gas["prompt"]
+    assert "一股气味" in gas["prompt"] and "打火机" in gas["prompt"] and "不往吃的" in gas["prompt"]
     assert "当前的性格" in gas["prompt"] and "说你闻到之后的反应" in gas["prompt"]
     # A lingering smell is re-reported every 1-5 s: one reply until 10 s quiet.
     for at in (2000, 6000, 10_500, 15_000):

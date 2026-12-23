@@ -396,3 +396,169 @@ def test_the_small_heads_camera_reuses_the_big_heads_livekit_room():
     assert vision_intent_options({}, env, robot_ids)["livekit"]["rooms"] == {"annie-a": "exhibit-a"}
     env["ANNIE_EXHIBIT_LIVEKIT_ROOM_ANNIE_SMALL"] = "exhibit-small"
     assert vision_intent_options({}, env, robot_ids, room_of)["livekit"]["rooms"]["annie-small"] == "exhibit-small"
+
+
+def test_small_head_explicit_motion_names_and_motion_groups(tmp_path):
+    from annie_brain.decision_policy import (
+        INNER_MOTIONS,
+        LISTEN_MOTIONS,
+        SPEECH_MOTIONS,
+        asks_to_look,
+        explicit_motion,
+    )
+
+    for text, expected in (
+        ("摇摇头。", "shake_head"),
+        ("读成眨眨眼。", "fast_double_blink"),
+        ("点点头", "nod"),
+        ("微笑点头", "smile_nod"),
+        ("笑一下", "smile"),
+        ("抬头", "look_up"),
+        ("低头", "look_down"),
+        ("眨左眼", "wink_left"),
+        ("眨右眼", "wink_right"),
+        ("右眼 wink", "wink_right"),
+        ("做个伤心的表情", "sad"),
+    ):
+        assert explicit_motion(text, SMALL_HEAD_ACTIONS) == expected, text
+    for text in ("别笑了", "真好笑", "讲个笑话", "我有点伤心"):
+        assert explicit_motion(text, SMALL_HEAD_ACTIONS) is None, text
+    assert not asks_to_look("抬头") and not asks_to_look("低头")
+    assert asks_to_look("抬头看") and asks_to_look("你看看面前有什么东西？")
+
+    runtime = real_runtime(tmp_path, actions_enabled=True,
+                           motion_options={"listening": True, "speaking": True, "reactions": True})
+    small_groups = runtime.motions.snapshot("annie-small")["groups"]
+    big_groups = runtime.motions.snapshot("annie-a")["groups"]
+    assert "tilt_head_right" in small_groups["listen"] and "nod" in small_groups["listen"]
+    assert {"nod", "shake_head", "smile", "smile_nod", "tilt_head_right", "think_tilt"} <= set(
+        small_groups["speech"])
+    assert {"smile", "smile_nod", "think_tilt"} <= set(small_groups["inner"])
+    # Big head groups remain strictly within the big-head catalog.
+    assert set(big_groups["listen"]) <= set(LISTEN_MOTIONS)
+    assert set(big_groups["speech"]) <= set(SPEECH_MOTIONS)
+    assert set(big_groups["inner"]) <= set(INNER_MOTIONS)
+
+
+def test_small_head_holds_early_reply_until_asr_so_explicit_motion_runs_not_wink(tmp_path):
+    from tests.test_phase4b import FakeTts
+
+    async def run():
+        runtime = real_runtime(
+            tmp_path, actions_enabled=True,
+            tts_socket_factory=FakeTts,
+            motion_options={"listening": True, "speaking": True, "reactions": True},
+        )
+        client = runtime.realtime["annie-small"]
+        # Decision model that would wrongly pick wink_left if speech motions ran.
+        client.decision = FakeDecision({"choice": "wink_left", "confidence": 0.95})
+        client.addressee_enabled = False
+        client.auto_expression_enabled = True
+        await ready(runtime)
+        try:
+            gen = client.robot.generation
+            await client.handle({"type": "input_audio_buffer.speech_started", "item_id": "m1"}, gen)
+            await client.handle({"type": "input_audio_buffer.speech_stopped", "item_id": "m1"}, gen)
+            # Qwen emits the full reply BEFORE final ASR (12-23 live sequence).
+            await client.handle({"type": "response.created", "response": {"id": "r1"}}, gen)
+            await client.handle({"type": "response.text.delta", "response_id": "r1",
+                                 "delta": "好的呀～"}, gen)
+            await client.handle({"type": "response.text.done", "response_id": "r1",
+                                 "text": "好的呀～"}, gen)
+            await client.handle({"type": "response.done",
+                                 "response": {"id": "r1", "status": "completed"}}, gen)
+            assert client.turn_id is None and client._wake_held_events
+
+            await client.handle({"type": "conversation.item.input_audio_transcription.completed",
+                                 "item_id": "m1", "transcript": "摇摇头。"}, gen)
+            for _ in range(100):
+                rows = await runtime.actions.list("annie-small", 10)
+                if any(row["value"] == "shake_head" for row in rows):
+                    break
+                await asyncio.sleep(0.01)
+            rows = await runtime.actions.list("annie-small", 10)
+            assert any(row["value"] == "shake_head" for row in rows)
+            assert not any(row["value"] == "wink_left" for row in rows)
+        finally:
+            await runtime.close()
+    asyncio.run(run())
+
+
+def test_small_head_holds_early_reply_until_asr_so_vision_triggers_on_voice(tmp_path):
+    async def run():
+        runtime = real_runtime(tmp_path, actions_enabled=True)
+        client = runtime.realtime["annie-small"]
+        client.addressee_enabled = False
+        looked = []
+
+        class StubVision:
+            def available(self, robot_id):
+                return robot_id == "annie-small"
+
+            async def ask(self, robot_id, _turn_id, question, **_):
+                looked.append((robot_id, question))
+                return {"status": "ok", "description": "桌上有水杯", "route": "cloud",
+                        "model": "qwen3.8-flash", "latency_ms": 10}
+
+        client.vision_intents = StubVision()
+        client.vision_ack = False
+        await ready(runtime)
+        try:
+            gen = client.robot.generation
+            await client.handle({"type": "input_audio_buffer.speech_started", "item_id": "v1"}, gen)
+            await client.handle({"type": "input_audio_buffer.speech_stopped", "item_id": "v1"}, gen)
+            await client.handle({"type": "response.created", "response": {"id": "blind"}}, gen)
+            await client.handle({"type": "response.text.delta", "response_id": "blind",
+                                 "delta": "我面前空荡荡的"}, gen)
+            await client.handle({"type": "response.done",
+                                 "response": {"id": "blind", "status": "completed",
+                                              "output": [{"id": "blind-out", "type": "message",
+                                                          "role": "assistant"}]}}, gen)
+            assert client._wake_held_events and client.turn_id is None
+            await client.handle({"type": "conversation.item.input_audio_transcription.completed",
+                                 "item_id": "v1", "transcript": "你看看面前有什么东西？"}, gen)
+            for _ in range(100):
+                if looked:
+                    break
+                await asyncio.sleep(0.01)
+            assert looked == [("annie-small", "你看看面前有什么东西？")]
+            assert any(e["kind"] == "vision.intent.started" for e in client.events)
+            assert any(e["kind"] == "wakeword.response_rejected" and e.get("reason") == "vision_intent"
+                       for e in client.events)
+            assert {"type": "conversation.item.delete", "item_id": "blind-out"} in client.socket.outbound
+        finally:
+            await runtime.close()
+    asyncio.run(run())
+
+
+def test_no_wake_asr_hold_releases_if_asr_never_arrives(tmp_path, monkeypatch):
+    from annie_runtime import realtime as realtime_module
+
+    monkeypatch.setattr(realtime_module, "ASR_HOLD_TIMEOUT_SECONDS", 0.05)
+
+    async def run():
+        runtime = real_runtime(tmp_path, actions_enabled=True,
+                               motion_options={"listening": True, "speaking": True, "reactions": True})
+        client = runtime.realtime["annie-small"]
+        client.addressee_enabled = False
+        await ready(runtime)
+        try:
+            gen = client.robot.generation
+            await client.handle({"type": "input_audio_buffer.speech_started", "item_id": "lost"}, gen)
+            await client.handle({"type": "input_audio_buffer.speech_stopped", "item_id": "lost"}, gen)
+            await client.handle({"type": "response.created", "response": {"id": "r-lost"}}, gen)
+            await client.handle({"type": "response.text.delta", "response_id": "r-lost",
+                                 "delta": "我在这儿呢"}, gen)
+            await client.handle({"type": "response.done",
+                                 "response": {"id": "r-lost", "status": "completed"}}, gen)
+            assert client._wake_held_events
+            for _ in range(100):
+                if any(e["kind"] == "turn.done" and e.get("text") == "我在这儿呢"
+                       for e in client.events):
+                    break
+                await asyncio.sleep(0.01)
+            assert any(e["kind"] == "turn.done" and e.get("text") == "我在这儿呢"
+                       for e in client.events)
+        finally:
+            await runtime.close()
+    asyncio.run(run())

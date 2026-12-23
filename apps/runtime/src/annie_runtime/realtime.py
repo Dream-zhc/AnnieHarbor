@@ -118,6 +118,9 @@ SENSOR_PREEMPT_SPEECH_TIMEOUT = 2.5
 SENSOR_PREEMPT_SPECULATIVE_GRACE = 0.25
 SENSOR_PREEMPT_CANCEL_TIMEOUT = 0.6
 SENSOR_AUDIO_MUTE_TIMEOUT = 2.0
+# On no-wake robots, hold provider replies that outrun final ASR (normally 100-180 ms)
+# so vision look-first and explicit motions see user_text; release if ASR never arrives.
+ASR_HOLD_TIMEOUT_SECONDS = 0.8
 # Fold turns into the recap two at a time once they leave the provider's window.
 RECAP_FOLD_TURNS = 2
 # Qwen closes a session after 180 s without a reply or input (every 3 min on
@@ -406,6 +409,7 @@ class RealtimeRobot:
                                    side_talk_listen_ms=side_talk_listen_ms)
                      if wake_detector is not None else None)
         self._wake_held_events = []
+        self._asr_hold_timer = None
         self._wake_candidate_pending = False
         self.url = url
         self.key = key
@@ -3016,6 +3020,48 @@ class RealtimeRobot:
         return (self.addressee_enabled and not self.wake
                 and self.pending_audio_item_id is not None and not self.turn_id)
 
+    def _pre_asr_hold_active(self):
+        """Hold early provider responses before final ASR on no-wake robots when
+        vision look-first, explicit/spontaneous motions, or addressee checks need user_text."""
+        if self.wake or self.pending_audio_item_id is None or self.turn_id:
+            return False
+        if self.addressee_enabled:
+            return True
+        robot_id = self.robot.config.robot_id
+        return bool(
+            (self.vision_intents is not None and self.vision_intents.available(robot_id))
+            or (self.auto_expression_enabled and self._has_decision()
+                and self.actions is not None and self.actions.enabled)
+            or self.motions is not None
+        )
+
+    def _cancel_asr_hold_timer(self):
+        timer, self._asr_hold_timer = self._asr_hold_timer, None
+        if timer is not None and not timer.done():
+            timer.cancel()
+
+    def _arm_asr_hold_timer(self, generation, item_id):
+        if self._asr_hold_timer is not None and not self._asr_hold_timer.done():
+            return
+
+        async def release_if_asr_missing():
+            try:
+                await asyncio.sleep(ASR_HOLD_TIMEOUT_SECONDS)
+            except asyncio.CancelledError:
+                return
+            if (generation != self.robot.generation or not self._wake_held_events
+                    or self.turn_id or self.pending_audio_item_id != item_id):
+                return
+            logger.info("asr_hold_timeout robot=%s item=%s events=%d; releasing held reply",
+                        self.robot.config.robot_id, item_id, len(self._wake_held_events))
+            self.pending_audio_item_id = None
+            self.speech_active = False
+            await self._release_wake_response(generation, background_tools=True)
+
+        self._asr_hold_timer = asyncio.create_task(
+            release_if_asr_missing(), name=f"asr-hold:{self.robot.config.robot_id}",
+        )
+
     def _addressee_check_needed(self, event):
         if not self.addressee_enabled:
             return False
@@ -4094,9 +4140,9 @@ class RealtimeRobot:
                     tail += (
                         f"\n【实体动作】你能做的动作和表情只有：{names}。"
                         "动作与表情由系统根据对话自动执行。用户要你做其中一个时，动作已经在做了，"
-                        "你只用一句很短、符合当前性格的口头话自然接一下（例如“好嘞，看我的～”），"
+                        "你只用一句很短、符合当前性格的口头话自然接一下，每次换个不一样的接法，不要重复刚才那句，"
                         "如果提到动作，必须是用户要的那个，不要改成别的动作；"
-                        "用户要的不在上面（比如悲伤、跳舞），就直说这个做不了，不要假装在做；"
+                        "用户要的不在上面（比如跳舞），就直说这个做不了，不要假装在做；"
                         "不要只回一个动作名，不要用【】、括号或星号写动作或表情，不要描述动作过程，"
                         "也不要把‘动作已发出/已执行’当作回复。"
                     )
@@ -4385,6 +4431,7 @@ class RealtimeRobot:
             finally:
                 self.ready = False
                 self._provider_user_speaking = False
+                self._cancel_asr_hold_timer()
                 self.cancel_sensor_preempt("realtime_disconnected")
                 self._early_tool_events.clear()
                 self._early_tool_done = None
@@ -4956,6 +5003,7 @@ class RealtimeRobot:
     async def cancel(self):
         # Retire the response before tool cancellation (which may await network
         # cleanup). A late response.done cannot promote this turn to completed.
+        self._cancel_asr_hold_timer()
         self.cancel_sensor_preempt("local_cancel")
         self.invalidate_acoustic("user_cancel", reset_policy=True)
         cancelled_response = self.response_id
@@ -5130,6 +5178,7 @@ class RealtimeRobot:
 
     async def _reject_wake_response(self, reason):
         """Fail closed for provider replies emitted before authoritative ASR."""
+        self._cancel_asr_hold_timer()
         events, self._wake_held_events = self._wake_held_events, []
         self._wake_candidate_pending = False
         if not events:
@@ -5166,6 +5215,7 @@ class RealtimeRobot:
 
     async def _release_wake_response(self, generation, *, background_tools=False, item_id=None):
         """Replay the held reply; True when it was withdrawn (asked for again or ignored)."""
+        self._cancel_asr_hold_timer()
         events, self._wake_held_events = self._wake_held_events, []
         self._wake_candidate_pending = False
         responses = [held_response_id(item) for item in events
@@ -5180,7 +5230,7 @@ class RealtimeRobot:
         repeated = self._held_repeat(events)
         if repeated is not None:
             verdict = await self._judge_held_repeat(repeated)
-            if verdict == "not_for_her":
+            if verdict == "not_for_her" and not self._motion_command(repeated["heard"]):
                 self._wake_held_events = events
                 await self._ignore_utterance(item_id, repeated["heard"])
                 return True
@@ -5373,13 +5423,15 @@ class RealtimeRobot:
                 await self._reject_wake_response("buffer_limit")
             return
         if (isinstance(kind, str) and kind.startswith("response.")
-                and (self._addressee_hold_active()
+                and (self._pre_asr_hold_active()
                      or (self._look_deciding is not None and self._look_deciding == self.turn_id))
                 and not (self.turn_id and self.audio_turn_id != self.turn_id)):
-            # No wake gate: hold a reply that smart_turn started before we know
-            # whether this utterance was said to the robot at all, or whether she
-            # has to look before answering it.
+            # No wake gate: hold a reply that smart_turn started before final ASR
+            # arrives, or while deciding whether she must look before answering.
             self._wake_held_events.append(event)
+            if (kind == "response.done" and not self.wake
+                    and self.pending_audio_item_id is not None and not self.turn_id):
+                self._arm_asr_hold_timer(generation, self.pending_audio_item_id)
             if len(self._wake_held_events) > 128 or sum(
                 len(str(item)) for item in self._wake_held_events
             ) > 32768:
@@ -5488,6 +5540,8 @@ class RealtimeRobot:
             self._carry_dropped_call()
             if self.pending_audio_item_id and self.pending_audio_item_id != new_item_id:
                 self._obsolete_audio_item(self.pending_audio_item_id)
+                if not self.wake and self._wake_held_events:
+                    await self._reject_wake_response("superseded_speech")
             # A new microphone candidate owns a new logical utterance even if
             # the previous provider response finished before its ASR final.
             self._acoustic_window(event)
@@ -5749,6 +5803,7 @@ class RealtimeRobot:
         elif kind == "conversation.item.input_audio_transcription.completed":
             if self._stale_audio_event(kind, event.get("item_id")):
                 return
+            self._cancel_asr_hold_timer()
             event = self._normalize_wake_call(event)
             if (self.wake and self.wake.state != "SLEEP"
                     and DialoguePresence.is_sleep_command(event.get("transcript", ""))):

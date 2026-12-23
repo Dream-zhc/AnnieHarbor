@@ -239,6 +239,31 @@ class BrainPolicyTests(unittest.TestCase):
         self.assertIsNotNone(plan)
         self.assertEqual(plan["output_mode"], "speech_and_action")
 
+        # LLM occasionally wraps action_script / enum fields in lists or dicts: must not crash.
+        weird = json.dumps({
+            "emotion": "happy",
+            "intensity": ["moderate"],
+            "output_mode": ["action"],
+            "action_script": ["invalid_one", "wink_left"],
+            "expression": ["喜"],
+            "perception_text": "看到你在笑。",
+            "thinking_text": "对方心情挺好，做个小动作呼应一下。",
+        }, ensure_ascii=False)
+        weird_plan = parse_brain_plan(weird, allowed_actions=("wink_left", "agree_micro_nod"))
+        self.assertIsNotNone(weird_plan)
+        self.assertEqual(weird_plan["action_script"], "wink_left")
+        self.assertEqual(weird_plan["intensity"], "moderate")
+        self.assertEqual(weird_plan["output_mode"], "observe")
+        self.assertEqual(weird_plan["expression"], "喜")
+
+        empty_list = json.dumps({
+            "emotion": "neutral",
+            "action_script": [],
+            "perception_text": "看到你在看屏幕。",
+            "thinking_text": "静静陪着就好。",
+        }, ensure_ascii=False)
+        self.assertIsNone(parse_brain_plan(empty_list, allowed_actions=("wink_left",))["action_script"])
+
         # When actively talking, downgrade speech_and_action -> action only so user is not interrupted.
         busy_gated = apply_output_policy(
             plan, allowed_actions=("wink_left",), catalog={"wink_left": {"name": "左眼 Wink"}},

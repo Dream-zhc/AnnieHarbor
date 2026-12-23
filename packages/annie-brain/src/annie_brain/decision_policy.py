@@ -264,21 +264,31 @@ def _look(side, toward=None):
 
 
 _MOTION_NAMES = (
-    ("agree_micro_nod", r"点(?:个|一下|下)?头"),
-    ("nod", r"点(?:个|一下|下)?头"),  # B and the small head nod with nod (12-03)
-    ("shake_head", r"摇(?:个|一下|下)?头"),
+    ("smile_nod", r"(?:微笑|笑着|笑一笑)(?:并|着)?点头"),
+    ("agree_micro_nod", r"点(?:点|个|一下|下)?头"),
+    ("nod", r"点(?:点|个|一下|下)?头"),  # B and the small head nod with nod (12-03)
+    ("shake_cry", r"(?:边|一边)?摇头(?:边|一边)?哭|(?:伤心|难过|委屈)地?摇头"),
+    ("shake_head", r"摇(?:摇|个|一下|下)?头"),
     ("look_left", _look(r"左(?:边|手边|侧)", toward="左")),
     ("look_right", _look(r"右(?:边|手边|侧)", toward="右")),
-    ("look_up", _look(r"(?:上面|上边|头顶|天花板)", toward="上") + r"|抬头看"),
+    ("look_up", _look(r"(?:上面|上边|头顶|天花板)", toward="上") + r"|抬(?:抬|起|个|一下|下)?头"),
+    ("cry_look_down", r"(?:伤心|难过|委屈)地?低头"),
+    ("look_down", _look(r"(?:下面|下边|地上|脚下)", toward="下") + r"|低(?:低|个|一下|下)?头"),
+    ("wink_right", r"(?:眨(?:眨|一下|个)?右眼|右眼\s*(?:眨|(?i:wink)|温克))"),
+    ("wink_left", r"(?:眨(?:眨|一下|个)?左眼|左眼\s*(?:眨|(?i:wink)|温克)|(?i:wink)|抛(?:个|一下)?媚眼)"),
     ("fast_double_blink", r"眨(?:眨|两下|一下|个)?双?眼|眨两下"),
     ("listen_turn", r"侧耳(?:听|倾听)?|竖(?:起)?耳朵"),
     ("sniff_forward", r"嗅闻(?:寻源)?|闻(?:一)?闻|嗅(?:一)?嗅"),
     # B's own table (12-03), the phrases its board's local commands use; left before the bare 歪头.
-    ("tilt_head_left", r"(?:往|向|朝)左边?歪|左边?歪头|歪(?:个|一下|下)?头(?:往|向|朝)?左"),
+    ("tilt_head_left", r"(?:往|向|朝)左边?歪|左边?歪头|歪(?:歪|个|一下|下)?头(?:往|向|朝)?左"),
     ("tilt_head_right", r"(?:往|向|朝)右边?歪|右边?歪头|歪(?:歪|个|一下|下)?头"),
-    ("tuck_neck", r"缩(?:个|一下|下)?脖子"),
+    ("tuck_neck", r"缩(?:缩|个|一下|下)?脖子"),
+    ("smile", r"(?:微笑|笑一个|笑一下|笑一笑|给(?:我|大家)笑|露个笑|做个笑)"),
+    ("sad", r"(?:做个|做一个|来个|来一个|演一下|装一下|露个|表情).*(?:伤心|难过|委屈|哭)|(?:伤心|哭)(?:一下|一个|给我看)"),
+    ("cry", r"(?:做个|做一个|来个|来一个|演一下|装一下|露个|表情).*(?:伤心|难过|委屈|哭)|(?:伤心|哭)(?:一下|一个|给我看)"),
 )
-LOOK_SCRIPTS = ("look_left", "look_right", "look_up")
+LOOK_SCRIPTS = ("look_left", "look_right", "look_up", "look_down")
+_LOOK_VERTICAL_CUE = re.compile(r"看|瞧|瞅|有什么|有啥|是谁|有谁|有没有|是啥|什么|啥")
 # "转头看看" names no side; "旋转头了吗" is a question, not a request.
 _HEAD_TURN = re.compile(r"(?:转|扭|回|侧)(?:个|一下|下)?(?:头|身)(?:去|过去|过来)?看|[转扭]过去看")
 GENERIC_MOTION = re.compile(r"做个动作|做一个动作|来个动作|动一下|动一动|表演一下")
@@ -333,8 +343,12 @@ def asks_to_look(user_text, previous_texts=()):
     text = str(user_text or "")
     if _NEGATED.search(text):
         return False
-    return bool(_SEE_NOW.search(text) or explicit_motion(text, LOOK_SCRIPTS)
-                or head_turn_motion(text, previous_texts, LOOK_SCRIPTS))
+    if _SEE_NOW.search(text) or head_turn_motion(text, previous_texts, LOOK_SCRIPTS):
+        return True
+    look = explicit_motion(text, LOOK_SCRIPTS)
+    if look in {"look_left", "look_right"}:
+        return True
+    return bool(look in {"look_up", "look_down"} and _LOOK_VERTICAL_CUE.search(text))
 
 
 # What the phrase rules above miss but still needs her eyes (11-03): 有戴眼镜的人吗、
@@ -474,6 +488,22 @@ INNER_MOTION_CRITERIA = {
     "shy": "被亲昵地夸奖或调侃，脸上害羞",
 }
 INNER_MOTIONS = tuple(INNER_MOTION_CRITERIA)
+# Extra gesture ids used by the small head / B catalogs (absent from the big
+# head catalog, so big-head motion groups stay unchanged).
+EXTRA_LISTEN_MOTIONS = ("tilt_head_right", "nod", "tilt_head_left")
+EXTRA_SPEECH_MOTION_CRITERIA = {
+    "nod": "这句在肯定、答应、同意，说“对/好/没错/行”",
+    "smile_nod": "这句在开心答应、热情赞同或友好回应",
+    "smile": "这句在开心地笑、夸奖或说让人高兴的事",
+    "tilt_head_right": "这句是俏皮的反问、好奇或调侃对方",
+    "sad_look_down": "这句在无奈、失落、委屈、叹气或表达歉意",
+}
+EXTRA_INNER_MOTION_CRITERIA = {
+    "smile": "被夸奖或聊得开心，心情不错",
+    "smile_nod": "感到被认可、温暖或满意",
+    "tilt_head_right": "有点好奇、调皮或轻松",
+    "sad_look_down": "被说了重话、有点失落委屈或不好意思",
+}
 _NO_MOTION = "平铺直叙地播报天气、数字、清单，或和其它选项都不沾边"
 
 

@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 FRAME_BYTES = 960  # 20ms, 24kHz, S16LE, mono; not the 16kHz MIC_AUDIO format.
 SENTENCE_END = frozenset("。！？!?；;\n")
 CLAUSE_END = frozenset("，,、")
+OPENING_END = SENTENCE_END | {"，", ","}
 MIXED_SENTENCE_END = frozenset("。！？!?；;\n.")
 MAX_MIXED_SENTENCES = 16
 MAX_TTS_TEXT_CHARS = 8000  # matches bounded playback text fields
@@ -161,6 +162,7 @@ class SpeechOutput:
         self.identity = None
         self.pending = ""
         self.segment = 0
+        self._opening = True
         self.seq = 0
         self.samples = 0
         self.inflight_end = 0
@@ -410,6 +412,7 @@ class SpeechOutput:
         self.finished = False
         self.pending = ""
         self.segment = self.seq = self.samples = self.frames = 0
+        self._opening = True
         self.inflight_end = 0
         self.error = self.first_audio_ms = self.first_publish_ms = None
         self.published_text = ""
@@ -500,6 +503,8 @@ class SpeechOutput:
         if self.queue.full():
             return False  # retain the text in pending, never silently drop it
         self.queue.put_nowait(segment)
+        if self._opening and not OPENING_END.isdisjoint(segment):
+            self._opening = False
         self.segment += 1
         self._emit("tts.segment_queued", chars=len(segment))
         return True
@@ -511,6 +516,11 @@ class SpeechOutput:
             sentence_min = self.first_chars if self.segment == 0 else self.min_chars
             cut = next((i + 1 for i, char in enumerate(head)
                         if char in SENTENCE_END and i + 1 >= sentence_min), None)
+            if cut is None and self._opening:
+                # The provider can wait for punctuation even after the short
+                # prefix was sent. Forward its first boundary on the same task.
+                cut = next((i + 1 for i, char in enumerate(head)
+                            if char in OPENING_END and (self.segment or i + 1 >= self.first_chars)), None)
             if cut is None and len(self.pending) >= 24:
                 cut = next((i + 1 for i, char in enumerate(head)
                             if char in CLAUSE_END and i + 1 >= 12), None)

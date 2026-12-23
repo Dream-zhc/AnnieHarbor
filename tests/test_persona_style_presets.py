@@ -129,8 +129,12 @@ def test_each_style_has_a_contrasting_tts_tone():
     tones = {style_id: persona_tone(profile) for style_id, profile in profiles.items()}
     assert all(isinstance(tone, PersonaTone) and tone.instruction for tone in tones.values())
     assert len({tone.instruction for tone in tones.values()}) == len(tones)
-    # Gentle is the slowest, the savage one the fastest; the cold one sits lowest.
-    assert tones["annie-calm"].rate == min(tone.rate for tone in tones.values())
+    # Gentle delivery keeps a conversational pace, including the first reply after a switch.
+    gentle = profiles["annie-calm"]
+    delivery = gentle["style"] + gentle["opener"] + tones["annie-calm"].instruction
+    assert tones["annie-calm"].rate == 1.0
+    for cue in ("语速慢", "慢慢回应", "停顿多", "放慢", "拖一点点尾音"):
+        assert cue not in delivery
     assert tones["annie-savage"].rate == max(tone.rate for tone in tones.values())
     assert tones["annie-deadpan"].pitch == min(tone.pitch for tone in tones.values())
     assert "轻柔" in tones["annie-calm"].instruction

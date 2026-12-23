@@ -310,12 +310,11 @@ def session_update(instructions: str, history_turns: int = 20, *,
              'Chat or robot scope. Only status=cleared means cleared.',
              {'scope': {'type': 'string', 'enum': ['chat', 'robot']}}, ['scope']),
             ('select_reply_style',
-             'Sets how the voice sounds; not saved. Call it first when you START answering in '
-             'a dialect the user is speaking or asked for (zh + a listed dialect, or yue + '
-             'cantonese), so the voice '
-             'pronounces it; not again while the dialect continues. Dialect evidence = an EXACT '
-             'phrase the user said, never a place name. Otherwise optional; a late call affects '
-             'the next reply only.',
+             'Optional voice style for this reply. For an explicitly requested dialect, '
+             'answer directly in that dialect without calling this tool. Pronunciation is '
+             'selected automatically. For an inferred dialect (zh + a listed dialect, or '
+             'yue + cantonese), provide an EXACT phrase the user said, never a place name. '
+             'Do not call again while the dialect continues. A late call affects the next reply only.',
              {'language': {'type': 'string'},
               'dialect': {'type': 'string', 'enum': ['unknown', *CHINESE_DIALECTS, 'cantonese']},
               'emotion': {'type': 'string', 'enum': ['neutral','warm','playful','sarcastic',

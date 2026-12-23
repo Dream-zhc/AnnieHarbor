@@ -2351,6 +2351,7 @@ class HarborRuntime:
 
     async def cancel(self, robot_id):
         if robot_id in self.realtime:
+            self.events.cancel_sensor_retries(robot_id)
             await self.realtime[robot_id].cancel()
             await self.realtime[robot_id].restart()
         return await self.robots[robot_id].cancel()

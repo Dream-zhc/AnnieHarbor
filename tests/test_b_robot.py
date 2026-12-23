@@ -1,7 +1,7 @@
 """B (annie-b) is the third head, beside 大头 and 小头 (2026-12-03): its own Room roomv3 and board
-192.168.1.181. Like the small head it has no wake word and no mouth, runs cloud AEC and borrows the
-big head's camera room, the one LiveKit stream there is. Its actions are a table of its own: the 8
-script ids its board takes from the cloud (config/action_scripts_b.json)."""
+192.168.1.181. Like the small head it has no wake word and no mouth and borrows the big head's
+camera room, the one LiveKit stream there is; cloud AEC is kept off (2026-12-11). Its actions are
+a table of its own: the 8 script ids its board takes from the cloud (config/action_scripts_b.json)."""
 
 import asyncio
 import tomllib
@@ -50,15 +50,15 @@ def test_robots_toml_gives_b_roomv3_and_the_small_heads_switches():
     b, big, small = robots["annie-b"], robots["annie-a"], robots["annie-small"]
     assert (b.room_id, b.enabled, b.listen_enabled, b.publish_enabled) == ("roomv3", True, True, False)
     switches = (b.wake_enabled, b.aec_enabled, b.mouth_enabled, b.camera_enabled, b.livekit_room_of)
-    assert switches == (False, True, False, True, "annie-a") == (
-        small.wake_enabled, small.aec_enabled, small.mouth_enabled, small.camera_enabled,
-        small.livekit_room_of)
+    assert switches == (False, False, False, True, "annie-a")
+    assert (small.wake_enabled, small.aec_enabled, small.mouth_enabled, small.camera_enabled,
+            small.livekit_room_of) == (False, True, False, True, "annie-a")
     # A table of its own (12-03), every enabled script in it allowed; the big head keeps the shared one.
     assert (b.action_catalog, b.actions) == ("action_scripts_b.json", ())
     assert (big.action_catalog, big.actions) == ("", ())
     # One robot per Room: three heads, three Rooms.
     assert sorted(robot.room_id for robot in robots.values()) == ["roomv2", "roomv3", "roomv4"]
-    assert cloud_aec_robots(list(robots.values()), AEC_ON) == ("annie-a", "annie-b", "annie-small")
+    assert cloud_aec_robots(list(robots.values()), AEC_ON) == ("annie-a", "annie-small")
     assert cloud_aec_robots(list(robots.values()), {}) == ()
 
 
@@ -73,7 +73,7 @@ def test_b_listens_without_a_wake_word_or_mouth_in_roomv3_and_reports_its_own_bo
     assert runtime.actions.allowed("annie-b") == tuple(B_HEAD_ACTIONS)
 
     robots = {item["robot_id"]: item for item in runtime.health()["robots"]}
-    assert robots["annie-b"]["switches"] == {"wake": False, "aec": True, "mouth": False, "camera": True,
+    assert robots["annie-b"]["switches"] == {"wake": False, "aec": False, "mouth": False, "camera": True,
                                               "actions": list(B_HEAD_ACTIONS)}
     assert robots["annie-b"]["head"] is None
     runtime.audio_devices["annie-b"].report({"type": "robot.head.active", "data": {

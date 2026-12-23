@@ -2,12 +2,14 @@
 import asyncio
 
 import pytest
+from annie_adapters.realtime import session_update
 from annie_core import RobotConfig
 from annie_core.speech_style import choose_speech_style
 from annie_runtime import HarborRuntime
 from annie_runtime.language import ReplyLanguageState, explicit_language_request, explicit_style_request
 from annie_runtime.speech import SpeechOutput
 
+from tests.test_chat_preferences import run_live, say
 from tests.test_phase4b import FakePublisher, FakeRobot, FakeTts
 from tests.test_speech_expression_integration import FakeSocket, ready
 
@@ -18,6 +20,47 @@ from tests.test_speech_expression_integration import FakeSocket, ready
 ])
 def test_reported_dialect_requests_reach_policy(text, dialect):
     assert explicit_language_request(text)['dialect'] == dialect
+
+
+def test_named_dialect_does_not_need_a_style_tool_round_trip():
+    tools = session_update('x', language_preferences=True)['session']['tools']
+    tool = next(t['function'] for t in tools if t['function']['name'] == 'select_reply_style')
+    assert 'answer directly' in tool['description']
+    assert 'Call it first' not in tool['description']
+    state = ReplyLanguageState()
+    state.user_request('你能用四川话做一下自我介绍吗？')
+    state.response_started()
+    state.first_text('intro')
+    assert state.style_for('intro').dialect == 'sichuan'
+    state.response_finished()
+    state.user_request('你喜欢什么季节？')
+    state.first_text('next')
+    assert state.style_for('next').dialect != 'sichuan'
+
+
+@pytest.mark.parametrize('text,rate', [
+    ('你说话慢吞吞的', None), ('说个快乐的故事', None), ('你说得太快乐了', None),
+    ('说话慢的通的啊，你们喜欢慢的是吧？我靠，用英文介绍一下北京。', None),
+    ('语速太慢了，快一点', 1.10), ('你说得太慢了', 1.10), ('你说话太快了', .92),
+    ('说慢一点', .92), ('放慢点说', .92), ('语速加快', 1.10),
+    ('能不能说慢点', .92), ('别说慢一点', None), ('引用“说快一点”', None),
+])
+def test_rate_descriptions_are_distinct_from_requests(text, rate):
+    assert explicit_style_request(text).get('rate') == rate
+
+
+def test_speech_rate_tool_cannot_save_an_unrequested_or_opposite_change(tmp_path):
+    async def body(runtime, client):
+        async def change(text, call_id, value):
+            result = await say(client, text, call_id, 'update_chat_preference',
+                               {'setting': 'speech_rate', 'value': value})
+            return result['status']
+
+        assert await change('你说话慢吞吞的', 'comment', 'slower') == 'rejected'
+        assert await change('你说话太慢了，快一点', 'wrong', 'slower') == 'rejected'
+        assert await change('你说话太慢了，快一点', 'right', 'faster') == 'set'
+        assert await change('恢复正常语速', 'reset', 'normal') == 'set'
+    run_live(tmp_path, body)
 
 
 @pytest.mark.parametrize('text', ['讲个情绪丰富的', '语气有感情一点', '讲得有抑扬顿挫'])

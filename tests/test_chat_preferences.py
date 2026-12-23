@@ -112,6 +112,7 @@ def test_turn_voice_takes_the_chat_personality_tone(tmp_path):
         client.social_state = {"persona_style": {"source": "user_setting", "value": "annie-calm"}}
         gentle = client.turn_speech_style("tone-2", identity)
         assert "轻柔" in gentle.instruction and gentle.rate < default.rate
+        assert gentle.rate == 1.0
         assert client.persona_voice() == PROFILES["annie-calm"]["tts"]["voice"]
         client.persona_profiles = {**client.persona_profiles, "annie-calm": {
             **PROFILES["annie-calm"], "tts": {**PROFILES["annie-calm"]["tts"], "voice": "温柔女声"}}}

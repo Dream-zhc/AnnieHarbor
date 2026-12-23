@@ -317,6 +317,27 @@ class SpeechTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.speech.worker, 1)
         self.assertEqual(self.speech.submitted_text, "今天我们就聊聊咖啡豆吧")
 
+    async def test_first_clause_reaches_stream_before_stall_timer_even_after_split_prefix(self):
+        self.speech.first_chars, self.speech.min_chars = 2, 4
+        self.speech.first_wait_ms = 5000
+        identity = self.robot.session_state()
+        for index, chunks in enumerate((("你靠得太近啦，",), ("你靠", "得太近啦", "，"),
+                                        ("好的", "。"), ("好啦", "，"))):
+            turn = f"clause-{index}"
+            for chunk in chunks:
+                await self.speech.feed(turn, identity, chunk)
+            self.assertEqual(self.speech.pending, "")
+            async with asyncio.timeout(.5):
+                await self.speech.queue.join()
+            self.assertEqual(self.speech.submitted_text, "".join(chunks))
+            await self.speech.feed(turn, identity, "等等，")
+            self.assertEqual(self.speech.pending, "等等，")  # later short clauses still coalesce
+            await self.speech.finish(turn)
+            await asyncio.wait_for(self.speech.worker, 1)
+            self.assertEqual(self.speech.submitted_text, "".join(chunks) + "等等，")
+        self.assertEqual(sum(m["header"]["action"] == "run-task"
+                             for socket in FakeTts.instances for m in socket.sent), 4)
+
     async def test_fast_long_reply_survives_slow_tts_without_blocking_realtime(self):
         """Formerly 8 queued segments -> queue_full/timeout -> Room STOP."""
         identity = self.robot.session_state()

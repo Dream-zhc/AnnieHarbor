@@ -3,6 +3,7 @@
 import asyncio
 import time
 from collections import deque
+from functools import partial
 
 from annie_brain.event_policy import EventPolicy
 
@@ -70,7 +71,7 @@ class EventService:
                 row.update(status="dropped", reason="queue_full")
             else:
                 row["status"] = "waiting"
-                self.pending[robot_id].append(row)
+                self._enqueue(robot_id, row)
                 self.wake(robot_id)
         elif row["decision"] == "habituated":
             inner = getattr(self.runtime, "inner_life", None)
@@ -87,6 +88,20 @@ class EventService:
                 fe.on_event_status(robot_id, row["event_id"], status=row["status"], reason=row["reason"])
         return row
 
+    def _enqueue(self, robot_id, row):
+        pending = self.pending[robot_id]
+        if not row["kind"].startswith("sensor.") or not pending:
+            pending.append(row)
+            return
+        # Sensors jump ahead of queued non-sensor events (greetings, emotion, inner thoughts)
+        # while preserving arrival order among sensors.
+        items = list(pending)
+        insert_at = next((i for i, item in enumerate(items)
+                          if not item["kind"].startswith("sensor.")), len(items))
+        items.insert(insert_at, row)
+        pending.clear()
+        pending.extend(items)
+
     def wake(self, robot_id):
         if not self.runtime.started or not self.pending[robot_id]:
             return
@@ -96,6 +111,40 @@ class EventService:
             self.tasks[robot_id] = asyncio.create_task(
                 self._drain(robot_id), name=f"event-policy:{robot_id}",
             )
+
+    def cancel_sensor_retries(self, robot_id):
+        client = self.runtime.realtime.get(robot_id)
+        if client is not None and hasattr(client, "cancel_sensor_preempt"):
+            client.cancel_sensor_preempt("user_cancel")
+        pending = self.pending[robot_id]
+        for row in tuple(pending):
+            if row.get("retried") or row.get("reason") == "sensor_preempting":
+                pending.remove(row)
+                self.policies[robot_id].release_unsubmitted(row)
+                row.update(status="dropped", reason="user_cancel")
+                self._publish(robot_id, row)
+        self.wakeups[robot_id].set()
+
+    def _sensor_result(self, robot_id, row, outcome):
+        policy = self.policies[robot_id]
+        if outcome == "accepted":
+            policy.confirm_submitted(row)
+            return
+        pending = self.pending[robot_id]
+        if (outcome == "user_speaking" and not row.get("retried") and self.runtime.started
+                and len(pending) < pending.maxlen):
+            # Keep the original identity, TTL and single habituation charge.
+            # Immediately preempt cloud user_speaking on retry instead of waiting passively.
+            client = self.runtime.realtime.get(robot_id)
+            row.pop("turn_id", None)
+            row.update(status="waiting", reason=outcome, retried=True, force_preempt=True)
+            row["_refused_speech_stopped"] = getattr(client, "_speech_stopped_count", 0)
+            pending.appendleft(row)
+            self.wake(robot_id)
+        else:
+            policy.release_unsubmitted(row)
+            row.update(status="failed", reason=outcome)
+        self._publish(robot_id, row)
 
     async def _drain(self, robot_id):
         pending, wakeup = self.pending[robot_id], self.wakeups[robot_id]
@@ -120,8 +169,40 @@ class EventService:
                 self._notify_emotion(robot_id, row)
                 continue
             client = self.runtime.realtime.get(robot_id)
-            if client is None or not client.ready:
+            sensor = row["kind"].startswith("sensor.")
+            if now_ms < row.get("retry_after_ms", 0):
+                blocked = "user_speaking"
+            elif client is None or not client.ready:
                 blocked = "realtime_unavailable"
+            elif sensor and hasattr(client, "preempt_for_sensor"):
+                speech = client.speech
+                if client.sensor_preempt_active():
+                    blocked = "sensor_preempting"
+                else:
+                    force_preempt = bool(row.pop("force_preempt", False))
+                    stopped_ref = row.pop("_refused_speech_stopped", None)
+                    need_force_silence = bool(
+                        force_preempt
+                        and (stopped_ref is None
+                             or getattr(client, "_speech_stopped_count", 0) == stopped_ref)
+                    )
+                    busy = bool(
+                        need_force_silence
+                        or client.speech_active or client.turn_id or client.response_id
+                        or getattr(client, "_provider_active_response_id", None)
+                        or getattr(client, "_vision_hold", None) is not None
+                        or getattr(client, "_look_deciding", None) is not None
+                        or getattr(client, "_tool_worker", None) is not None
+                        or (speech and speech.output_active())
+                        or robot.coordinator.playback_state in {"playing", "unknown"}
+                    )
+                    if busy:
+                        preempting = await client.preempt_for_sensor(
+                            force_silence=need_force_silence,
+                        )
+                        blocked = "sensor_preempting" if preempting else None
+                    else:
+                        blocked = None
             else:
                 speech = client.speech
                 blocked = robot.coordinator.event_block_reason(
@@ -136,17 +217,22 @@ class EventService:
                     blocked = "conversation_active"
             if blocked is None:
                 pending.popleft()
-                row["status"] = "submitting"
+                row.update(status="submitting", reason=None)
                 self._publish(robot_id, row)
                 try:
                     # Mark this as a sensor event, NEVER as a person's words or
                     # proof that the model spoke / the speaker played it.
+                    options = {"sensor_result": partial(self._sensor_result, robot_id, row)} if sensor else {}
                     result = await client.submit_text(
                         "【外部事件，非用户发言】" + row["prompt"],
                         source="external", expected_identity=row,
                         listen_after=bool(row.get("listen_after")),
+                        **options,
                     )
-                    policy.confirm_submitted(row)
+                    if row["status"] != "submitting":
+                        continue  # refusal or cancellation during send
+                    if not sensor:
+                        policy.confirm_submitted(row)
                     row.update(status="submitted_unknown", turn_id=result["turn_id"])
                 except Exception as exc:
                     policy.release_unsubmitted(row)
@@ -161,6 +247,10 @@ class EventService:
             wakeup.clear()
             remaining = max(0.0, (row["expires_at_ms"] - now_ms) / 1000)
             wait_s = min(remaining, 0.5) if blocked in {"playback_active", "conversation_active"} else remaining
+            if blocked == "sensor_preempting":
+                wait_s = min(remaining, 0.2)
+            elif blocked == "user_speaking":
+                wait_s = min(remaining, (row["retry_after_ms"] - now_ms) / 1000)
             try:
                 await asyncio.wait_for(wakeup.wait(), wait_s)
             except asyncio.TimeoutError:

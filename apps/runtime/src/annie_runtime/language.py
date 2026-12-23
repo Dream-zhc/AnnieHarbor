@@ -4,6 +4,7 @@ import re
 import time
 from collections import OrderedDict
 
+from annie_brain.persona import speech_rate_request
 from annie_core.speech_style import CHINESE_DIALECTS, DIALECTS
 
 LANGUAGES = frozenset('zh yue en ja de ko ru fr pt ar it es hi id th tr uk vi ms fil'.split())
@@ -264,16 +265,15 @@ def explicit_style_request(text):
         return style
     if re.fullmatch(r'(?:请)?(?:不要|不用)表演(?:[，, ]*(?:正常|平直|平淡)(?:地)?播报)?[。！! ]*', text):
         return {'delivery': 'natural'}
+    pace = speech_rate_request(text)
+    if pace:
+        style['rate'] = {'slower': .92, 'normal': 1., 'faster': 1.10}[pace]
     if re.search(r'不要|别|不用|不能|不想', text):
         return style
     if re.search(r'(?:讲|说|语气|声音|表达).{0,12}(?:情绪丰富|有感情|抑扬顿挫)', text):
         style['delivery'] = 'expressive'
     elif re.search(r'(?:用|请|语气).{0,8}(?:平直|平淡|无感情|不要表演|正常播报)', text):
         style['delivery'] = 'natural'
-    if re.search(r'(?:说|讲|语速|速度).{0,5}(?:慢|放慢)|慢一点', text):
-        style['rate'] = .92
-    elif re.search(r'(?:说|讲|语速|速度).{0,5}(?:快|加快)|快一点', text):
-        style['rate'] = 1.10
     for token, emotion in [('温柔', 'warm'), ('安抚', 'calm'), ('平静', 'calm'),
                            ('严肃', 'serious'), ('调皮', 'playful'), ('俏皮', 'playful'),
                            ('兴奋', 'excited'), ('开心', 'excited'), ('高兴', 'excited'),
@@ -533,7 +533,7 @@ class ReplyLanguageState:
                     '这一轮整句是外语时就用该语言回答，不要改用中文点评。'
                     '根据语境与人格安排重音与标点节奏，'
                     '不写情绪标签/JSON/旁白；明确情绪要求优先。'
-                    'select_reply_style可选提前提出具体语气，不必每轮调用，不等待工具再开口。')
+                    '用户明确要求用某种方言时直接按要求回答，发音自动设置，无需调用select_reply_style。')
         saved = {'chat_preference': '本会话', 'robot_preference': '这台机器人'}.get(selected['source'])
         lasting = self.explicit and self.explicit.get('scope') in {'chat', 'robot'}
         # The model follows a name, not a code: 10/22 “ru” alone kept Chinese replies.
@@ -561,7 +561,7 @@ class ReplyLanguageState:
                 + ('。' if saved or lasting else '；这一轮整句是外语时仍用该语言回答。')
                 + '输入情绪只供温和回应参考。'
                 + '仅当前用户明确要求保存/清除Chat或机器人语言偏好时调用对应工具，成功才说已保存。'
-                + '可选select_reply_style供有证据的方言推断/语境选择，不必每轮调用，不等待工具再开口。')
+                + '用户明确要求用某种方言时直接按要求回答，发音自动设置。推断方言或调整语气时可选select_reply_style。')
 
     def confirm(self, revision):
         if revision == self.revision:

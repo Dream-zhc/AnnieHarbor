@@ -63,6 +63,10 @@ class CompanionSpeechTests(unittest.IsolatedAsyncioTestCase):
             await output.feed("turn", identity, "你好")
             assert output.queue.get_nowait() == "你好"
             output.queue.task_done()
+            # Complete the opening phrase before checking the later sentence minimum.
+            await output.feed("turn", identity, "！")
+            assert output.queue.get_nowait() == "！"
+            output.queue.task_done()
             await output.feed("turn", identity, "好。")
             assert output.queue.empty()
             await output.feed("turn", identity, "嗯。")

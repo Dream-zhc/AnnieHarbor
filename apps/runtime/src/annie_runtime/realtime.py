@@ -72,6 +72,7 @@ from annie_brain.persona import (
     resolve_persona_style_request,
     session_instructions,
     social_instruction_hint,
+    speech_rate_request,
     style_named,
 )
 from annie_brain.recap import recap_hint
@@ -108,6 +109,15 @@ IDLE_SESSION_GAP_SECONDS = 15 * 60
 IDLE_RECV_CHECK_SECONDS = 30
 UNANSWERED_TURN_SECONDS = 12  # no reply started this long after a turn opened: release it
 UNANSWERED_CHECK_SECONDS = 2
+# High-priority sensors (touch/pressure/radar/gas) preempt both robot speech
+# and ongoing human speech. Live probed on qwen-audio-3.1-realtime-plus:
+# 4.0 s of zero PCM triggers smart_turn_v2 speech_stopped in ~0.5-1.2 s.
+SENSOR_PREEMPT_SILENCE_MS = 4000
+SENSOR_PREEMPT_CHUNK_MS = 20  # 20ms = 640 bytes, matches audio_append frame contract
+SENSOR_PREEMPT_SPEECH_TIMEOUT = 2.5
+SENSOR_PREEMPT_SPECULATIVE_GRACE = 0.25
+SENSOR_PREEMPT_CANCEL_TIMEOUT = 0.6
+SENSOR_AUDIO_MUTE_TIMEOUT = 2.0
 # Fold turns into the recap two at a time once they leave the provider's window.
 RECAP_FOLD_TURNS = 2
 # Qwen closes a session after 180 s without a reply or input (every 3 min on
@@ -502,6 +512,11 @@ class RealtimeRobot:
         self.wake_calls_normalized = 0
         self._invalid_recovery = None
         self._recovered_create = None  # the response.create a recovered call is waiting on
+        self._sensor_create = None  # until the provider accepts or refuses this sensor turn
+        self._sensor_preempt = None  # active preemption waiting for speech_stopped / cancel done
+        self._sensor_mute_until = 0.0  # monotonic deadline pausing mic PCM for sensor priority
+        self._speech_stopped_count = 0
+        self._provider_user_speaking = False  # true strictly between speech_started and speech_stopped
         self._ambient_delta = None  # first delta of the background speech being heard
         # Qwen keeps no item for turn_invalid audio; deleting one returns an
         # error event that would tear the session down.
@@ -948,10 +963,11 @@ class RealtimeRobot:
                 status=fields.get("status") if kind == "turn.done" else "speaking",
                 final=(kind == "turn.done"),
             )
+        # A late ASR final can release speech_active after response.done.
         if kind in {"session.ready", "turn.done", "speech.stopped", "tts.stream_finished", "tts.playback.drained",
                     "tts.playback.stopped", "tts.output_stopped", "response.done", "session.updated",
-                    "transcript.ignored", "transcript.ambient", "transcript.dropped",
-                    "wakeword.transcript_ignored"}:
+                    "transcript.done", "transcript.ignored", "transcript.ambient", "transcript.dropped",
+                    "wakeword.transcript_ignored", "sensor.preempt_done"}:
             callback = getattr(self, "event_activity", None)
             if callback:
                 callback()
@@ -1664,20 +1680,290 @@ class RealtimeRobot:
         logger.info("turn_recovered robot=%s turn=%s chars=%d", self.robot.config.robot_id,
                     turn_id, len(text))
 
-    def _refused_recovered_answer(self, event):
-        """The recovered call's response.create, refused because the provider already
-        heard the user speak again (10-28 19:51:50 tore the whole session down)."""
+    @staticmethod
+    def _speaking_refusal(event, asked):
+        """Only a refusal of this response.create, never a generic invalid_value."""
         error = event.get("error") or {}
-        asked = self._recovered_create
         if (asked is None or error.get("code") != "invalid_value"
-                or "while user is speaking" not in str(error.get("message", ""))):
-            return None
+                or error.get("param") not in (None, "response.create")
+                or "Cannot create response while user is speaking" not in str(error.get("message", ""))):
+            return False
         # DashScope may omit the nested event_id: then only right after our request.
-        if error.get("event_id") != asked["event_id"] and (
-                error.get("event_id") or time.monotonic() - asked["at"] > 3):
-            return None
-        self._recovered_create = None
-        return asked
+        if error.get("event_id"):
+            return error["event_id"] == asked["event_id"]
+        return time.monotonic() - asked["at"] <= 3
+
+    def _settle_sensor_create(self, outcome):
+        asked, self._sensor_create = self._sensor_create, None
+        if asked is not None:
+            asked["notify"](outcome)
+
+    async def _defer_sensor(self):
+        # The input text was accepted separately. Remove only our own unspoken
+        # prompt so it cannot become part of the visitor's question or the retry.
+        item_id = self._sensor_create["item_id"]
+        logger.info("sensor_deferred robot=%s turn=%s reason=user_speaking",
+                    self.robot.config.robot_id, self.turn_id)
+        self._settle_sensor_create("user_speaking")
+        self._finish("cancelled", cancel_source="user_speaking")
+        await self._delete_unheard_items({item_id})
+
+    def _sensor_audio_muted(self):
+        return bool(self._sensor_preempt is not None or time.monotonic() < self._sensor_mute_until)
+
+    def _clear_sensor_mute(self, *, clear_audio=True):
+        was_muted = self._sensor_mute_until > 0.0
+        self._sensor_mute_until = 0.0
+        if clear_audio and was_muted:
+            self.robot.audio._clear()
+
+    def sensor_preempt_active(self):
+        preempt = self._sensor_preempt
+        if preempt is None:
+            return False
+        now = time.monotonic()
+        if preempt["phase"] == "awaiting_speculative" and now >= preempt["grace_until"]:
+            self._finish_sensor_preempt(reason="no_speculative_reply", keep_mute=True)
+            return False
+        if now >= preempt["deadline"]:
+            self._finish_sensor_preempt(reason="timeout", keep_mute=False)
+            return False
+        return True
+
+    def cancel_sensor_preempt(self, reason="cancelled"):
+        if self._sensor_preempt is not None:
+            self._finish_sensor_preempt(reason=reason, keep_mute=False)
+        else:
+            self._clear_sensor_mute(clear_audio=False)
+
+    def _finish_sensor_preempt(self, *, reason, keep_mute):
+        preempt, self._sensor_preempt = self._sensor_preempt, None
+        if preempt is None:
+            return
+        for key in ("silence_task", "timer_task"):
+            task = preempt.get(key)
+            if task is not None and not task.done():
+                task.cancel()
+        if keep_mute:
+            self._sensor_mute_until = time.monotonic() + SENSOR_AUDIO_MUTE_TIMEOUT
+        else:
+            self._clear_sensor_mute(clear_audio=False)
+        if reason == "timeout":
+            self.speech_active = False
+            self._provider_user_speaking = False
+            self.pending_audio_item_id = None
+        self.publish("sensor.preempt_done", reason=reason,
+                     elapsed_ms=round((time.monotonic() - preempt["started_t"]) * 1000, 1))
+
+    def _arm_sensor_preempt_timer(self, preempt, delay):
+        old = preempt.get("timer_task")
+        if old is not None and not old.done():
+            old.cancel()
+
+        async def watchdog():
+            try:
+                await asyncio.sleep(max(0.01, delay))
+            except asyncio.CancelledError:
+                return
+            if self._sensor_preempt is not preempt:
+                return
+            if preempt["phase"] == "awaiting_speculative":
+                self._finish_sensor_preempt(reason="no_speculative_reply", keep_mute=True)
+            else:
+                self._finish_sensor_preempt(reason="timeout", keep_mute=False)
+
+        preempt["timer_task"] = asyncio.create_task(
+            watchdog(), name=f"sensor-preempt-wait:{self.robot.config.robot_id}",
+        )
+
+    async def _send_sensor_preempt_silence(self, preempt, socket, generation):
+        chunk = b"\x00" * (SENSOR_PREEMPT_CHUNK_MS * 32)
+        packet = audio_append(chunk)
+        count = SENSOR_PREEMPT_SILENCE_MS // SENSOR_PREEMPT_CHUNK_MS
+        try:
+            for _ in range(count):
+                if (self._sensor_preempt is not preempt
+                        or preempt["phase"] != "awaiting_speech_stop"
+                        or socket is not self.socket or not self.ready
+                        or generation != self.robot.generation):
+                    return
+                await socket.send(packet)
+                self.voice_timing.sent(chunk, self._main_audio_samples)
+                self._main_audio_samples += len(chunk) // 2
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("sensor_preempt_silence_failed robot=%s error=%s",
+                           self.robot.config.robot_id, type(exc).__name__)
+            return
+
+    async def preempt_for_sensor(self, *, force_silence=False):
+        """Preempt active robot speech or human speech for a high-priority sensor.
+
+        Returns True when the caller should wait for async cloud settlement
+        (speech_stopped or cancelled response.done); False when ready to submit now.
+        """
+        if not self.ready or not self.socket:
+            return False
+        if self.sensor_preempt_active():
+            return True
+        had_provider_response = self._provider_active_response_id
+        if self._wake_held_events:
+            await self._reject_wake_response("sensor_interrupt")
+        if (self.turn_id or self.response_id or (self.speech and self.speech.turn_id)
+                or self._vision_hold is not None or self._look_deciding is not None
+                or self._tool_worker is not None):
+            await self._interrupt_active_turn("sensor_interrupt")
+        if had_provider_response and self._provider_active_response_id == had_provider_response:
+            self._cancelled_response_ids.add(had_provider_response)
+            await self._request_response_cancel(expected_id=had_provider_response)
+        need_silence = bool(self._provider_user_speaking or force_silence)
+        now = time.monotonic()
+        if need_silence:
+            items = set()
+            if self.pending_audio_item_id:
+                self._obsolete_audio_item(self.pending_audio_item_id)
+                items.add(self.pending_audio_item_id)
+            if self.wake:
+                self.wake.speech_stopped(self.pending_audio_item_id, invalid=True)
+            self._invalid_recovery = None
+            self.robot.audio._clear()
+            preempt = {
+                "phase": "awaiting_speech_stop",
+                "started_t": now,
+                "deadline": now + SENSOR_PREEMPT_SPEECH_TIMEOUT,
+                "grace_until": 0.0,
+                "items": items,
+                "cancel_response_id": None,
+                "silence_task": None,
+                "timer_task": None,
+            }
+            self._sensor_preempt = preempt
+            self._sensor_mute_until = now + SENSOR_PREEMPT_SPEECH_TIMEOUT + SENSOR_AUDIO_MUTE_TIMEOUT
+            self.publish("sensor.preempt_started", mode="user_speaking",
+                         item_id=self.pending_audio_item_id)
+            preempt["silence_task"] = asyncio.create_task(
+                self._send_sensor_preempt_silence(preempt, self.socket, self.robot.generation),
+                name=f"sensor-silence:{self.robot.config.robot_id}",
+            )
+            self._arm_sensor_preempt_timer(preempt, SENSOR_PREEMPT_SPEECH_TIMEOUT)
+            return True
+        if self.speech_active or self.pending_audio_item_id:
+            if self.pending_audio_item_id:
+                self._obsolete_audio_item(self.pending_audio_item_id)
+            if self.wake:
+                self.wake.speech_stopped(self.pending_audio_item_id, invalid=True)
+            self._invalid_recovery = None
+            self.speech_active = False
+            self.pending_audio_item_id = None
+            self._candidate_playback_turn_id = None
+        if had_provider_response:
+            self.robot.audio._clear()
+            preempt = {
+                "phase": "awaiting_cancel_done",
+                "started_t": now,
+                "deadline": now + SENSOR_PREEMPT_CANCEL_TIMEOUT,
+                "grace_until": 0.0,
+                "items": set(),
+                "cancel_response_id": had_provider_response,
+                "silence_task": None,
+                "timer_task": None,
+            }
+            self._sensor_preempt = preempt
+            self._sensor_mute_until = now + SENSOR_PREEMPT_CANCEL_TIMEOUT + SENSOR_AUDIO_MUTE_TIMEOUT
+            self.publish("sensor.preempt_started", mode="robot_speaking",
+                         response_id=had_provider_response)
+            self._arm_sensor_preempt_timer(preempt, SENSOR_PREEMPT_CANCEL_TIMEOUT)
+            return True
+        self._sensor_mute_until = now + SENSOR_AUDIO_MUTE_TIMEOUT
+        self.robot.audio._clear()
+        return False
+
+    async def _handle_sensor_preempt(self, event, kind):
+        preempt = self._sensor_preempt
+        if preempt is None:
+            return False
+        if kind == "input_audio_buffer.speech_started":
+            item_id = event.get("item_id")
+            if item_id:
+                self._obsolete_audio_item(item_id)
+                preempt["items"].add(item_id)
+            self.speech_active = True
+            self._provider_user_speaking = True
+            self.pending_audio_item_id = None
+            return True
+        if kind == "input_audio_buffer.speech_stopped":
+            self._speech_stopped_count += 1
+            self._provider_user_speaking = False
+            item_id = event.get("item_id")
+            invalid = event.get("reason") == "turn_invalid"
+            if item_id:
+                self._obsolete_audio_item(item_id)
+                if invalid:
+                    self._dropped_audio_items.append(item_id)
+                    preempt["items"].discard(item_id)
+                else:
+                    preempt["items"].add(item_id)
+            self.speech_active = False
+            self.pending_audio_item_id = None
+            self._candidate_playback_turn_id = None
+            silence_task = preempt.get("silence_task")
+            if silence_task is not None and not silence_task.done():
+                silence_task.cancel()
+            if self.wake:
+                self.wake.speech_stopped(item_id, invalid=True)
+            if preempt["phase"] == "awaiting_speech_stop":
+                if invalid:
+                    self._finish_sensor_preempt(reason="speech_stopped_invalid", keep_mute=True)
+                else:
+                    preempt["phase"] = "awaiting_speculative"
+                    preempt["grace_until"] = time.monotonic() + SENSOR_PREEMPT_SPECULATIVE_GRACE
+                    self._arm_sensor_preempt_timer(preempt, SENSOR_PREEMPT_SPECULATIVE_GRACE)
+            return True
+        if isinstance(kind, str) and kind.startswith((
+            "conversation.item.input_audio_transcription.",
+            "conversation.item.ambient_audio_transcription.",
+        )):
+            return True
+        if kind == "response.created":
+            rid = (event.get("response") or {}).get("id")
+            if preempt["phase"] in {"awaiting_speech_stop", "awaiting_speculative"}:
+                if rid:
+                    self._cancelled_response_ids.add(rid)
+                preempt["cancel_response_id"] = rid
+                preempt["phase"] = "awaiting_cancel_done"
+                preempt["deadline"] = time.monotonic() + SENSOR_PREEMPT_CANCEL_TIMEOUT
+                if rid:
+                    await self._request_response_cancel(expected_id=rid)
+                self._arm_sensor_preempt_timer(preempt, SENSOR_PREEMPT_CANCEL_TIMEOUT)
+                return True
+        if kind in {"response.output_item.added", "response.text.delta", "response.text.done",
+                    "response.function_call_arguments.done"}:
+            rid = event.get("response_id")
+            if rid and rid == preempt.get("cancel_response_id"):
+                if kind == "response.output_item.added":
+                    item = event.get("item") or {}
+                    if item.get("id") and item.get("type") == "message":
+                        preempt["items"].add(item["id"])
+                return True
+        if kind == "response.done":
+            resp = event.get("response") or {}
+            rid = resp.get("id")
+            if (preempt["phase"] == "awaiting_cancel_done"
+                    and (rid == preempt.get("cancel_response_id")
+                         or preempt.get("cancel_response_id") is None)):
+                items = set(preempt["items"])
+                if rid:
+                    items.update(self._response_output_ids.pop(rid, set()))
+                items.update(item["id"] for item in (resp.get("output") or [])
+                             if isinstance(item, dict) and item.get("id")
+                             and item.get("type") == "message"
+                             and item.get("role") == "assistant")
+                if items and self.socket and self.ready:
+                    await self._delete_unheard_items(items)
+                self._finish_sensor_preempt(reason="cancelled_response_done", keep_mute=True)
+                return True
+        return False
 
     def _carry_refused_answer(self, asked):
         """She waits for the user to finish and answers what they add with it."""
@@ -3389,7 +3675,9 @@ class RealtimeRobot:
             raise ValueError("stale preference change")
         current = self.robot.turn_cache.get(self.turn_id) or {}
         utterance = str(current.get("user_text") or self.transcript or "")
-        if not re.search(PREFERENCE_REQUEST[setting], utterance) or (
+        requested = (speech_rate_request(utterance) == value if setting == "speech_rate"
+                     else re.search(PREFERENCE_REQUEST[setting], utterance))
+        if not requested or (
                 setting == "home_city" and value.removesuffix("市") not in utterance):
             raise ValueError("preference change requires an explicit current request")
         if (self.social_state.get(setting) or {}).get("value") == value:
@@ -3613,6 +3901,9 @@ class RealtimeRobot:
             self.start()
 
     def _reset_turn(self):
+        self._settle_sensor_create("failed")
+        if self._sensor_preempt is None:
+            self._clear_sensor_mute(clear_audio=False)
         if self.expression is not None:
             self._last_expression = self.expression.snapshot()
             self._last_expression_identity = dict(self.turn_identity) if self.turn_identity else None
@@ -4093,6 +4384,8 @@ class RealtimeRobot:
                 self.publish("session.error", error=self.error)
             finally:
                 self.ready = False
+                self._provider_user_speaking = False
+                self.cancel_sensor_preempt("realtime_disconnected")
                 self._early_tool_events.clear()
                 self._early_tool_done = None
                 await self._cancel_tools()
@@ -4300,9 +4593,10 @@ class RealtimeRobot:
                         except RuntimeError as exc:
                             await fail_wake(exc)
                             return
-                        if stale:
-                            self.publish("wakeword.stale_completion",
-                                         age_ms=round(inference_age_ms, 1))
+                        if stale or self._sensor_audio_muted():
+                            if stale:
+                                self.publish("wakeword.stale_completion",
+                                             age_ms=round(inference_age_ms, 1))
                             wake_input = None
                             continue
                         announce_wake(was_sleeping)
@@ -4315,6 +4609,8 @@ class RealtimeRobot:
                 frame, stream_epoch = frame_task.result()
                 frame_task = None
                 try:
+                    if self._sensor_audio_muted():
+                        continue
                     if (not current(stream_epoch, frame.source_id)
                             or (time.monotonic() - frame.received_at) * 1000
                             > self.robot.config.audio_max_age_ms):
@@ -4559,7 +4855,7 @@ class RealtimeRobot:
         return False
 
     async def submit_text(self, text, *, source="user", expected_identity=None,
-                          text_only=False, listen_after=False):
+                          text_only=False, listen_after=False, sensor_result=None):
         if text_only and source != "external":
             raise ValueError("text-only output is only for internal external turns")
         if not self.ready or not self.socket:
@@ -4601,11 +4897,12 @@ class RealtimeRobot:
                 self.wake.authorized_turn_id = owned_turn
                 self.publish("wakeword.greeting_listen", turn_id=owned_turn)
         owned_socket, owned_identity = self.socket, dict(self.turn_identity)
-        def ensure_owned():
+        def ensure_owned(*, allow_speech=False):
             if (self.turn_id != owned_turn or self.socket is not owned_socket or not self.ready
                     or self.turn_identity != owned_identity
                     or self.robot.session_state() != owned_identity
-                    or self.speech_active or speech_at != self._last_provider_speech_started_t):
+                    or (not allow_speech and
+                        (self.speech_active or speech_at != self._last_provider_speech_started_t))):
                 raise RobotUnavailableError("text submission cancelled or preempted")
         self.external_turn_id = self.turn_id if source == "external" else None
         prompt = text + (self._not_again_hint() if source == "external" and not text_only else "")
@@ -4613,20 +4910,27 @@ class RealtimeRobot:
             if source == "user":
                 await self._send_instruction_update(owned_socket, self.robot.generation)
             ensure_owned()
-            await owned_socket.send({
-                "type": "conversation.item.create",
-                "item": {"type": "message", "role": "user",
-                         "content": [{"type": "input_text", "text": prompt}]},
-            })
-            ensure_owned()
+            item = {"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": prompt}]}
+            if sensor_result is not None:
+                item["id"] = "item_" + owned_turn
+            await owned_socket.send({"type": "conversation.item.create", "item": item})
+            ensure_owned(allow_speech=sensor_result is not None)
             if expected_identity is not None and any(
                 expected_identity.get(key) != self.robot.session_state()[key]
                 for key in ("robot_id", "chat_id", "persona_id", "session_epoch", "generation")
             ):
                 raise RobotUnavailableError("stale external session after send")
-            if (source == "external" and
-                    (self.speech_active or speech_at != self._last_provider_speech_started_t)):
-                raise RobotUnavailableError("external response preempted by speech")
+            request = {"type": "response.create", "response": {"modalities": ["text"]}}
+            if sensor_result is not None:
+                request["event_id"] = "annie_sensor_" + owned_turn
+                self._sensor_create = {"event_id": request["event_id"], "turn_id": owned_turn,
+                                       "item_id": item["id"], "notify": sensor_result,
+                                       "at": time.monotonic()}
+                if self.speech_active or speech_at != self._last_provider_speech_started_t:
+                    # Speech won even before response.create went on the wire.
+                    await self._defer_sensor()
+                    return {"status": "deferred", "turn_id": owned_turn, **owned_identity}
             look, script = (self._vision_question(text.strip(), owned_turn)
                             if source == "user" else (False, None))
             if source == "user" and not look:
@@ -4642,7 +4946,7 @@ class RealtimeRobot:
             ensure_owned()
             # Accepted means the request was sent, not that playback finished.
             # A fast provider may already complete and retire this owner during send.
-            await owned_socket.send({"type": "response.create", "response": {"modalities": ["text"]}})
+            await owned_socket.send(request)
         except Exception:
             if self.turn_id == owned_turn:
                 self._finish("failed", cancel_source="send_failed")
@@ -4652,6 +4956,7 @@ class RealtimeRobot:
     async def cancel(self):
         # Retire the response before tool cancellation (which may await network
         # cleanup). A late response.done cannot promote this turn to completed.
+        self.cancel_sensor_preempt("local_cancel")
         self.invalidate_acoustic("user_cancel", reset_policy=True)
         cancelled_response = self.response_id
         owned_turn, socket, identity = self.turn_id, self.socket, self.robot.session_state()
@@ -5021,8 +5326,14 @@ class RealtimeRobot:
             if self._expected_marker_miss(event):
                 self.publish("context.marker_missing_ignored")
                 return
-            refused = self._refused_recovered_answer(event)
-            if refused is not None:
+            sensor = self._sensor_create
+            if (sensor and self.turn_id == self.external_turn_id == sensor["turn_id"]
+                    and not self.response_id and not self.text
+                    and self._speaking_refusal(event, sensor)):
+                await self._defer_sensor()
+                return
+            if self._speaking_refusal(event, self._recovered_create):
+                refused, self._recovered_create = self._recovered_create, None
                 self._carry_refused_answer(refused)
                 return
             raise RuntimeError(self._provider_error(event))
@@ -5032,6 +5343,8 @@ class RealtimeRobot:
             done_id = (event.get("response") or {}).get("id")
             if done_id and done_id == self._provider_active_response_id:
                 self._provider_active_response_id = None
+        if self._sensor_preempt is not None and await self._handle_sensor_preempt(event, kind):
+            return
         if (self._vision_hold is not None and isinstance(kind, str)
                 and kind.startswith("response.") and await self._vision_reply_held(event, kind)):
             return
@@ -5187,6 +5500,7 @@ class RealtimeRobot:
                 # user text of a reply created before this utterance's ASR.
                 self.transcript = ""
             self.speech_active = True
+            self._provider_user_speaking = True
             if self.speakers is not None:
                 self.speakers.begin()
             self._candidate_confirmed = False
@@ -5233,6 +5547,8 @@ class RealtimeRobot:
                              source="smart_turn")
                 self.speech.request_playback_control("hold", reason="speech_started")
         elif kind == "input_audio_buffer.speech_stopped":
+            self._speech_stopped_count += 1
+            self._provider_user_speaking = False
             if self._stale_audio_event(kind, event.get("item_id")):
                 return
             self._acoustic_window(event, stopped=True)
@@ -5582,6 +5898,9 @@ class RealtimeRobot:
                 await self._answer_recovered_call(target, item_id)
         elif kind == "response.created":
             self._recovered_create = None  # the request a refusal could answer was taken
+            if self._sensor_create is not None:
+                self._clear_sensor_mute()
+            self._settle_sensor_create("accepted")
             self.language.response_started()
             self.response_id = (event.get("response") or {}).get("id")
             self.publish("response.created", response_id=self.response_id)

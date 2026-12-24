@@ -1,0 +1,8 @@
+[telegram]
+api_id_env = "TELEGRAM_API_ID"
+api_hash_env = "TELEGRAM_API_HASH"
+phone_env = "TELEGRAM_PHONE"
+
+[speech]
+# OhMyGPT 原生网关密钥环境变量（同时原生兼容 OHMYGPT_API_KEY 与 LLM_API_KEY）。
+api_key_env = "LLM_API_KEY"

@@ -197,23 +197,29 @@ test('vertical refocus leads with the eyes, then holds the new target with the n
   }
 });
 
-test('only a newly seen person gets a short welcome, suppressed on a frown or a sound alone',()=>{
+test('a stranger gets a curious look, then a small smile; not when they look upset, not for a sound alone',()=>{
+  let brows=[];
   function smile(person,sound=false,weights={}){
     const alive=new AliveEngine(0,()=>0.5),layer=new ExpressionLayer(0,()=>0.5,{demeanor:'natural'});
     const base=new Float32Array(ARKIT_COUNT),out=base.slice();
     if(sound)alive.simulate('sound',0);
-    return Array.from({length:180},(_,i)=>{
+    alive.gloomy=(weights.mouthFrownRight??0)>0;
+    brows=[];
+    return Array.from({length:360},(_,i)=>{
       const directive=alive.step(i/60,{speaking:false,hasManual:false,hasCloud:false,
         perceptionEnabled:true,idlePatrol:true,previewYaw:person?0.15:null});
       layer.apply(base,i/60,false,out,1,directive,undefined,{weights});
+      brows.push(out[ARKIT_INDEX.browInnerUp]);
       return out[ARKIT_INDEX.mouthSmileLeft];
     });
   }
   const arrival=smile(true);
-  assert.ok(arrival[4]<0.01&&arrival[40]>0.18&&Math.max(...arrival.slice(105))<0.01);
+  assert.ok(Math.max(...brows.slice(0,90))>0.2,'first the brows: who is this?');
+  assert.ok(Math.max(...arrival.slice(0,100))<0.06&&Math.max(...arrival.slice(110,240))>0.2,'then a smile while they are still there');
+  assert.ok(arrival[359]<arrival[200]*0.5,'which fades to a trace, not to a held grin');
   assert.ok(Math.max(...smile(false))<0.01);
-  assert.ok(Math.max(...smile(false,true))<0.01);
-  assert.ok(Math.max(...smile(true,false,{mouthFrownRight:0.2}))<0.01);
+  assert.ok(Math.max(...smile(false,true))<0.06,'a sound is not a person');
+  assert.ok(Math.max(...smile(true,false,{mouthFrownRight:0.2}))<0.06,'no greeting smile at someone upset');
 });
 
 test('natural feedback has full articulation and stops preparing an interrupted phrase',()=>{

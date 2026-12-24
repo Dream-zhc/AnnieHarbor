@@ -46,23 +46,27 @@ test('AliveEngine enforces reachy_alive priority: speaking/cloud > reflex > soci
   assert.equal(d1.layer,'social_gaze');
   assert.ok(d1.gazeTarget&&d1.gazeTarget.yaw>0.25);
 
-  // Touching the head fires a higher-priority shy reflex with blush moodHint.
-  alive.observe({kind:'touch',level:2,part:'头顶'},3);
-  const d2=alive.step(3.02,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
+  // A touch is answered a quarter of a second later, when every signal about it is in.
+  alive.observe({kind:'touch',level:2,part:'头顶'},9);
+  const felt=alive.step(9.05,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
+  assert.equal(felt.cue.play,null);
+  alive.observe({kind:'vision',people:1,label:'小明',known:true,yaw:0.28,pitch:-0.02},9.1);
+  const d2=alive.step(9.3,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
   assert.equal(d2.layer,'reflex');
-  assert.equal(d2.triggerClip,'shy');
-  assert.equal(d2.moodHint,'shy');
+  assert.equal(d2.cue.play.group,'enjoy');
+  assert.equal(d2.moodHint,'warm');
+  assert.ok(d2.gazeTarget.yaw>0.25,'still facing the person');
 
   // Speaking outranks reflex & gaze immediately.
-  const d3=alive.step(3.5,{speaking:true,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
+  const d3=alive.step(9.5,{speaking:true,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
   assert.equal(d3.layer,'speaking');
 
   // After face hold expires (>10 s) and nobody speaks, returns cleanly to patrol.
-  const d4=alive.step(15,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
+  const d4=alive.step(26,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
   assert.equal(d4.layer,'patrol');
 
   // Turning off patrol & perception yields clean idle.
-  const d5=alive.step(16,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:false,perceptionEnabled:false});
+  const d5=alive.step(27,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:false,perceptionEnabled:false});
   assert.equal(d5.layer,'idle');
 });
 
@@ -100,7 +104,7 @@ test('ExpressionLayer smoothly tracks multi-stage neck transitions with eye-lead
   // Stage 1: person_left -> smooth convergence to +yaw with eye-lead
   alive.simulate('person_left',0.1);
   run(0.1,90);
-  assert.equal(layer.mode,'social_gaze');
+  assert.equal(layer.mode,'reflex','taking in who it is');
   assert.ok(head.yaw>0.32,'neck clearly tracks left person');
 
   // Stage 2: person_right -> smooth cross-field swing to -yaw without velocity spike
@@ -108,15 +112,21 @@ test('ExpressionLayer smoothly tracks multi-stage neck transitions with eye-lead
   run(1.7,110);
   assert.ok(head.yaw<-0.32,'neck smoothly swings to right person');
 
-  // Stage 3: touch_head reflex fires clip exactly once and complements head pose (no yaw cancellation)
+  // Stage 3: a touch is answered exactly once, adding to the head pose without turning her away
   alive.simulate('touch_head',3.6);
-  const first=alive.step(3.61,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
-  const second=alive.step(3.626,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
-  assert.equal(first.triggerClip,'shy');
-  assert.equal(second.triggerClip,null,'reflex clip fires once and only once');
-  stepAt(3.61,first,false);
-  const shyPeak=run(3.63,75);
-  assert.ok(shyPeak.pitch>0.14&&Math.abs(shyPeak.yaw)>0.10,'shy reflex visibly tucks & turns without cancellation');
+  let plays=0;
+  const before={...head};
+  let lean=0;
+  for(let i=1;i<=75;i++){
+    const t=3.6+i*dt;
+    const dir=alive.step(t,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
+    if(dir.cue.play)plays++;
+    stepAt(t,dir,false);
+    lean=Math.max(lean,Math.hypot(head.pitch-before.pitch,head.roll-before.roll));
+  }
+  assert.equal(plays,1,'one answer to one touch');
+  assert.ok(lean>0.05,`the head visibly moves with it (${lean.toFixed(3)})`);
+  assert.ok(head.yaw<-0.28,'and she keeps facing the person');
 
   // Stage 4: with the listener gone, speaking takes over and returns near center.
   alive.observe({kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0},5);
@@ -124,37 +134,37 @@ test('ExpressionLayer smoothly tracks multi-stage neck transitions with eye-lead
   assert.equal(layer.mode,'speaking');
   assert.ok(Math.abs(head.yaw)<0.08,'speaking smoothly recenters neck');
 
-  // Stage 5: listening triggers real 'nod' clip after 1.8 s
+  // Stage 5: without MaAI she nods only where the server heard the speaker pause, never at random
   alive.simulate('clear',6.6);
   alive.observe({kind:'hearing',speaking:true},6.7);
-  let sawNod=false;
-  for(let i=1;i<=150;i++){
+  const nods=[];
+  for(let i=1;i<=420;i++){
     const t=6.7+i*dt;
+    if(i===270)alive.observePause(t);
     const dir=alive.step(t,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
-    if(dir.triggerClip==='nod')sawNod=true;
+    if(dir.triggerClip)nods.push([i,dir.triggerClip]);
     stepAt(t,dir,false);
   }
-  assert.equal(sawNod,true,'listening emits valid nod clip in CLIPS');
+  assert.deepEqual(nods,[[270,'listen_nod']]);
   assert.ok(maxSpeed<=2.75,`all transitions stay servo-safe (maxSpeed=${maxSpeed.toFixed(2)} rad/s)`);
 });
 
-test('rapid demo simulation buttons respond immediately without debounce drop and parse string touch levels',()=>{
+test('panel buttons always get an answer, even in quick succession, and touch levels may arrive as text',()=>{
   const parsed=parseRoomPerception('visualdata',{type:'touch',data:{level:'3',name:'脸颊'}});
   assert.deepEqual(parsed,{kind:'touch',level:3,part:'脸颊'});
+  // The board sends V1 part numbers: 1 forehead, 2 nose, 3 cheek, 4 shoulder.
+  assert.equal(parseRoomPerception('visualdata',{type:'touch',data:{level:1,id:2}}).part,'鼻子');
 
-  const alive=new AliveEngine(0,()=>0.5);
-  alive.simulate('touch_head',1.0);
-  const d1=alive.step(1.01,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
-  assert.equal(d1.layer,'reflex');assert.equal(d1.triggerClip,'shy');
-
-  // Clicking another simulation reflex only 0.4 s later must NOT be swallowed by hardware cooldown.
-  alive.simulate('wave',1.4);
-  const d2=alive.step(1.41,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
-  assert.equal(d2.layer,'reflex');assert.equal(d2.triggerClip,'smile');
-
-  alive.simulate('gas',1.8);
-  const d3=alive.step(1.81,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true});
-  assert.equal(d3.layer,'reflex');assert.equal(d3.triggerClip,'sniff');
+  const alive=new AliveEngine(0,()=>0.5),picks=[];
+  for(const [event,at] of [['touch_head',1],['wave',1.4],['gas',1.8],['press',2.2]]){
+    alive.simulate(event,at);
+    for(let t=at;t<at+0.4;t+=1/60){
+      const play=alive.step(t,{speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true}).cue.play;
+      if(play)picks.push(play.group);
+    }
+  }
+  // Pressed hard right after being patted: annoyed rather than startled.
+  assert.deepEqual(picks,['enjoy','soft_smile','curious','disgust']);
 });
 
 const settings={speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true};
@@ -227,12 +237,13 @@ test('a momentary lost face preserves direction, repeated empty packets cannot e
   alive.observe(lost,1.45);
   assert.ok(alive.step(1.48,settings).gazeTarget.yaw>0.3);
   assert.equal(alive.snapshot(1.5,settings).faceInView,false);
-  assert.equal(alive.step(1.65,settings).layer,'patrol');
-  alive.observe({kind:'hearing',speaking:false},2);
-  assert.equal(alive.step(2,settings).attention,'rest','no false listening when opening the panel');
-  alive.observe({kind:'hearing',speaking:true},2.1);
-  assert.equal(alive.step(2.15,settings).attention,'listen');
-  assert.equal(alive.step(15,settings).layer,'patrol','missing voice stop eventually expires');
+  assert.equal(alive.step(1.65,settings).gazeTarget?.yaw??0,0,'gone: no more facing an empty spot');
+  assert.equal(alive.step(4.5,settings).layer,'patrol');
+  alive.observe({kind:'hearing',speaking:false},4.6);
+  assert.equal(alive.step(4.6,settings).attention,'rest','no false listening when opening the panel');
+  alive.observe({kind:'hearing',speaking:true},4.7);
+  assert.equal(alive.step(4.75,settings).attention,'listen');
+  assert.equal(alive.step(18,settings).layer,'patrol','missing voice stop eventually expires');
 });
 
 test('wake and dialogue handoffs away from patrol at 24/30/60/120 Hz stay bounded and preserve lip samples',()=>{
@@ -258,8 +269,10 @@ test('wake and dialogue handoffs away from patrol at 24/30/60/120 Hz stay bounde
       const head=layer.apply(base,t,speaking,out,1,dir);
       for(const k of ['pitch','yaw','roll'])delta=Math.max(delta,Math.abs(head[k]-prev[k])*fps);
       prev=head;
-      assert.equal(out[ARKIT_INDEX.jawOpen],base[ARKIT_INDEX.jawOpen]);
-      assert.equal(out[ARKIT_INDEX.mouthPucker],base[ARKIT_INDEX.mouthPucker]);
+      if(speaking){
+        assert.equal(out[ARKIT_INDEX.jawOpen],base[ARKIT_INDEX.jawOpen]);
+        assert.equal(out[ARKIT_INDEX.mouthPucker],base[ARKIT_INDEX.mouthPucker]);
+      }
       if(t>4&&t<4.1)earlyEye=Math.max(earlyEye,out[ARKIT_INDEX.eyeLookInLeft]);
       if(t>=4&&t<4.5)peak=Math.max(peak,out[ARKIT_INDEX.browInnerUp]);
       if(t>5.8)assert.ok(head.yaw<-0.30,'facing the same person across speech and followup');
@@ -287,19 +300,22 @@ test('an interrupted idle yawn and a reflex cannot resume during the next uttera
   assert.ok(alive.snapshot(1,settings).simulated);
   alive.simulate('clear',1.2);
   alive.simulate('touch_head',1.25);
-  assert.equal(alive.step(1.3,settings).triggerClip,'shy');
   alive.syncRealtime(live('ACTIVE',1,{speech_active:true}),1.4);
   assert.equal(alive.step(1.4,settings).attention,'listen');
-  alive.syncRealtime(live('SLEEP'),1.48);
-  assert.equal(alive.step(1.5,settings).triggerClip,null);
-  assert.equal(alive.step(1.6,{...settings,perceptionEnabled:false}).layer,'patrol');
-  assert.equal(alive.step(1.8,{...settings,idlePatrol:false}).layer,'idle');
+  // Someone started talking before the touch was answered: a smile, not eyes shut in bliss.
+  assert.equal(alive.step(1.52,settings).cue.play.group,'soft_smile');
+  alive.syncRealtime(live('SLEEP'),1.6);
+  assert.equal(alive.step(1.7,settings).cue.play,null);
+  assert.equal(alive.step(5,{...settings,perceptionEnabled:false}).layer,'patrol');
+  assert.equal(alive.step(5.2,{...settings,idlePatrol:false}).layer,'idle');
 });
 
 test('expired faces stay retired when woken later, and an ASR candidate alone cannot keep nodding',()=>{
   const alive=new AliveEngine(0,()=>0.2);
   alive.simulate('person_left',0);
+  // The tab was in the background: what happened back then is dropped, not acted out late.
   assert.equal(alive.step(11,settings).layer,'patrol');
+  assert.equal(alive.director.last.skip,'过期');
   alive.syncRealtime(live('WAKE_WAIT',1,{wakeword:{enabled:true,state:'WAKE_WAIT',candidate_speech:true}}),12);
   for(let i=0;i<180;i++){
     const d=alive.step(12+i/60,settings);
@@ -362,20 +378,21 @@ test('vision keeps a subject through reordered people, explicit selection wins, 
   see(2,b,a);
   assert.equal(alive.step(2,settings).idleMood,'company');
   assert.equal(alive.step(2,settings).gazeTarget.yaw,0.25);
+  alive.step(2.02,settings);
   see(2.1,{subject_id:'a',action:'站着'});
   assert.equal(alive.step(2.1,settings).gazeTarget.yaw,0.25,'a description without a bearing cannot recenter a tracked face');
   alive.observeRoom('visualdata',{type:'gesture',gesture:{name:'wave'}},2.2);
-  const wave=alive.step(2.2,settings);
+  const wave=alive.step(2.48,settings);
   assert.equal(wave.gazeTarget.yaw,0.25);
-  assert.equal(wave.triggerClip,'smile');
+  assert.equal(wave.cue.play.group,'soft_smile');
   see(5,{...b,is_gaze_target:true},a);
   assert.equal(alive.step(5,settings).gazeTarget.yaw,-0.25);
-  see(6,{...b,action:'挥手'});
-  assert.equal(alive.step(6,settings).triggerClip,'smile');
-  see(11,{...b,action:'挥手'});
-  assert.equal(alive.step(11,settings).triggerClip,null);
-  see(12);
-  assert.equal(alive.step(13,settings).layer,'patrol');
+  see(16,{...b,action:'挥手'});
+  assert.equal(alive.step(16.3,settings).cue.play.group,'soft_smile');
+  see(21,{...b,action:'挥手'});
+  assert.equal(alive.step(21.3,settings).cue.play,null,'the same raised hand is one wave');
+  see(22);
+  assert.equal(alive.step(23,settings).layer,'patrol');
 });
 
 test('a simulated person never overwrites live tracking, manual center releases to the current target',()=>{
@@ -405,7 +422,7 @@ test('tiny movements only shift pupils, passing glance and touch preserve the mo
   let glance=false,touch=false,eyeShift=false;
   for(let i=0;i<360;i++){
     const t=i/60;
-    if(i===150)alive.simulate('passer',t);
+    if(i===175)alive.simulate('passer',t);
     if(i===210)alive.simulate('touch_head',t);
     const speaking=i>=60&&i<230;
     const d=alive.step(t,{...settings,previewYaw:t<1?0.048:0.34,speaking});
@@ -415,10 +432,12 @@ test('tiny movements only shift pupils, passing glance and touch preserve the mo
       assert.ok(Math.abs(head.yaw)<0.03);
     }
     if(i>=150)assert.ok(head.yaw>0.28);
-    if(i>=150&&i<200)glance||=out[ARKIT_INDEX.eyeLookInLeft]>0.2;
-    if(i>=210&&i<230)touch||=out[ARKIT_INDEX.cheekSquintLeft]>0.25;
-    if(speaking)for(const [j,name] of ARKIT_NAMES.entries())if(/^(jaw|mouth)/.test(name))assert.equal(out[j],base[j]);
-    if(i>=230)assert.equal(d.triggerClip,null,'never replays a full reflex on drain');
+    if(i>=175&&i<210)glance||=out[ARKIT_INDEX.eyeLookInLeft]>0.2;
+    if(i>=210&&i<300)touch||=out[ARKIT_INDEX.cheekSquintLeft]>0.12;
+    // The corners may smile along; opening, closing and rounding stay the voice's.
+    if(speaking)for(const [j,name] of ARKIT_NAMES.entries())
+      if(/^(jaw|mouth(?!Smile|Frown|Dimple))/.test(name))assert.equal(out[j],base[j]);
+    if(i>=230)assert.equal(d.cue.play,null,'answered once, not again when the voice ends');
   }
   assert.ok(glance&&touch&&eyeShift);
 });
@@ -534,7 +553,7 @@ test('MaAI replaces the timer, de-duplicates candidates and alternates subtle ge
     const pose=layer.apply(base,t,false,out,1,d);
     if(t>=7.3&&t<=8.3)pitches.push(pose.pitch);
     if(t>2)assert.ok(pose.yaw>0.26);
-    for(const [j,k] of ARKIT_NAMES.entries())if(/^(jaw|mouth)/.test(k))assert.equal(out[j],0);
+    if(t>5)for(const [j,k] of ARKIT_NAMES.entries())if(/^(jaw|mouth(?!Smile|Dimple))/.test(k))assert.equal(out[j],0);
   }
   assert.deepEqual(clips,[[7.4,'listen_nod'],[12.6,'listen_brow'],[17.8,'listen_nod']]);
   // 16 秒那条和同一时刻的普通分数重号，按重复消息丢弃，不算一个时机。
@@ -543,14 +562,16 @@ test('MaAI replaces the timer, de-duplicates candidates and alternates subtle ge
   assert.ok(Math.max(...pitches)-Math.min(...pitches)>0.035);
 });
 
-test('misaddressed, stale and invalid BC events cannot suppress the original rule',()=>{
+test('misaddressed, stale and invalid BC events cannot nod for her or silence the pause cue',()=>{
   for(const patch of [{room_id:'B'},{robot_id:'b'},{p_bc:NaN},{p_bc:1.5},{infer_ms:Infinity},
     {audio_end_ms:101400},{audio_end_ms:103200},{candidate:1}]){
     const a=new AliveEngine(0,()=>0.1);
     a.syncRealtime(live('ACTIVE',1,{speech_active:true}),0);
     a.step(0,settings);
     bc(a,2,patch);
-    assert.equal(a.step(2.01,settings).triggerClip,'nod');
+    assert.equal(a.step(2.01,settings).triggerClip,null);
+    a.observePause(2.3);
+    assert.equal(a.step(2.31,settings).triggerClip,'listen_nod');
   }
   for(const maai of [true,false]){
     const a=new AliveEngine(0,()=>0.1);
@@ -558,21 +579,26 @@ test('misaddressed, stale and invalid BC events cannot suppress the original rul
     a.step(0,settings);
     bc(a,1.91,{candidate:false});
     bc(a,1.92,{audio_end_ms:101900});
-    assert.equal(a.step(2,{...settings,maai}).triggerClip,maai?null:'nod');
-    if(maai)assert.equal(a.step(3.2,settings).triggerClip,'nod','silence or a disconnected sidecar falls back');
+    // One source of nods at a time: while MaAI is scoring, the server's pause is ignored.
+    a.observePause(1.99);
+    assert.equal(a.step(2,{...settings,maai}).triggerClip,maai?null:'listen_nod');
+    if(maai){
+      assert.equal(a.step(3.2,settings).triggerClip,null,'and an old pause is never made up for');
+      a.observePause(3.3);
+      assert.equal(a.step(3.31,settings).triggerClip,'listen_nod','silence or a disconnected sidecar falls back');
+    }
   }
 });
 
-test('MaAI never queues a missed gesture behind a touch, command, reply, playback or interruption',()=>{
-  const logged={touch:'not_listening',manual:'manual',cloud:'cloud',answer:'speaking',pending:'not_listening',
+test('MaAI never queues a missed gesture behind a command, reply, playback or interruption',()=>{
+  const logged={manual:'manual',cloud:'cloud',answer:'speaking',pending:'not_listening',
     paused:'not_listening',lag:'late',stop:'not_listening'};
-  for(const reason of ['touch','manual','cloud','answer','pending','paused','lag','stop']){
+  for(const reason of ['manual','cloud','answer','pending','paused','lag','stop']){
     const a=new AliveEngine(0,()=>0.1);
     const row=live('ACTIVE',1,{speech_active:true});
     a.syncRealtime(row,0);
     a.step(0,settings);
     bc(a,1.6);
-    if(reason==='touch')a.simulate('touch_head',1.61);
     if(reason==='pending')a.syncRealtime({...row,response_id:'reply'},1.61);
     if(reason==='paused')a.syncRealtime({...row,speech_output:{state:'idle',playback_state:'held'}},1.61);
     if(reason==='stop')a.syncRealtime({...row,speech_active:false},1.61);
@@ -600,7 +626,7 @@ test('a cue that never reached the listener is still logged with the reason',()=
 });
 
 test('the workbench says how the automatically started MaAI is doing until scores arrive',()=>{
-  assert.equal(maaiText({state:'loading'}),'正在加载模型 · 用原规则');
+  assert.equal(maaiText({state:'loading'}),'正在加载模型 · 按停顿点头');
   assert.match(maaiText({state:'retrying',reason:'x'}),/启动失败，会自动重试/);
   for(const none of [undefined,null,{state:'off'},{state:'unavailable'}])assert.match(maaiText(none),/没有自动启动/);
 });

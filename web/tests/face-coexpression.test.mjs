@@ -107,3 +107,22 @@ test('the same fields inside vision.perception face tracks work without the side
   assert.equal(parseVisionFace({type:'vision.perception',kind:'face',tracks:[]},5),undefined,'absence is judged by staleness');
   assert.equal(parseVisionFace({type:'vision.perception',kind:'gesture'},5),undefined);
 });
+
+test('clear changes in the other face are reported once each: a smile, a real laugh, distress, leaning in',()=>{
+  const face=(over={})=>parseFaceUser({type:'face_user',room_id:'r',robot_id:'a',faces:[{x:0.5,y:0.45,w:0.16,h:0.2,smile:0,...over}]},'r','a',0);
+  const watch=(change)=>{
+    const social=new CoExpression(),seen=[];
+    for(let i=0;i<8*60;i++){
+      const t=i/60;
+      if(i%4===0)social.ingest({...face(t>2?change(t):{}),at:t});
+      social.step(t,1/60,false);
+      seen.push(...social.takeEvents());
+    }
+    return seen;
+  };
+  assert.deepEqual(watch(()=>({smile:0.45})),['smile']);
+  assert.deepEqual(watch(()=>({smile:0.9,jaw_open:0.4})).filter(kind=>kind==='laugh'),['laugh']);
+  assert.deepEqual(watch(()=>({frown:0.5,brow_inner:0.6,brow_outer:0.1})),['sad']);
+  assert.deepEqual(watch(()=>({w:0.42,h:0.5})),['near'],'from across the table to right in front of her');
+  assert.deepEqual(watch(()=>({})),[]);
+});

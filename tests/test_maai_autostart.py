@@ -214,3 +214,25 @@ def test_workbench_reports_what_it_did_with_each_cue(tmp_path):
                            json={"view": "t1", "rows": rows}).status_code == 404
     kept = (tmp_path / "var/logs/maai/20261224/a-used.jsonl").read_text().splitlines()
     assert [json.loads(line) for line in kept] == [{"view": "t1", **row} for row in rows]
+
+
+def test_every_expression_decision_is_kept_without_any_dialogue(tmp_path):
+    runtime = HarborRuntime([RobotConfig("a", "roomA", "annie")], tmp_path / "var/runtime.db",
+                            logs_dir=tmp_path / "var/logs")
+    (tmp_path / "web/dist").mkdir(parents=True)
+    rows = [{"ts_ms": 1798101429286, "moment": "轻碰头脸", "phase": "rest",
+             "facts": ["轻碰头脸", "看见了", "一分钟内第 2 次"], "score": [0.08, 0.3, 0.3],
+             "pick": "浅笑.轻.03", "runner_up": "享受", "end": "演完"},
+            {"ts_ms": 1798101430286, "moment": "有人凑近", "phase": "speak", "facts": ["有人凑近"],
+             "score": [0.6, 0.05, 0.4], "skip": "离上一次太近"}]
+    with TestClient(create_app(runtime, tmp_path / "web/dist")) as client:
+        url = "/api/robots/a/face-preview/performances"
+        assert client.post(url, json={"view": "t1", "rows": rows}).json() == {"saved": 2}
+        for bad in ({**rows[0], "text": "你好"}, {**rows[0], "moment": "他说：今天真好，明天再来"},
+                    {**rows[0], "score": [2, 0, 0]}, {**rows[0], "phase": "sing"}):
+            assert client.post(url, json={"view": "t1", "rows": [bad]}).status_code == 422
+        assert client.post(url.replace("/a/", "/zz/"),
+                           json={"view": "t1", "rows": rows}).status_code == 404
+    kept, = (tmp_path / "var/logs/face").glob("*/a.jsonl")
+    assert [json.loads(line) for line in kept.read_text(encoding="utf-8").splitlines()] == [
+        {"view": "t1", **row} for row in rows]

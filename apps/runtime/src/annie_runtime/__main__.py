@@ -458,6 +458,7 @@ def main():
             "ANNIE_FACE_SEMANTIC_EMOTION_ENABLED",
             "1" if runtime_defaults.get("face_preview", {}).get("semantic_emotion", True) else "0") == "1",
         maai=maai_listener(root, runtime_defaults.get("maai", {}), os.environ, check=args.check),
+        logs_dir=root / "var/logs",
         tts_mixed_mode_enabled=os.environ.get("ANNIE_TTS_MIXED_MODE_ENABLED", "0") == "1",
         tts_voice=(
             provider_defaults["tts"]["qwen_audio"]["voice"]

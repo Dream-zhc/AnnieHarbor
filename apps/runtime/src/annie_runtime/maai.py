@@ -13,7 +13,6 @@ workbench, and tried again. Kept under var/logs:
 """
 
 import asyncio
-import json
 import logging
 import os
 import re
@@ -21,6 +20,8 @@ import signal
 import time
 from datetime import datetime
 from pathlib import Path
+
+from annie_runtime.jsonl_log import append_rows
 
 log = logging.getLogger(__name__)
 SCRIPT = "sidecars/annie-maai/start.sh"
@@ -156,12 +157,4 @@ class MaaiListener:
 
     def record_used(self, robot_id, rows):
         """What the workbench did with each cue; blocking file write, call it in a thread."""
-        folder = self.logs / "maai" / f"{self.now():%Y%m%d}"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            with (folder / f"{robot_id}-used.jsonl").open("a", encoding="utf-8") as file:
-                file.writelines(json.dumps(row, separators=(",", ":")) + "\n" for row in rows)
-        except OSError as exc:
-            log.warning("MaAI 采用记录写入失败 robot=%s error=%s", robot_id, exc)
-            return 0
-        return len(rows)
+        return append_rows(self.logs / "maai", f"{robot_id}-used", rows, now=self.now)

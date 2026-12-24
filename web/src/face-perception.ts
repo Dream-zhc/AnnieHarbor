@@ -71,6 +71,20 @@ export type AliveDirective={
   summary:string;
 };
 
+/** 一个 MaAI 时机最后怎样了：点头、抬眉，或者没做和原因。只给日志用，不影响动作。 */
+export type BackchannelUse={audio_end_ms:number;p:number;used?:'nod'|'brow';skip?:string};
+
+/** 主程序自动启动的 MaAI 现在怎样（/health 的 maai）。 */
+export type MaaiStatus={state:string;reason?:string|null;log?:string|null};
+const MAAI_STATES:Record<string,string>={
+  starting:'正在启动',loading:'正在加载模型',ready:'已启动，等麦克风声音',busy:'已在别处运行，等麦克风声音',
+  retrying:'启动失败，会自动重试',
+};
+/** 还没有收到分数时显示的状态；这时点头用原规则。 */
+export function maaiText(status?:MaaiStatus|null){
+  return (MAAI_STATES[status?.state??'']??'没有自动启动')+' · 用原规则';
+}
+
 const FACE_HOLD_S=10.0;        // reachy_alive: hold social gaze for 10 s in silence
 const FACE_SPEAK_HOLD_S=16.0;  // extended while user is speaking
 const LOST_FACE_GRACE_S=0.55; // 躲开一帧、转脸或遮挡时，先守住原视线
@@ -223,7 +237,8 @@ export class AliveEngine{
   private bcInferMs=0;
   private activityAt=-Infinity;
   private localAttention=false;
-  private bcCue:{at:number;score:number}|null=null;
+  private bcCue:{at:number;score:number;stamp:number}|null=null;
+  private bcUse:BackchannelUse|null=null;
   private bcGesture:PerceptionSnapshot['bcGesture']=null;
   private bcGestureAt=-Infinity;
   private lastTouchAt=-Infinity;
@@ -343,15 +358,22 @@ export class AliveEngine{
        typeof cost!=='number'||!Number.isFinite(cost)||cost<0||cost>250||
        typeof m.candidate!=='boolean')return;
     const delay=(wallMs-stamp)/1000;
-    if(delay< -0.1||delay>BC_CUE_TTL_S)return;
+    if(delay< -0.1||delay>BC_CUE_TTL_S){
+      if(m.candidate)this.bcUse={audio_end_ms:stamp,p:score,skip:'late'};
+      return;
+    }
     this.bcStamp=stamp;
     this.bcAt=now-Math.max(0,delay);
     this.bcInferMs=cost;
     if(m.activity===true)this.activityAt=this.bcAt;
-    if(m.candidate&&score>=0.36&&this.userSpeaking&&!this.simulated&&this.bcAt>=this.speechStartAt){
-      this.bcCue={at:this.bcAt,score};
+    if(m.candidate&&score>=0.36){
+      if(this.userSpeaking&&!this.simulated&&this.bcAt>=this.speechStartAt)this.bcCue={at:this.bcAt,score,stamp};
+      else this.bcUse={audio_end_ms:stamp,p:score,skip:'not_listening'};
     }
   }
+
+  /** 刚决定的那个时机，取走一次。 */
+  takeBackchannelUse(){const use=this.bcUse;this.bcUse=null;return use;}
 
   resetBackchannel(){
     this.bcCue=null;
@@ -501,6 +523,8 @@ export class AliveEngine{
     // 消耗一次。哪怕这一帧被触摸、指令、打断或播放占用，也不能稍后再做。
     const candidate=this.bcCue;
     this.bcCue=null;
+    const use=candidate&&{audio_end_ms:candidate.stamp,p:candidate.score};
+    if(use)this.bcUse={...use,skip:options.hasManual?'manual':options.hasCloud?'cloud':options.speaking?'speaking':'busy'};
     const focus=this.attention;
     const engaged=focus!=='rest';
     if(!engaged)this.faceUntil=this.faceSeenAt+FACE_HOLD_S;
@@ -594,16 +618,20 @@ export class AliveEngine{
       const listening=this.userSpeaking&&!this.response&&this.phase!=='playing'&&
         this.phase!=='processing'&&!this.readout?.response_id&&this.readout?.speech_output?.state!=='active'&&
         this.readout?.speech_output?.playback_state!=='held';
-      if(model){
-        if(listening&&candidate&&nowSec-candidate.at<=BC_CUE_TTL_S&&
-          candidate.at-this.speechStartAt>=1.25&&nowSec-this.lastListenNodAt>3.6){
+      if(candidate&&use){
+        const skip=!model?'off':!listening?'not_listening':nowSec-candidate.at>BC_CUE_TTL_S?'late':
+          candidate.at-this.speechStartAt<1.25?'too_early':nowSec-this.lastListenNodAt<=3.6?'too_soon':null;
+        if(skip)this.bcUse={...use,skip};
+        else{
           // 相邻的两次普通回应换成眉眼，避免长段叙述中反复做同样的点头。
           const repeated=this.bcGesture==='轻点头'&&nowSec-this.bcGestureAt<8;
           nod=candidate.score>=(repeated?0.60:0.43)?'listen_nod':'listen_brow';
           this.bcGesture=nod==='listen_nod'?'轻点头':'抬眉';
           this.bcGestureAt=this.lastListenNodAt=nowSec;
+          this.bcUse={...use,used:nod==='listen_nod'?'nod':'brow'};
         }
-      }else if(listening&&nowSec-this.speechStartAt>1.8&&nowSec-this.lastListenNodAt>LISTEN_NOD_GAP_S){
+      }
+      if(!model&&listening&&nowSec-this.speechStartAt>1.8&&nowSec-this.lastListenNodAt>LISTEN_NOD_GAP_S){
         this.lastListenNodAt=nowSec; // 每个机会只抽一次，不能在 60 fps 下每帧重试
         if(this.random()<0.65)nod='nod';
       }

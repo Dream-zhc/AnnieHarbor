@@ -8,7 +8,8 @@ import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,decodeFaceFrames,decodeFaceStop,emot
 import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,type Demeanor,DEMEANOR_MOUTH,DEMEANORS,
   EMOTION_ONSET_CLIPS,ExpressionLayer,FACE_COMMANDS,restrainMouth,restrainSpeechSmile,saveDemeanor,savedDemeanor,SOUND_ONSET_CLIPS,
   type SpeechCue,type TriggerSource} from './face-rig';
-import {AliveEngine,ATTENTION_LABELS,IDLE_LABELS,type IdleMood,type PerceptionSnapshot,type SimPerceptionEvent} from './face-perception';
+import {AliveEngine,ATTENTION_LABELS,type BackchannelUse,IDLE_LABELS,type IdleMood,type MaaiStatus,maaiText,type PerceptionSnapshot,
+  type SimPerceptionEvent} from './face-perception';
 import {usePodReadout} from './annie-state-pod';
 import {createFaceView,type FaceView} from './face-scene';
 import {isGlbModel,modelCredit,modelLabel,useAnnaLibrary,type Selection,type Avatar} from './local-avatar';
@@ -78,9 +79,9 @@ export function healthText(health:Health|null,now:number){
 
 type FaceConfig={idle_patrol?:boolean;perception_alive?:boolean;semantic_emotion?:boolean};
 
-export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,cloudEmotion=null,d3Ready,listeningSeq,
+export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,maaiStatus,cloudEmotion=null,d3Ready,listeningSeq,
   robotId,generation,statusRevision,energyPct}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
-  selection:{current:Selection};faceConfig?:FaceConfig;cloudEmotion?:string|null;
+  selection:{current:Selection};faceConfig?:FaceConfig;maaiStatus?:MaaiStatus;cloudEmotion?:string|null;
   d3Ready:boolean;listeningSeq:number|null;
   robotId:string;generation?:number;statusRevision:number;energyPct:number|null}){
   const {snapshot}=usePodReadout(robotId,generation,statusRevision);
@@ -177,7 +178,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     servoFrame:Float32Array;neckDeg:{yawDeg:number;pitchDeg:number;rollDeg:number};
     activeMood:string|null;activeSounds:string[];
     lastMoodBeatKey:string|null;lastMoodBeatAt:number;speaking:boolean;source:string|null;
-    social:CoExpression;inhaledKey:string|null}|null>(null);
+    social:CoExpression;inhaledKey:string|null;uses:BackchannelUse[]}|null>(null);
   if(!core.current){
     const startSec=performance.now()/1000;
     core.current={timeline:new FaceTimeline(),clock:new PlaybackClock(),
@@ -185,7 +186,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       alive:new AliveEngine(startSec),rooms:{},health:null,command:null,shown:new Float32Array(ARKIT_COUNT),
       servoFrame:new Float32Array(SERVO_COUNT),neckDeg:{yawDeg:0,pitchDeg:0,rollDeg:0},
       activeMood:null,activeSounds:[],lastMoodBeatKey:null,lastMoodBeatAt:-Infinity,speaking:false,source:null,
-      social:new CoExpression(),inhaledKey:null};
+      social:new CoExpression(),inhaledKey:null,uses:[]};
   }
 
   useEffect(()=>{
@@ -306,6 +307,12 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       const social=settings.current.perceptionOn?state.social.step(nowSec,dt,speaking):null;
       const head=state.layer.apply(base,nowSec,speaking,state.shown,amount,{...directive,reducedMotion:motion.matches},
         speech,social);
+      const use=state.alive.takeBackchannelUse();
+      if(use){
+        // 已经有点头在播时，动作层不会再叠一次。
+        if(use.used&&!state.layer.activeNames.includes('listen_'+use.used)){delete use.used;use.skip='nodding';}
+        state.uses.push(use);
+      }
       let mood:string|null=null;
       let sounds:string[]=[];
       if(settings.current.semanticOn){
@@ -444,6 +451,17 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     return ()=>{for(const subscription of subscriptions)subscription.close();};
   },[roomId,robotId,urls?.sam,urls?.voice,urls?.main,urls?.visualdata,urls?.visualllm]);
 
+  // MaAI 每个时机最后做没做，交给主程序和分数存在一起，之后调门槛有据可查。
+  useEffect(()=>{
+    const view=Math.random().toString(36).slice(2,10)||'0';
+    const send=()=>{
+      const rows=core.current!.uses.splice(0).slice(-50);
+      if(rows.length)void api(robotPath(robotId)+'/face-preview/backchannel','POST',{view,rows}).catch(()=>{});
+    };
+    const timer=window.setInterval(send,2000);
+    return ()=>{window.clearInterval(timer);send();};
+  },[robotId]);
+
   useEffect(()=>{
     const timer=window.setInterval(()=>{
       const state=core.current!;
@@ -511,7 +529,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const mood=view?.alive.idleMood;
   const bcMs=view?.alive.bcInferMs;
   const bcLabel=!perceptionOn?'感知已关闭':!maai?'原有规则':view?.alive.simulated?'模拟使用原规则':
-    bcMs==null?'无模型数据 · 原规则':(view?.alive.bcGesture??'模型在线')+' · '+Math.round(bcMs)+' ms';
+    bcMs==null?maaiText(maaiStatus):(view?.alive.bcGesture??'模型在线')+' · '+Math.round(bcMs)+' ms';
   const angleText=personAngle===null?'实时感知':personAngle===0?'正面':(personAngle<0?'左':'右')+Math.abs(personAngle)+'°';
   const simDisabled=!loaded||!perceptionOn;
   const playingDemo=view?.previewKind==='showcase'||view?.previewKind==='motion'||view?.previewKind==='performance';
@@ -649,7 +667,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       <div className="face-focus-title face-bc">
         <label><input type="checkbox" checked={maai} disabled={!perceptionOn}
           onChange={event=>setMaai(event.target.checked)}/>MaAI 中文倾听</label>
-        <span title="只调节点头和抬眉时机。毫秒数为最近一次模型推理耗时。勾选后有数据才生效。"
+        <span title={['随主程序自动启动，只调节点头和抬眉时机。毫秒数为最近一次模型推理耗时。',
+          maaiStatus?.reason&&'原因：'+maaiStatus.reason,maaiStatus?.log&&'日志：'+maaiStatus.log].filter(Boolean).join('\n')}
           className={maai&&perceptionOn&&bcMs!=null?'face-focus-angle':''}>{bcLabel}</span>
       </div>
       <div className="face-focus-title face-bc" title="只在真实倾听时，请在线 D3 判断当前稳定转写。仅在本页做表情，不出声或下发动作。">

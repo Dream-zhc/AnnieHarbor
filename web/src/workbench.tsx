@@ -954,7 +954,7 @@ export function Workbench(){
       <div className={'chat-layout cockpit-layout '+(historyOpen?'history-open':'history-closed')}>
         {faceOpen?<Suspense fallback={<div role="status">加载表情预览…</div>}><FacePreview key={'face:'+robotId+'\u0000'+(route?.room_id??'')+'\u0000'+(session?.generation??'none')}
           roomId={route?.room_id} urls={route?.urls} selection={faceFiles}
-          faceConfig={health?.face_preview}
+          faceConfig={health?.face_preview} maaiStatus={health?.maai}
           d3Ready={!!realtime?.decision?.d3?.ready}
           listeningSeq={asrStage==='speech'?listeningSeq:null}
           energyPct={innerLife.energyPct}

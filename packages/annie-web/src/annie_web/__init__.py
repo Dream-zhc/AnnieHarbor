@@ -23,6 +23,22 @@ class ListeningPreviewInput(BaseModel):
     generation: int = Field(ge=0)
 
 
+class BackchannelUse(BaseModel):
+    """One MaAI cue and what the 3D preview did with it."""
+
+    model_config = ConfigDict(extra="forbid")
+    audio_end_ms: int = Field(gt=0)
+    p: float = Field(ge=0, le=1)
+    used: str | None = Field(default=None, pattern="^(nod|brow)$")
+    skip: str | None = Field(default=None, pattern="^[a-z_]{1,24}$")
+
+
+class BackchannelUseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    view: str = Field(pattern="^[a-z0-9]{1,16}$")  # which open preview: two tabs each report
+    rows: list[BackchannelUse] = Field(min_length=1, max_length=50)
+
+
 class TurnInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=2000)
@@ -460,6 +476,16 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
         if not client:
             return {"status": "offline"}
         return await client.preview_listening_expression(body.seq, body.generation)
+
+    @app.post("/api/robots/{robot_id}/face-preview/backchannel")
+    async def backchannel_used(robot_id: str, body: BackchannelUseInput):
+        """Kept beside the MaAI scores: which cues became a nod, and why the others did not."""
+        require_robot(robot_id)
+        maai = getattr(runtime, "maai", None)
+        if maai is None:
+            return {"saved": 0}
+        rows = [{"view": body.view, **row.model_dump(exclude_none=True)} for row in body.rows]
+        return {"saved": await asyncio.to_thread(maai.record_used, robot_id, rows)}
 
     @app.get("/api/robots/{robot_id}/diagnostics")
     async def realtime_diagnostics(robot_id: str):

@@ -22,6 +22,7 @@ from annie_brain.persona import load_personas
 from annie_web import create_app
 
 from annie_runtime import HarborRuntime
+from annie_runtime.maai import MaaiListener
 
 # Physical scripts runnable without .env. Every motion users can name in
 # dialogue (decision_policy._MOTION_NAMES) is here: 摇头/往上看 were missing.
@@ -258,6 +259,14 @@ def memory_options(memory: dict, provider: dict, llm: dict, environ) -> dict:
     }
 
 
+def maai_listener(root: Path, maai: dict, environ, *, check=False) -> MaaiListener:
+    """MaAI starts with the runtime: runtime_defaults [maai], ANNIE_MAAI_ENABLED=0/1 overrides.
+
+    ``--check`` only prints health and leaves, so it never starts it."""
+    enabled = environ.get("ANNIE_MAAI_ENABLED", "1" if maai.get("enabled", False) else "0") == "1"
+    return MaaiListener(root, autostart=enabled and not check)
+
+
 def livekit_room_env(robot_id):
     """The .env key naming a robot's LiveKit room."""
     return "ANNIE_EXHIBIT_LIVEKIT_ROOM_" + "".join(
@@ -448,6 +457,7 @@ def main():
         face_semantic_emotion_enabled=os.environ.get(
             "ANNIE_FACE_SEMANTIC_EMOTION_ENABLED",
             "1" if runtime_defaults.get("face_preview", {}).get("semantic_emotion", True) else "0") == "1",
+        maai=maai_listener(root, runtime_defaults.get("maai", {}), os.environ, check=args.check),
         tts_mixed_mode_enabled=os.environ.get("ANNIE_TTS_MIXED_MODE_ENABLED", "0") == "1",
         tts_voice=(
             provider_defaults["tts"]["qwen_audio"]["voice"]

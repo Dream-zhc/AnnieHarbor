@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES} from '../src/face-frames.ts';
-import {AliveEngine,parseRoomPerception,positionTextToAngles} from '../src/face-perception.ts';
+import {AliveEngine,parseRoomPerception,positionTextToAngles,maaiText} from '../src/face-perception.ts';
 import {ExpressionLayer} from '../src/face-rig.ts';
 
 test('parseRoomPerception normalizes real visualllm, touch, radar, gas, face and gesture packets',()=>{
@@ -517,7 +517,7 @@ test('local activity only leads the 3D listener inside an open window and never 
 
 test('MaAI replaces the timer, de-duplicates candidates and alternates subtle gestures on the same story',()=>{
   const a=new AliveEngine(0,()=>0.1),layer=new ExpressionLayer(0,()=>0.5);
-  const base=new Float32Array(ARKIT_COUNT),out=base.slice(),clips=[];
+  const base=new Float32Array(ARKIT_COUNT),out=base.slice(),clips=[],uses=[];
   const pitches=[];
   for(let i=0;i<=18*60;i++){
     const t=i/60;
@@ -529,12 +529,17 @@ test('MaAI replaces the timer, de-duplicates candidates and alternates subtle ge
     }
     const d=a.step(t,{...settings,previewYaw:0.31});
     if(d.triggerClip)clips.push([t,d.triggerClip]);
+    const use=a.takeBackchannelUse();
+    if(use)uses.push([(use.audio_end_ms-100000)/1000,use.used??use.skip,use.p]);
     const pose=layer.apply(base,t,false,out,1,d);
     if(t>=7.3&&t<=8.3)pitches.push(pose.pitch);
     if(t>2)assert.ok(pose.yaw>0.26);
     for(const [j,k] of ARKIT_NAMES.entries())if(/^(jaw|mouth)/.test(k))assert.equal(out[j],0);
   }
   assert.deepEqual(clips,[[7.4,'listen_nod'],[12.6,'listen_brow'],[17.8,'listen_nod']]);
+  // 16 秒那条和同一时刻的普通分数重号，按重复消息丢弃，不算一个时机。
+  assert.deepEqual(uses,[[7.4,'nod',0.47],[9.6,'too_soon',0.47],[12.6,'brow',0.47],[17.8,'nod',0.47]],
+    'the log says what became of every cue');
   assert.ok(Math.max(...pitches)-Math.min(...pitches)>0.035);
 });
 
@@ -559,6 +564,8 @@ test('misaddressed, stale and invalid BC events cannot suppress the original rul
 });
 
 test('MaAI never queues a missed gesture behind a touch, command, reply, playback or interruption',()=>{
+  const logged={touch:'not_listening',manual:'manual',cloud:'cloud',answer:'speaking',pending:'not_listening',
+    paused:'not_listening',lag:'late',stop:'not_listening'};
   for(const reason of ['touch','manual','cloud','answer','pending','paused','lag','stop']){
     const a=new AliveEngine(0,()=>0.1);
     const row=live('ACTIVE',1,{speech_active:true});
@@ -572,7 +579,28 @@ test('MaAI never queues a missed gesture behind a touch, command, reply, playbac
     const d=a.step(reason==='lag'?2:1.62,{...settings,hasManual:reason==='manual',
       hasCloud:reason==='cloud',speaking:reason==='answer'});
     assert.equal(d.triggerClip,null,reason);
+    assert.equal(a.takeBackchannelUse()?.skip,logged[reason],reason);
     a.syncRealtime(row,2.1);
     assert.equal(a.step(2.11,settings).triggerClip,null,reason);
   }
+});
+
+test('a cue that never reached the listener is still logged with the reason',()=>{
+  const a=new AliveEngine(0,()=>0.1);
+  a.syncRealtime(live('ACTIVE',1),0);
+  a.step(0,settings);
+  bc(a,1,{candidate:false});
+  assert.equal(a.takeBackchannelUse(),null,'plain scores are not cues');
+  bc(a,1.2);
+  assert.deepEqual(a.takeBackchannelUse(),{audio_end_ms:101200,p:0.47,skip:'not_listening'});
+  assert.equal(a.takeBackchannelUse(),null);
+  a.observeBackchannel({type:'face_backchannel',robot_id:'a',room_id:'A',audio_end_ms:102000,p_bc:0.5,infer_ms:9,
+    candidate:true},'A','a',2,102500);
+  assert.equal(a.takeBackchannelUse().skip,'late');
+});
+
+test('the workbench says how the automatically started MaAI is doing until scores arrive',()=>{
+  assert.equal(maaiText({state:'loading'}),'正在加载模型 · 用原规则');
+  assert.match(maaiText({state:'retrying',reason:'x'}),/启动失败，会自动重试/);
+  for(const none of [undefined,null,{state:'off'},{state:'unavailable'}])assert.match(maaiText(none),/没有自动启动/);
 });

@@ -161,3 +161,12 @@ enabled = false
 idle_patrol = true
 perception_alive = true
 semantic_emotion = true
+
+[maai]
+# MaAI 中文倾听（什么时候该点头、抬眉）随主程序自动启动（2026-12-24 用户要求），不用再单独开一个终端。
+# 独立进程、独立依赖：只读各房间麦克风，把时机发到同房间 reb_sam；起不来不影响对话，会自动重试，
+# 状态见工作台“表情预览 → 感知与待机”和 /health 的 maai。第一次启动要下载依赖和模型。
+# 日志都在 var/logs：maai-<启动时间>.log（启动、报错）、maai/<日期>/<机器人>.jsonl（有人说话时每 0.1 秒的分数）、
+# maai/<日期>/<机器人>-used.jsonl（每个时机她点了头、抬了眉，还是没做、为什么）。只有数字，没有声音和文字。
+# 已手动运行 sidecars/annie-maai/start.sh 时不会重复启动。.env 的 ANNIE_MAAI_ENABLED=0/1 覆盖本项。
+enabled = true

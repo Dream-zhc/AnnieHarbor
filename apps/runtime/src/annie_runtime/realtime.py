@@ -352,8 +352,8 @@ def asked_to_confirm_forget(reply):
     return bool(FORGET_ASKED.search(reply or "") and re.search(r"[吗么嘛？?]", reply))
 
 
-LATENCY_LOG_EVENTS = frozenset({"turn.done", "tts.first_published", "tts.playback.started",
-                                "tool.result", "tool.followup"})
+LATENCY_LOG_EVENTS = frozenset({"turn.done", "tts.first_published", "tts.voice_started",
+                                "tts.playback.started", "tool.result", "tool.followup"})
 BEIJING = timezone(timedelta(hours=8))
 WEEKDAYS = "一二三四五六日"
 
@@ -1131,6 +1131,10 @@ class RealtimeRobot:
             return
         if kind == "tool.followup":
             logger.info("tool_followup robot=%s turn=%s response_create=1", robot, self.turn_id)
+            return
+        if kind == "tts.voice_started":
+            logger.info("tts_lead_silence robot=%s turn=%s lead_silence_ms=%s voice=%s", robot,
+                        fields.get("turn_id"), fields.get("lead_silence_ms"), fields.get("voice"))
             return
         snap = self._timeline_snapshot(fields.get("turn_id")) if fields.get("turn_id") else None
         if snap is None:

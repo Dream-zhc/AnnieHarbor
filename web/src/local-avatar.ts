@@ -11,8 +11,15 @@ const ARKIT_MODELS:Record<string,{label:string;credit:string;title:string}>={
     title:'仅限非商业用途'},
   'avaturn.glb':{label:'Avaturn 写实（非商用）',credit:'模型　Avaturn · TalkingHead 示例（非商用）',
     title:'仅限非商业用途'},
+  'Firefly.vrm':{label:'流萤 · 完美面捕（本机研究）',credit:'模型　流萤 52 面捕 · 神帝宇/阿卡阿卡啊卡卡卡 · 版权 miHoYo',
+    title:'模之屋配布：禁止商用、禁止二次配布；仅本机研究'},
+  'Sherry.vrm':{label:'橘雪莉 · ARKit（本机研究）',credit:'模型　橘雪莉 · CK-迭代型',
+    title:'模之屋配布：禁止商用、禁止二次配布、禁止修改；仅本机研究'},
+  'Ema.pmx':{label:'樱羽艾玛 · ARKit（本机研究）',credit:'模型　樱羽艾玛 · SisyPhe_0w0 / PMX 转换 桔橙_',
+    title:'模之屋配布：禁止商用、禁止二次配布；仅本机研究'},
 };
-const LOCAL_MODELS=['anna.pmx','anna_二阶段.pmx',HAKU,...Object.keys(ARKIT_MODELS),'BlueMaid-Lite.glb'];
+const LOCAL_MODELS=['Firefly.vrm','anna.pmx','anna_二阶段.pmx',HAKU,
+  ...Object.keys(ARKIT_MODELS).filter(name=>name!=='Firefly.vrm'),'BlueMaid-Lite.glb'];
 export type Avatar=File|string|null;
 export type Selection={files:File[];model:Avatar;chosen?:boolean};
 export const modelName=(model:Avatar)=>typeof model==='string'?model:model?.name??'';
@@ -58,7 +65,7 @@ export function useAnnaLibrary(){
 /** `model`: the local model whose textures/ (or spa/) folder holds `path`. */
 export async function localFile(path:string,signal:AbortSignal,model?:string){
   const relative=path.replaceAll('\\','/');
-  const texture=/^(textures|spa)\/([^/:]+\.(?:png|jpe?g))$/i.exec(relative);
+  const texture=/^(textures?|spa)\/([^/:]+\.(?:png|jpe?g))$/i.exec(relative);
   if(!LOCAL_MODELS.includes(relative)&&!texture)throw Error('模型引用的资源不在允许的本机模型目录内');
   const name=relative.split('/').at(-1)!;
   const query=texture&&model?'?'+new URLSearchParams({model,folder:texture[1]}):'';

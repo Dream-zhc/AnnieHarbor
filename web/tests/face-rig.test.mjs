@@ -233,8 +233,9 @@ test('physiological blinks vary naturally in timing, depth and L/R micro-asymmet
     const ex=out[ARKIT_INDEX.eyeLookOutLeft]-out[ARKIT_INDEX.eyeLookInLeft];
     minEyeX=Math.min(minEyeX,ex);maxEyeX=Math.max(maxEyeX,ex);
   }
-  assert.ok(maxEyeX-minEyeX>0.015&&maxEyeX-minEyeX<0.15,
-    `steady gaze includes subtle microsaccades (span=${(maxEyeX-minEyeX).toFixed(3)})`);
+  // Watching a face: small saccades between the eyes and mouth (about ±0.045) plus microsaccades, never big swings.
+  assert.ok(maxEyeX-minEyeX>0.05&&maxEyeX-minEyeX<0.2,
+    `steady gaze scans the face with small saccades (span=${(maxEyeX-minEyeX).toFixed(3)})`);
 
   // Gaze-shift blink + downward/upward eyelid-gaze coupling.
   const gLayer=new ExpressionLayer(0,()=>0.4,{idlePatrol:false});
@@ -252,7 +253,7 @@ test('physiological blinks vary naturally in timing, depth and L/R micro-asymmet
   const lookRight={layer:'social_gaze',attention:'listen',gazeTarget:{yaw:-0.45,pitch:0,roll:0}};
   let firedGazeBlink=false;
   for(let i=1;i<=12;i++){
-    gLayer.apply(base,1.1+i/60,false,out,1,lookRight);
+    gLayer.apply(base,1.6+i/60,false,out,1,lookRight);  // past the cooldown of the blink the look-up jump may evoke
     if(gLayer.activeNames.some(n=>n.includes('blink')))firedGazeBlink=true;
   }
   assert.ok(firedGazeBlink,'sharp gaze/head shift naturally evokes a gaze-shift blink');

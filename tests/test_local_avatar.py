@@ -109,3 +109,24 @@ def test_arkit_models_listed_and_vrm_served_as_gltf(tmp_path):
     assert res.content == b"glTF" and res.headers["content-type"].startswith("model/gltf-binary")
     assert local.get("/api/local-avatar/asset/brunette.glb").status_code == 404
     assert local.get("/api/local-avatar/asset/%E6%9D%A5%E6%BA%90%E4%B8%8E%E8%AE%B8%E5%8F%AF.txt").status_code == 404
+
+
+def test_ema_pmx_serves_only_png_diffuse_maps_from_its_texture_folder(tmp_path):
+    base = tmp_path / "sidecars" / "樱羽艾玛"
+    (base / "Texture").mkdir(parents=True)
+    (base / "Sphere").mkdir()
+    (base / "Ema.pmx").write_bytes(b"ema")
+    (base / "Texture" / "basecoloremma_head_texture.png").write_bytes(b"png")
+    (base / "Sphere" / "hair.png").write_bytes(b"sphere")
+    (base / "来源与许可.txt").write_text("licence")
+    app = FastAPI()
+    app.include_router(avatar_router(tmp_path))
+    local = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 43214))
+    asset = "/api/local-avatar/asset/"
+    assert local.get("/api/local-avatar/models").json() == ["Ema.pmx"]
+    assert local.get(asset + "Ema.pmx").content == b"ema"
+    assert local.get(asset + "basecoloremma_head_texture.png?model=Ema.pmx&folder=Texture").content == b"png"
+    for denied in ("hair.png?model=Ema.pmx&folder=Sphere", "basecoloremma_head_texture.png?model=Ema.pmx",
+                   "%E6%9D%A5%E6%BA%90%E4%B8%8E%E8%AE%B8%E5%8F%AF.txt?model=Ema.pmx&folder=Texture",
+                   "basecoloremma_head_texture.png?model=anna.pmx&folder=Texture"):
+        assert local.get(asset + denied).status_code == 404, denied

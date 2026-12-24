@@ -60,6 +60,7 @@ export type AliveDirective={
   layer:AliveLayer;
   attention:Attention;
   attentionAge:number;
+  arrivalAge?:number;
   wakeAge:number;
   idleMood:IdleMood|null;
   response:{kind:ReflexKind|'passer';age:number}|null;
@@ -237,6 +238,7 @@ export class AliveEngine{
   private lastStepAt:number;
   private lastLayer:AliveLayer='idle';
   private lastSummary='安静待机';
+  private tiltSide=1;
 
   constructor(nowSec=0,random=Math.random){
     this.random=random;
@@ -317,6 +319,7 @@ export class AliveEngine{
     if(next!==this.attention){
       this.attention=next;
       this.attentionAt=now;
+      this.tiltSide=this.random()<0.65?1:-1;
     }
     const listening=next==='listen'&&(hearing||this.simulatedSpeech);
     if(listening&&!this.userSpeaking)this.speechStartAt=now;
@@ -521,8 +524,10 @@ export class AliveEngine{
       yaw:faceFresh?yaw:0,
       pitch:(faceFresh?pitch:0)+(focus==='wake'?-0.055:focus==='listen'?-0.024:
         focus==='think'?0.036:focus==='followup'?-0.025*(1-relax):0),
-      roll:focus==='listen'?0.072:focus==='think'?-0.046:focus==='wake'?0.034:
-        (faceFresh?yaw*0.12:0)*(1-relax),
+      // 倾听、想、刚被叫醒时的歪头：每次进入时选一边，多半是习惯的那边，不总歪向同一侧。
+      roll:focus==='listen'||focus==='think'||focus==='wake'
+        ?(focus==='listen'?0.072:focus==='think'?-0.046:0.034)*this.tiltSide
+        :(faceFresh?yaw*0.12:0)*(1-relax),
     }:null;
     if(engaged||options.hasCloud||options.hasManual){
       this.lastInteractionAt=nowSec;
@@ -604,7 +609,9 @@ export class AliveEngine{
       }
       const label=engaged?ATTENTION_LABELS[focus]:'';
       const summary=alert?'听到动静':faceFresh?(label?label+' · ':'')+'注视 '+(preview===null?this.faceLabel:'模拟人物'):label;
-      return this.emit('social_gaze',gaze,nod,null,summary);
+      const directive=this.emit('social_gaze',gaze,nod,null,summary);
+      if(faceFresh&&!engaged&&!alert)directive.arrivalAge=nowSec-this.noticedAt;
+      return directive;
     }
 
     // 6. Idle alive patrol + organic spontaneous micro-behaviors (IdleManager)
@@ -613,7 +620,7 @@ export class AliveEngine{
       if(nowSec>=this.nextSpontaneousAt){
         const pool=this.idleMood==='sleepy'
           ?['yawn','double_blink','tilt_left','glance_up']
-          :['tilt_left','tilt_right','double_blink','glance_left','glance_right','brow_flash'];
+          :['tilt_left','tilt_right','double_blink','glance_left','glance_right'];  // 没人时不挑眉打招呼
         clip=pool[Math.floor(this.random()*pool.length)]??'double_blink';
         this.nextSpontaneousAt=nowSec+SPONTANEOUS_MIN_S+this.random()*(SPONTANEOUS_MAX_S-SPONTANEOUS_MIN_S);
       }

@@ -4,6 +4,7 @@ import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES} from '../src/face-frames.ts';
 import {ANCHOR_SITES} from '../src/actuator-protocol.ts';
 import {
   arkitMorphIndex,
+  arkitMouthGains,
   isArkitRig,
   BLUEMAID_ANCHORS_LOCAL,
   buildGlbModelActions,
@@ -73,4 +74,17 @@ test('ARKit-named morphs are recognised across naming styles and decide the dire
   assert.equal(isArkitRig(['aa','ih','ou','ee','oh','blinkLeft','blinkRight']),false);
   assert.equal(isArkitRig([...ARKIT_NAMES,'viseme_aa']),true);
   assert.equal(isArkitRig(ARKIT_NAMES.slice(0,30)),false);
+});
+
+test('weak mouth shapes are boosted to the reference, with closure scaled together with the jaw',()=>{
+  const strong=arkitMouthGains(0.21,0.1);
+  assert.ok(strong.every(gain=>gain===1));
+  const weak=arkitMouthGains(0.12,0.04);
+  assert.ok(Math.abs(weak[ARKIT_INDEX.jawOpen]-0.19/0.12)<1e-6);
+  assert.equal(weak[ARKIT_INDEX.mouthClose],weak[ARKIT_INDEX.jawOpen]);
+  assert.equal(weak[ARKIT_INDEX.mouthFunnel],weak[ARKIT_INDEX.mouthPucker]);
+  assert.ok(Math.abs(weak[ARKIT_INDEX.mouthFunnel]-1.7)<1e-6);
+  assert.equal(weak[ARKIT_INDEX.eyeBlinkLeft],1);
+  assert.equal(weak[ARKIT_INDEX.mouthSmileLeft],1);
+  assert.ok(arkitMouthGains(0,0).every(gain=>gain===1));
 });

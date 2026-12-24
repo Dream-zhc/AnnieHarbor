@@ -24,7 +24,7 @@ import {
   type ServoSpec,
 } from './actuator-protocol';
 import {ARKIT_COUNT,FaceTimeline,PlaybackClock,decodeFaceFrames,decodeFaceStop} from './face-frames';
-import {ACTION_CLIPS,CONTROL_MODE_LABELS,DEMEANOR_KEY,DEMEANOR_MOUTH,ExpressionLayer,restrainMouth,savedDemeanor,
+import {ACTION_CLIPS,CONTROL_MODE_LABELS,DEMEANOR_KEY,DEMEANOR_MOUTH,ExpressionLayer,restrainMouth,restrainSpeechSmile,savedDemeanor,
   type ControlMode,type HeadPose,type SpeechCue} from './face-rig';
 import {connectRoomChannel,subscribeRoom,type RoomChannelClient,type RoomState} from './face-room';
 import {createFaceView,type FaceView,type ProjectedAnchor} from './face-scene';
@@ -471,11 +471,15 @@ export function ServoMonitorPage(){
           // 没开工作台时自己驱动，神态和工作台记住的选择一致。
           const style=demeanorRef.current;
           core.layer.setDemeanor(style);
-          if(speaking)restrainMouth(core.base,DEMEANOR_MOUTH[style]);
+          if(speaking){
+            restrainMouth(core.base,DEMEANOR_MOUTH[style]);
+            restrainSpeechSmile(core.base,style,core.timeline.semanticEmotion);
+          }
           const ahead=speaking&&played!==null?core.timeline.lookahead(played):null;
           const speech:SpeechCue|undefined=key?{silentAhead:ahead?.silentS??0,
             until:ahead?.until??(core.timeline.final&&core.timeline.stoppedAt===null?'end':'unknown'),
-            interrupted:core.timeline.stoppedAt!==null,mood:core.timeline.semanticEmotion}:undefined;
+            interrupted:core.timeline.stoppedAt!==null,mood:core.timeline.semanticEmotion,
+            accents:ahead&&played!==null?core.timeline.accents(played):undefined}:undefined;
           head=core.layer.apply(core.base,nowSec,speaking,core.shown,1.15,undefined,speech);
           mode=core.layer.mode;
         }
@@ -509,7 +513,8 @@ export function ServoMonitorPage(){
             });
           }
         }
-        view.update(core.shown,displayHead);
+        const breath=hasFreshMirror?core.mirror?.breath:core.layer.breathLift;
+        view.update(core.shown,displayHead,1,Number.isFinite(breath)?breath:0);
         view.render();
 
         // Sample 30 Hz dual-track curves

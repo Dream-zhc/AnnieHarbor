@@ -6,7 +6,7 @@ import {api,robotPath} from './api';
 import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,decodeFaceFrames,decodeFaceStop,emotionText,FaceTimeline,
   PlaybackClock,semanticEmotionText,streamKey,TTS_RATE} from './face-frames';
 import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,type Demeanor,DEMEANOR_MOUTH,DEMEANORS,
-  EMOTION_ONSET_CLIPS,ExpressionLayer,FACE_COMMANDS,restrainMouth,saveDemeanor,savedDemeanor,SOUND_ONSET_CLIPS,
+  EMOTION_ONSET_CLIPS,ExpressionLayer,FACE_COMMANDS,restrainMouth,restrainSpeechSmile,saveDemeanor,savedDemeanor,SOUND_ONSET_CLIPS,
   type SpeechCue,type TriggerSource} from './face-rig';
 import {AliveEngine,ATTENTION_LABELS,IDLE_LABELS,type IdleMood,type PerceptionSnapshot,type SimPerceptionEvent} from './face-perception';
 import {usePodReadout} from './annie-state-pod';
@@ -18,10 +18,12 @@ import {formatServoValue,sampleVirtualServos,SERVO_COUNT} from './face-servos';
 import {headPoseToProtocolDeg} from './actuator-protocol';
 import {createWorkbenchServoPublisher,servoMonitorUrl} from './servo-bridge';
 import {subscribeRoom,type RoomState} from './face-room';
+import {CoExpression,parseFaceUser,parseVisionFace,type CoExpressionReadout} from './face-coexpression';
 import {auditionCursor,AuditionJaw,liveAudition} from './audition-cursor';
 import {readHeadMotion,type HeadMotion} from './face-motion';
 import {CURATED_MOTIONS,getPoolMotion,MOTION_POOL_LABELS,type MotionPoolKey,
   pickAnyPoolMotion} from './face-motion-pool';
+import {GNM_SAMPLE_CLIP} from './face-gnm-clip';
 import './face-preview.css';
 
 const RECEIPT_WAIT_MS=600;  // the speaker starts ~0.2 s after the first PCM; wait for its cursor first
@@ -52,8 +54,16 @@ type View={speaking:boolean;source:string|null;frames:number;late:number;latency
   mode:ControlMode;servos:number[];activeModel:string[];alive:PerceptionSnapshot;
   previewLabel:string|null;previewKind:ExpressionLayer['previewKind'];poolLabel:string|null;
   top:{name:string;value:number}[];command:{label:string;from:string;at:number}|null;
-  emotion:Record<string,number>|null;semanticMood:string|null;semanticSounds:string[]};
+  emotion:Record<string,number>|null;semanticMood:string|null;semanticSounds:string[];social:CoExpressionReadout};
 type ActionTab='general'|ModelActionGroup;
+
+/** 视觉旁路看到的对方表情和她的回应，例：对方笑 42%（预判 60%）· 一起笑 · 0.8 米。 */
+export function socialText(social:CoExpressionReadout){
+  const state={none:'',watching:'',co_smile:' · 一起笑',concern:' · 关切',nod:' · 回应点头'}[social.state];
+  const smile=social.smile>=0.05?`对方笑 ${Math.round(social.smile*100)}%`+
+    (social.predicted>social.smile+0.08?`（预判 ${Math.round(social.predicted*100)}%）`:''):'对方表情平静';
+  return smile+state+(social.distance?` · ${social.distance.toFixed(1)} 米`:'');
+}
 
 export function healthText(health:Health|null,now:number){
   if(!health||now-health.at>HEALTH_STALE_MS)return {text:'表情服务未接入',tone:'bad',
@@ -166,14 +176,16 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     rooms:Record<string,RoomState>;health:Health|null;command:View['command'];shown:Float32Array;
     servoFrame:Float32Array;neckDeg:{yawDeg:number;pitchDeg:number;rollDeg:number};
     activeMood:string|null;activeSounds:string[];
-    lastMoodBeatKey:string|null;lastMoodBeatAt:number;speaking:boolean;source:string|null}|null>(null);
+    lastMoodBeatKey:string|null;lastMoodBeatAt:number;speaking:boolean;source:string|null;
+    social:CoExpression;inhaledKey:string|null}|null>(null);
   if(!core.current){
     const startSec=performance.now()/1000;
     core.current={timeline:new FaceTimeline(),clock:new PlaybackClock(),
       layer:new ExpressionLayer(startSec,Math.random,{idlePatrol:idlePatrolDefault,demeanor}),
       alive:new AliveEngine(startSec),rooms:{},health:null,command:null,shown:new Float32Array(ARKIT_COUNT),
       servoFrame:new Float32Array(SERVO_COUNT),neckDeg:{yawDeg:0,pitchDeg:0,rollDeg:0},
-      activeMood:null,activeSounds:[],lastMoodBeatKey:null,lastMoodBeatAt:-Infinity,speaking:false,source:null};
+      activeMood:null,activeSounds:[],lastMoodBeatKey:null,lastMoodBeatAt:-Infinity,speaking:false,source:null,
+      social:new CoExpression(),inhaledKey:null};
   }
 
   useEffect(()=>{
@@ -190,7 +202,6 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
 
   useEffect(()=>{
     core.current!.layer.setDemeanor(demeanor);
-    saveDemeanor(demeanor);
   },[demeanor]);
 
   useEffect(()=>{
@@ -255,14 +266,24 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         }
       }
       const style=settings.current.demeanor;
-      if(speaking)restrainMouth(sample,DEMEANOR_MOUTH[style]);
+      if(speaking){
+        restrainMouth(sample,DEMEANOR_MOUTH[style]);
+        if(source!=='audition_jaw')restrainSpeechSmile(sample,style,timeline.semanticEmotion??settings.current.cloudEmotion??null);
+      }
       // 往后看表情帧：句间停顿有多长、这段是说完了还是被打断、这句的语义情绪，交给动作层安排神态。
       let speech:SpeechCue|undefined;
       if(key&&key===timeline.key){
         const ahead=speaking&&cursor!==null&&source!=='audition_jaw'?timeline.lookahead(cursor):null;
         speech={silentAhead:ahead?.silentS??0,
           until:ahead?.until??(timeline.final&&timeline.stoppedAt===null?'end':'unknown'),
-          interrupted:timeline.stoppedAt!==null,mood:timeline.semanticEmotion??settings.current.cloudEmotion??null};
+          interrupted:timeline.stoppedAt!==null,mood:timeline.semanticEmotion??settings.current.cloudEmotion??null,
+          accents:ahead&&cursor!==null?timeline.accents(cursor):undefined};
+      }
+      // 回复的表情帧到了、声音还没开始播：先吸一口气准备开口（每段回复一次）。
+      if(!speaking&&key&&key===timeline.key&&timeline.firstArrival!==null&&timeline.stoppedAt===null&&
+        cursor===null&&state.inhaledKey!==key){
+        state.inhaledKey=key;
+        state.layer.trigger('inhale',now/1000,1,'auto');
       }
       const release=1-Math.exp(-dt/(timeline.stoppedAt===null?RELEASE_S:INTERRUPT_RELEASE_S));
       const amount=settings.current.gain;
@@ -282,7 +303,9 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         previewMood:settings.current.previewMood,
         energyPct:settings.current.energyPct,
       });
-      const head=state.layer.apply(base,nowSec,speaking,state.shown,amount,{...directive,reducedMotion:motion.matches},speech);
+      const social=settings.current.perceptionOn?state.social.step(nowSec,dt,speaking):null;
+      const head=state.layer.apply(base,nowSec,speaking,state.shown,amount,{...directive,reducedMotion:motion.matches},
+        speech,social);
       let mood:string|null=null;
       let sounds:string[]=[];
       if(settings.current.semanticOn){
@@ -315,10 +338,10 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         speaking,
         source,
         semanticEmotion:mood,
-        head,
+        breath:state.layer.breathLift,head,
         weights:state.shown as unknown as number[],
       });
-      face.update(state.shown,head,amount);face.render();
+      face.update(state.shown,head,amount,state.layer.breathLift);face.render();
       state.speaking=speaking;state.source=source;
       if(state.layer.previewLabel!==lastPreviewLabel){
         lastPreviewLabel=state.layer.previewLabel;
@@ -373,6 +396,11 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
             if(robotId)state.alive.observeBackchannel(message,roomId,robotId,now/1000);
             return;
           }
+          if(message.type==='face_user'){
+            const face=robotId?parseFaceUser(message,roomId,robotId,now/1000):undefined;
+            if(face!==undefined)state.social.ingest(face);
+            return;
+          }
           try{
             const chunk=decodeFaceFrames(message);
             if(chunk){
@@ -403,6 +431,11 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
             if(clip)trigger(clip,'对话动作 '+script,'cloud');
           }
         }
+        if(channel==='visualdata'){
+          // 视觉端直接给出人脸表情字段时（和 face_user 同名），共情回应直接用，不必再开旁路。
+          const face=parseVisionFace(message,now/1000);
+          if(face!==undefined)state.social.ingest(face);
+        }
         if(channel!=='sam')state.alive.observeRoom(channel,message,now/1000);
       },roomState=>{
         if(channel==='sam'&&roomState!=='open')state.alive.resetBackchannel();
@@ -426,7 +459,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
           idlePatrol:settings.current.idlePatrol,perceptionEnabled:settings.current.perceptionOn,
         }),
         top,command:state.command,emotion:state.speaking&&state.source!=='audition_jaw'?state.timeline.emotion:null,
-        semanticMood:state.activeMood,semanticSounds:state.activeSounds});
+        semanticMood:state.activeMood,semanticSounds:state.activeSounds,
+        social:state.social.readout(performance.now()/1000)});
     },200);
     return ()=>window.clearInterval(timer);
   },[]);
@@ -480,7 +514,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     bcMs==null?'无模型数据 · 原规则':(view?.alive.bcGesture??'模型在线')+' · '+Math.round(bcMs)+' ms';
   const angleText=personAngle===null?'实时感知':personAngle===0?'正面':(personAngle<0?'左':'右')+Math.abs(personAngle)+'°';
   const simDisabled=!loaded||!perceptionOn;
-  const playingDemo=view?.previewKind==='showcase'||view?.previewKind==='motion';
+  const playingDemo=view?.previewKind==='showcase'||view?.previewKind==='motion'||view?.previewKind==='performance';
   const busy=!loaded||attention!=='rest'||mode==='manual'||mode==='cloud'||mode==='reflex'||view?.speaking;
   const stateLabel=attention==='answer'&&snapshot?.speech_output?.playback_source==='browser_test'?'网页试听中':
     view?.alive.simulated?'模拟 · '+ATTENTION_LABELS[attention]:
@@ -537,12 +571,21 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     <div className="face-demeanor" role="group" aria-label="神态风格">
       <span>神态</span>
       {DEMEANORS.map(item=><button key={item.id} type="button" className="face-sim-btn" title={item.title}
-        aria-pressed={demeanor===item.id} onClick={()=>setDemeanor(item.id)}>{item.label}</button>)}
+        aria-pressed={demeanor===item.id} onClick={()=>{setDemeanor(item.id);saveDemeanor(item.id);}}>{item.label}</button>)}
     </div>
     <div className="face-demo-tools" role="group" aria-label="本地动作演示">
       <button type="button" className="face-sim-btn" disabled={busy&&!playingDemo}
         onClick={()=>playingDemo?core.current!.layer.stopPreview():core.current!.layer.showExpressions(performance.now()/1000)}>
         {playingDemo?'停止演示':'表情演示'}</button>
+      <button type="button" className="face-sim-btn" disabled={busy&&view?.previewKind!=='performance'}
+        aria-pressed={view?.previewKind==='performance'}
+        title="回放本机 Google GNM v4 示例的 10 秒面部（OpenXR 68 → ARKit 52）与头眼联动捕捉"
+        onClick={()=>{
+          const layer=core.current!.layer;
+          if(layer.previewKind==='performance'){layer.stopPreview();return;}
+          layer.showPerformance(performance.now()/1000,GNM_SAMPLE_CLIP);
+          core.current!.command={label:GNM_SAMPLE_CLIP.label,from:'GNM 表情捕捉',at:Date.now()};
+        }}>{view?.previewKind==='performance'?'停止 GNM':'GNM 表情'}</button>
       <button type="button" className="face-sim-btn" disabled={busy}
         title="从 24 条精选 Reachy Mini 动作中随机播一条，不连抽同一条"
         onClick={()=>playPoolMotion(null)}>随机动作</button>
@@ -570,7 +613,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       <summary>
         <span>感知与待机</span>
         <span className="face-servo-summary">{personAngle!==null||previewMood?'模拟 · ':''}{mood?IDLE_LABELS[mood]:view?.alive.summary}
-          {previewMood&&!mood?' · 待机后生效':!previewMood&&energyPct!=null&&` · 精力 ${energyPct}%`}</span>
+          {previewMood&&!mood?' · 待机后生效':!previewMood&&energyPct!=null&&` · 精力 ${energyPct}%`}
+          {view?.social.present&&` · ${socialText(view.social)}`}</span>
       </summary>
       <div className="face-focus" role="group" aria-label="模拟人物方位">
         <div className="face-focus-title">

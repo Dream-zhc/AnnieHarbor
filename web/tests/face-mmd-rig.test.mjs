@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ARKIT_COUNT,ARKIT_INDEX} from '../src/face-frames.ts';
+import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES} from '../src/face-frames.ts';
 import {ExpressionLayer} from '../src/face-rig.ts';
-import {availableModelActions,MMD_MORPHS,ModelMorphController,mouthProfile,writeMmdMorphs} from '../src/face-mmd-rig.ts';
+import {availableModelActions,hasGazeMorphs,MMD_MORPHS,MMD_PACK_MORPHS,ModelMorphController,mouthProfile,writeMmdMorphs} from '../src/face-mmd-rig.ts';
 
 const names=[...MMD_MORPHS];
 const vowels=['あ','あ２','い','え','う','お'];
@@ -259,4 +259,28 @@ test('the big open vowel goes to whichever morph really opens wider, and b/p/m p
   weights[ARKIT_INDEX.mouthClose]=0;
   writeMmdMorphs(names,weights,anna);
   assert.equal(anna[3],0,'ん lets go once the mouth opens');
+});
+
+test('a PMX with ARKit morphs is driven channel by channel, and only the parts it lacks fall back to Japanese morphs',()=>{
+  // 面捕改模：ARKit 形态缺 eyeBlink、browDown、browOuterUp，另带日文元音和まばたき。
+  const missing=new Set(['eyeBlinkLeft','eyeBlinkRight','browDownLeft','browDownRight','browOuterUpLeft','browOuterUpRight']);
+  const local=['あ','い','まばたき','困る','笑い',...ARKIT_NAMES.filter(name=>!missing.has(name))];
+  assert.ok(local.every(name=>MMD_PACK_MORPHS.has(name)||name==='笑い'));
+  const weights=new Float32Array(ARKIT_COUNT),out=new Float32Array(local.length);
+  weights[ARKIT_INDEX.jawOpen]=0.6;weights[ARKIT_INDEX.mouthFunnel]=0.4;
+  weights[ARKIT_INDEX.eyeBlinkLeft]=weights[ARKIT_INDEX.eyeBlinkRight]=0.9;
+  weights[ARKIT_INDEX.eyeLookOutLeft]=0.5;
+  writeMmdMorphs(local,weights,out);
+  const level=name=>out[local.indexOf(name)];
+  assert.equal(level('jawOpen'),weights[ARKIT_INDEX.jawOpen]);
+  assert.equal(level('mouthFunnel'),weights[ARKIT_INDEX.mouthFunnel]);
+  assert.equal(level('eyeLookOutLeft'),0.5);
+  assert.equal(level('あ')+level('い'),0);
+  assert.ok(level('まばたき')>0.9);
+  assert.ok(hasGazeMorphs(local));
+  // 不到 40 个 ARKit 形态的普通 PMX 照旧走日文映射。
+  const plain=['あ','まばたき','jawOpen'],few=new Float32Array(plain.length);
+  writeMmdMorphs(plain,weights,few);
+  assert.ok(few[0]>0&&few[2]===0);
+  assert.equal(hasGazeMorphs(plain),false);
 });

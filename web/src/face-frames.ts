@@ -31,6 +31,8 @@ export type FaceStop={key:string;atSample:number|null;reason:string};
 /** 从播放游标往后看，嘴还要闭多久：到下一次开口（voice）、整段回复结束（end）、
  * 已收到的帧用完还不知道（unknown），或超过前瞻窗口（horizon）。 */
 export type SpeechLookahead={silentS:number;until:'voice'|'end'|'unknown'|'horizon'};
+/** 前方一个重读音节：还有多少秒、开口比近两秒音节的平均开口大几倍。 */
+export type SpeechAccent={inS:number;strength:number};
 
 export const streamKey=(conversationId:string,epoch:number)=>conversationId+'\u0000'+epoch;
 const MAX_FRAMES=90;
@@ -237,6 +239,34 @@ export class FaceTimeline{
     if(at>=limit)return {silentS:horizon/TTS_RATE,until:'horizon'};
     const ended=this.stoppedAt===null&&this.final&&at>=(this.endSample??Infinity);
     return {silentS:Math.max(0,at-cursor)/TTS_RATE,until:ended?'end':'unknown'};
+  }
+
+  /** 已到的帧里，游标往后 `horizon` 内的音节开口峰（下巴减闭唇的局部最大值），强度是它和
+   * 前后约两秒内各音节峰平均值之比；重读、强调的字开得明显更大。 */
+  accents(cursor:number,horizon=Math.round(TTS_RATE*0.7),floor=0.16):SpeechAccent[]{
+    if(this.stoppedAt!==null||!this.chunks.length)return [];
+    const from=cursor-2*TTS_RATE,to=cursor+horizon;
+    const at:number[]=[],open:number[]=[];
+    for(const chunk of this.chunks){
+      const step=chunk.samplesPerFrame;
+      if(chunk.startSample+chunk.count*step<from)continue;
+      if(chunk.startSample>to)break;
+      for(let frame=0;frame<chunk.count;frame++){
+        const start=chunk.startSample+frame*step;
+        if(start<from)continue;
+        if(start>to)break;
+        const offset=frame*ARKIT_COUNT;
+        at.push(start);
+        open.push(chunk.weights[offset+ARKIT_INDEX.jawOpen]-chunk.weights[offset+ARKIT_INDEX.mouthClose]);
+      }
+    }
+    const peaks:{at:number;open:number}[]=[];
+    for(let i=1;i+1<open.length;i++){
+      if(open[i]>=floor&&open[i]>=open[i-1]&&open[i]>open[i+1])peaks.push({at:at[i],open:open[i]});
+    }
+    if(!peaks.length)return [];
+    const mean=Math.max(0.2,peaks.reduce((sum,peak)=>sum+peak.open,0)/peaks.length);
+    return peaks.filter(peak=>peak.at>cursor).map(peak=>({inS:(peak.at-cursor)/TTS_RATE,strength:peak.open/mean}));
   }
 
   /** Drops chunks that ended more than `keep` samples before the cursor. */

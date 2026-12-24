@@ -13,6 +13,9 @@ _MODELS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
     ("PS_Female.vrm", (("ARKit模型", "PS_Female.vrm"),)),
     ("brunette.glb", (("ARKit模型", "brunette.glb"),)),
     ("avaturn.glb", (("ARKit模型", "avaturn.glb"),)),
+    ("Firefly.vrm", (("ARKit模型", "Firefly.vrm"),)),
+    ("Sherry.vrm", (("ARKit模型", "Sherry.vrm"),)),
+    ("Ema.pmx", (("樱羽艾玛", "Ema.pmx"),)),
     (
         "BlueMaid-Lite.glb",
         (
@@ -26,6 +29,7 @@ _TEXTURES = {
     "anna.pmx": ("安娜", ("textures",), (".png",)),
     "anna_二阶段.pmx": ("安娜", ("textures",), (".png",)),
     "现代都市真实弱音拖鞋_1.pmx": ("现代都市真实弱音拖鞋", ("textures", "spa"), (".png", ".jpg", ".jpeg")),
+    "Ema.pmx": ("樱羽艾玛", ("Texture", "texture"), (".png",)),
 }
 _HEADERS = {"Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin",
             "X-Content-Type-Options": "nosniff"}

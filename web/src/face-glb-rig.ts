@@ -21,6 +21,21 @@ export function isArkitRig(names:Iterable<string>){
   return seen.size>=40;
 }
 
+/** 嘴部形态的参考幅度：形态最大位移占脸高（眉到下巴）的比例，取自咬字清楚的模型。 */
+export const MOUTH_REFERENCE={jaw:0.19,round:0.085} as const;
+/**
+ * 嘴部形态偏弱的 ARKit 模型按参考幅度补增益：张嘴连同闭唇一起放大（b/p/m 照样闭得上），圆唇单独放大，
+ * 都在 1–1.7 倍之间；幅度够的模型保持 1。
+ */
+export function arkitMouthGains(jawRatio:number,roundRatio:number):Float32Array{
+  const gains=new Float32Array(ARKIT_NAMES.length).fill(1);
+  const gain=(ratio:number,reference:number)=>ratio>0?Math.min(1.7,Math.max(1,reference/ratio)):1;
+  const jaw=gain(jawRatio,MOUTH_REFERENCE.jaw),round=gain(roundRatio,MOUTH_REFERENCE.round);
+  gains[ARKIT_INDEX.jawOpen]=gains[ARKIT_INDEX.mouthClose]=jaw;
+  gains[ARKIT_INDEX.mouthFunnel]=gains[ARKIT_INDEX.mouthPucker]=round;
+  return gains;
+}
+
 export type GlbFaceMorphWeights={
   aa:number;ih:number;ou:number;ee:number;oh:number;
   happy:number;smile:number;

@@ -22,6 +22,7 @@ sidecars/**/output*/
 /sidecars/BlueMaid/
 /sidecars/现代都市真实弱音拖鞋/
 /sidecars/ARKit模型/
+/sidecars/樱羽艾玛/
 
 # room-speaker 板端本地配置（房间/设备），只在板子上
 room-speaker/room-audio.env

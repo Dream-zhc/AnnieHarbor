@@ -13,6 +13,7 @@ export type MonitorTargetSnapshot={
   source:string|null;
   semanticEmotion:string|null;
   head:HeadPose;
+  breath?:number; // 仅同源网页渲染，不参与执行器映射
   weights:number[];
 };
 

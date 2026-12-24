@@ -12,6 +12,7 @@ import {ARKIT_INDEX} from './face-frames.ts';
 import {envelope} from './face-rig.ts';
 import {
   arkitMorphIndex,
+  arkitMouthGains,
   BLUEMAID_ANCHORS_LOCAL,
   buildGlbModelActions,
   isArkitRig,
@@ -20,6 +21,7 @@ import {
   GLB_MORPH_ACTIONS,
   projectGlbFaceMorphs,
 } from './face-glb-rig.ts';
+import {createVrmMotion,type VrmRig} from './face-vrm-motion.ts';
 import {localFile} from './local-avatar';
 
 const BODY_CLIP_BY_ID=new Map(GLB_BODY_CLIPS.map(item=>[item.id,item]));
@@ -36,14 +38,45 @@ function stripFaceMorphTracks(clip:THREE.AnimationClip):THREE.AnimationClip{
   return new THREE.AnimationClip(clip.name,clip.duration,tracks);
 }
 
-/** 表情形态推动的顶点（脸）在静止姿态下的世界坐标包围盒。 */
-function faceBounds(meshes:readonly THREE.Mesh[]):THREE.Box3|null{
+/** 某个 ARKit 通道的形态在世界坐标下的最大顶点位移。 */
+function morphAmplitude(meshes:readonly THREE.Mesh[],channel:number):number{
+  let most=0;
+  const scale=new THREE.Vector3();
+  for(const mesh of meshes){
+    const targets=mesh.geometry.morphAttributes.position;
+    const slot=Object.entries(mesh.morphTargetDictionary??{}).find(([key])=>arkitMorphIndex(key)===channel)?.[1];
+    const target=slot===undefined?undefined:targets?.[slot];
+    if(!target)continue;
+    const position=mesh.geometry.getAttribute('position');
+    const relative=mesh.geometry.morphTargetsRelative;
+    let local=0;
+    for(let i=0;i<target.count;i++){
+      local=Math.max(local,Math.hypot(target.getX(i)-(relative?0:position.getX(i)),
+        target.getY(i)-(relative?0:position.getY(i)),target.getZ(i)-(relative?0:position.getZ(i))));
+    }
+    scale.setFromMatrixScale(mesh.matrixWorld);
+    most=Math.max(most,local*Math.max(scale.x,scale.y,scale.z));
+  }
+  return most;
+}
+
+/** 顶点在静止姿态下渲染出来的世界坐标；蒙皮网格按骨骼算，网格节点自身的偏移不作数。 */
+function worldVertex(mesh:THREE.Mesh,index:number,out:THREE.Vector3):THREE.Vector3{
+  out.fromBufferAttribute(mesh.geometry.getAttribute('position'),index);
+  if((mesh as THREE.SkinnedMesh).isSkinnedMesh)(mesh as THREE.SkinnedMesh).applyBoneTransform(index,out);
+  return out.applyMatrix4(mesh.matrixWorld);
+}
+
+/** 表情形态推动的顶点（脸）在静止姿态下的世界坐标包围盒，以及带脸网格的最高点（头顶）。 */
+function faceBounds(meshes:readonly THREE.Mesh[]):{face:THREE.Box3;top:number}|null{
   const box=new THREE.Box3(),point=new THREE.Vector3();
+  let top=-Infinity;
   for(const mesh of meshes){
     const dict=mesh.morphTargetDictionary!,targets=mesh.geometry.morphAttributes.position;
     if(!targets)continue;
     const position=mesh.geometry.getAttribute('position');
     const relative=mesh.geometry.morphTargetsRelative;
+    let measured=false;
     for(const name of ['jawOpen','eyeBlinkLeft','eyeBlinkRight','browInnerUp','mouthSmileLeft','mouthSmileRight']){
       const slot=Object.entries(dict).find(([key])=>arkitMorphIndex(key)===ARKIT_INDEX[name as 'jawOpen'])?.[1];
       const target=slot===undefined?undefined:targets[slot];
@@ -57,12 +90,17 @@ function faceBounds(meshes:readonly THREE.Mesh[]):THREE.Box3|null{
         moved[i]=dx*dx+dy*dy+dz*dz;
         if(moved[i]>most)most=moved[i];
       }
+      let found=false;
       for(let i=0;i<target.count;i++){
-        if(most>0&&moved[i]>most*0.0225)box.expandByPoint(point.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld));
+        if(most>0&&moved[i]>most*0.0225){box.expandByPoint(worldVertex(mesh,i,point));found=true;}
+      }
+      if(found&&!measured){
+        measured=true;
+        for(let i=0;i<position.count;i++)top=Math.max(top,worldVertex(mesh,i,point).y);
       }
     }
   }
-  return box.isEmpty()?null:box;
+  return box.isEmpty()?null:{face:box,top};
 }
 
 type LocalAnchor={bone:'head'|'neck';pos:readonly [number,number,number]};
@@ -110,7 +148,7 @@ function buildArkitAnchors(
         const cutoff=most*0.42;
         for(let i=0;i<target.count;i++){
           if(mag[i]<cutoff)continue;
-          pt.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld);
+          worldVertex(mesh,i,pt);
           if(filter&&!filter(pt.x,pt.y,pt.z))continue;
           const w=mag[i]*mag[i];
           sx+=pt.x*w;sy+=pt.y*w;sz+=pt.z*w;sw+=w;
@@ -227,27 +265,56 @@ export async function createGlbView(
   try{
     let neckBone:THREE.Object3D|null=null;
     let headBone:THREE.Object3D|null=null;
+    const eyeBones:{bone:THREE.Object3D;left:boolean;rest:THREE.Quaternion}[]=[];
     const morphMeshes:THREE.Mesh[]=[];
+    // UniVRM 把形态名写在 primitive 的 extras 里，GLTFLoader 只认 mesh 的 extras，这里补上。
+    const json=gltf.parser.json as {
+      meshes?:{extras?:{targetNames?:string[]};primitives:{extras?:{targetNames?:string[]}}[]}[];
+      materials?:{name?:string;extensions?:{VRMC_materials_mtoon?:{transparentWithZWrite?:boolean}}}[];
+      extensions?:{VRM?:{materialProperties?:{name?:string;floatProperties?:Record<string,number>}[]}};
+    };
+    // MToon 的“半透明但写深度”（脸、头发常用）：GLTFLoader 把半透明材质一律关掉深度写入，
+    // 同一网格里的口腔会透过闭着的嘴唇露出来，这里按 VRM 的设置把深度写入补回来。
+    const zWrite=(mat:THREE.Material)=>{
+      const index=(gltf.parser.associations.get(mat) as {materials?:number}|undefined)?.materials;
+      const def=index===undefined?undefined:json.materials?.[index];
+      if(def?.extensions?.VRMC_materials_mtoon?.transparentWithZWrite)return true;
+      const legacy=json.extensions?.VRM?.materialProperties?.find(prop=>prop.name===def?.name);
+      return legacy?.floatProperties?._ZWrite===1;
+    };
     const morphNames=new Set<string>();
 
     // VRM 0.x 朝向 -Z，转过来面对相机；头颈局部俯仰与歪头轴随之反向。
-    const vrm=(gltf.parser.json as {extensions?:{VRM?:{specVersion?:string}}}).extensions?.VRM;
+    const vrm=(gltf.parser.json as {extensions?:{VRM?:VrmRig}}).extensions?.VRM;
     const vrm0=String(vrm?.specVersion??'').startsWith('0');
+    const bones=new Map<number,THREE.Object3D>();
     if(vrm0)root.rotation.y=Math.PI;
     root.traverse(obj=>{
       // 头颈骨骼：BlueMaid 的 neck/head、Mixamo 的 Neck/Head（可带 mixamorig 前缀）、VRoid 的 J_Bip_C_Neck/Head。
       if((obj as THREE.Bone).isBone){
+        const node=gltf.parser.associations.get(obj)?.nodes;
+        if(node!==undefined)bones.set(node,obj);
         if(!neckBone&&/(^|[_:])neck$/i.test(obj.name))neckBone=obj;
         if(!headBone&&/(^|[_:])head$/i.test(obj.name))headBone=obj;
+        const eye=/^(?:J_Adj_([LR])_FaceEye|(?:mixamorig:)?(Left|Right)Eye|eye[_.]?([LR]))$/i.exec(obj.name);
+        if(eye)eyeBones.push({bone:obj,left:/^l/i.test(eye[1]??eye[2]??eye[3]),rest:obj.quaternion.clone()});
       }
       if((obj as THREE.Mesh).isMesh){
         const mesh=obj as THREE.Mesh;
+        const link=gltf.parser.associations.get(mesh) as {meshes?:number;primitives?:number}|undefined;
+        const def=link?.meshes===undefined?undefined:json.meshes?.[link.meshes];
+        const names=def?.extras?.targetNames??def?.primitives[link?.primitives??0]?.extras?.targetNames;
+        if(names&&mesh.morphTargetInfluences?.length===names.length&&
+          Object.keys(mesh.morphTargetDictionary??{}).every(key=>/^\d+$/.test(key))){
+          mesh.morphTargetDictionary=Object.fromEntries(names.map((name,slot)=>[name,slot]));
+        }
         mesh.frustumCulled=false;
         if(mesh.geometry)geometries.add(mesh.geometry);
         const mats=Array.isArray(mesh.material)?mesh.material:[mesh.material];
         for(const mat of mats){
           if(!mat)continue;
           materials.add(mat);
+          if(mat.transparent&&zWrite(mat))mat.depthWrite=true;
           const anyMat=mat as THREE.MeshStandardMaterial&{map?:THREE.Texture|null};
           if(anyMat.map)textures.add(anyMat.map);
         }
@@ -262,6 +329,18 @@ export async function createGlbView(
     const arkitTargets=arkit?morphMeshes.map(mesh=>Object.entries(mesh.morphTargetDictionary!)
       .map(([name,slot])=>[slot,arkitMorphIndex(name)] as const)
       .filter((pair):pair is readonly [number,number]=>pair[1]!==undefined)):[];
+    // 没有 eyeLook 形态（VRoid 常见）时转眼球骨骼看向目标。
+    const turnEyes=arkit&&eyeBones.length>0&&![...morphNames].some(name=>arkitMorphIndex(name)===ARKIT_INDEX.eyeLookOutLeft);
+    const qTurn=new THREE.Quaternion(),qParent=new THREE.Quaternion(),qParentInv=new THREE.Quaternion();
+    const posed={neck:new THREE.Quaternion(),head:new THREE.Quaternion(),saved:false};
+    // 头颈和眼球都按世界坐标转（模型面朝 +Z、上为 +Y）：低头绕 +X、向她自己的左边转绕 +Y、
+    // 向她左肩歪绕 -Z。VRM 0.x、Mixamo 等导出的骨骼局部轴向各不相同，这样方向不会反。
+    const turnInWorld=(bone:THREE.Object3D,pitch:number,yaw:number,roll:number)=>{
+      qTurn.setFromEuler(euler.set(pitch,yaw,-roll,'YXZ'));
+      if(bone.parent)bone.parent.getWorldQuaternion(qParent);else qParent.identity();
+      qParentInv.copy(qParent).invert();
+      bone.quaternion.premultiply(qParentInv.multiply(qTurn).multiply(qParent));
+    };
     const restNeck=neckBone?(neckBone as THREE.Object3D).quaternion.clone():null;
     const restHead=headBone?(headBone as THREE.Object3D).quaternion.clone():null;
 
@@ -270,6 +349,9 @@ export async function createGlbView(
     key.position.set(-0.6,1.2,2);rim.position.set(1,1,-1.5);
     scene.add(root,new THREE.HemisphereLight(0xffffff,0xe1cbcf,2.2),key,rim);
     scene.updateMatrixWorld(true);
+
+    // 有成套骨骼动画的模型仍由自身的动作控制胸肩，避免和 mixer 叠加。
+    const secondary=vrm0&&vrm&&!gltf.animations.length?createVrmMotion(vrm,bones):null;
 
     // Prepare stripped skeletal animations (all 108 bones + hands/hair morphs; face morphs stay live-driven).
     const actions=new Map<string,THREE.AnimationAction>();
@@ -317,7 +399,13 @@ export async function createGlbView(
     if(neckBone)(neckBone as THREE.Object3D).getWorldPosition(neckWorld);
     if(headBone)(headBone as THREE.Object3D).getWorldPosition(headWorld);
     // ARKit 模型的头骨骼位置因模型而异；特写改按会被表情形态推动的顶点（即脸）取景。
-    const face=arkit?faceBounds(morphMeshes):null;
+    const bounds=arkit?faceBounds(morphMeshes):null;
+    const face=bounds?.face??null;
+    const faceSpan=face?face.max.y-face.min.y:0;
+    const mouthGains=face&&faceSpan>0?arkitMouthGains(
+      morphAmplitude(morphMeshes,ARKIT_INDEX.jawOpen)/faceSpan,
+      Math.max(morphAmplitude(morphMeshes,ARKIT_INDEX.mouthFunnel),morphAmplitude(morphMeshes,ARKIT_INDEX.mouthPucker))/faceSpan,
+    ):null;
 
     const unit=Math.max(0.04,Math.abs(headWorld.y-neckWorld.y)||((box.max.y-box.min.y)*0.05));
     const top=Math.max(box.max.y,headWorld.y+2.6*unit);
@@ -325,8 +413,10 @@ export async function createGlbView(
     const totalHeight=Math.max(unit*4,top-bottom);
     const hasBody=totalHeight>unit*6;
     const faceHeight=face?face.max.y-face.min.y:0;
-    const closeupHalf=face?faceHeight*(monitor?1.15:0.95):unit*(monitor?2.55:2.15);
-    const closeupY=face?(face.min.y+face.max.y)/2+faceHeight*0.12:headWorld.y+0.55*unit;
+    // 动漫脸的表情形态只覆盖眼到下巴，特写再按带脸网格的头顶放宽，额头和头发不被切掉。
+    const headTop=bounds&&bounds.top>face!.max.y?Math.min(bounds.top,face!.max.y+faceHeight*1.2):face?.max.y??0;
+    const closeupHalf=face?Math.max(faceHeight*0.95,(headTop-face.min.y)*0.6)*(monitor?1.2:secondary?.jointCount?1.16:1):unit*(monitor?2.55:2.15);
+    const closeupY=face?Math.max((face.min.y+face.max.y)/2+faceHeight*0.12,(face.min.y+headTop)/2):headWorld.y+0.55*unit;
     if(face)headWorld.set((face.min.x+face.max.x)/2,headWorld.y,(face.min.z+face.max.z)/2);
     const halfBottom=top-totalHeight*0.52;
     const halfHalf=(top-halfBottom)*0.55,halfY=(top+halfBottom)*0.5;
@@ -338,7 +428,7 @@ export async function createGlbView(
       minHalf:unit*0.85,maxHalf:fullHalf*1.35,
       centerX:headWorld.x,centerZ:headWorld.z,hasBody,
     },initialPreset);
-    const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false;
+    const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)');
     unbind=bindCanvasCamera(canvas,rigCam,onPreset);
 
     const view=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
@@ -368,14 +458,13 @@ export async function createGlbView(
     let semanticSounds:readonly string[]=[];
     let lastSpeakAt=-Infinity;
 
-    const qNeck=new THREE.Quaternion(),qHead=new THREE.Quaternion();
     const euler=new THREE.Euler(0,0,0,'YXZ');
     const anchorPoint=new THREE.Vector3();
     let lastUpdate=performance.now(),lastRender=performance.now();
     let width=0,height=0;
 
     const applyCamera=(dt:number)=>{
-      rigCam.step(dt,reduced);
+      rigCam.step(dt,!!reduced?.matches);
       const eye=rigCam.eye(camera.fov,camera.aspect||1);
       camera.position.set(eye.x,eye.y,eye.z);
       camera.lookAt(rigCam.current.targetX,rigCam.current.targetY,rigCam.current.targetZ);
@@ -464,9 +553,10 @@ export async function createGlbView(
         semanticMood=emotion;
         semanticSounds=sounds??[];
       },
-      update(weights,pose,expressionGain){
+      update(weights,pose,expressionGain,breath=0){
         const nowMs=performance.now();
-        const dt=Math.min(0.1,Math.max(0,(nowMs-lastUpdate)/1000));
+        const elapsed=Math.max(0,(nowMs-lastUpdate)/1000);
+        const dt=Math.min(0.1,elapsed);
         lastUpdate=nowMs;
         const nowSec=nowMs/1000;
 
@@ -482,7 +572,12 @@ export async function createGlbView(
           if(nowSec-lastSpeakAt<0.55&&actions.has('Talk'))playClip('Talk',true,0.35);
           else if(nowSec-lastSpeakAt>=0.65&&actions.has('Idle'))playClip('Idle',true,0.45);
         }
-        mixer.update(reduced?dt*0.35:dt);
+        // 动画里不变的轨道（如待机时的脖子）mixer 不会每帧重写，先放回上一帧叠加头动之前的姿态，否则会越转越多。
+        if(posed.saved){
+          (neckBone as THREE.Object3D|null)?.quaternion.copy(posed.neck);
+          (headBone as THREE.Object3D|null)?.quaternion.copy(posed.head);
+        }
+        mixer.update(reduced?.matches?dt*0.35:dt);
 
         // Additively compose live head/neck tracking over the skeletal animation (30% neck, 70% head).
         // 没有骨骼动画在播时先回到原姿态，否则每帧乘上去会越转越多。
@@ -490,26 +585,34 @@ export async function createGlbView(
           if(restNeck)(neckBone as THREE.Object3D|null)?.quaternion.copy(restNeck);
           if(restHead)(headBone as THREE.Object3D|null)?.quaternion.copy(restHead);
         }
-        const flip=vrm0?-1:1;
-        const pitch=THREE.MathUtils.clamp(pose.pitch,-0.33,0.33)*flip;
+        const pitch=THREE.MathUtils.clamp(pose.pitch,-0.33,0.33);
         const yaw=THREE.MathUtils.clamp(pose.yaw,-0.55,0.55);
-        const roll=THREE.MathUtils.clamp(-pose.roll,-0.3,0.3)*flip;
-        if(neckBone){
-          euler.set(pitch*0.3,yaw*0.3,roll*0.3,'YXZ');
-          qNeck.setFromEuler(euler);
-          (neckBone as THREE.Object3D).quaternion.multiply(qNeck);
-        }
-        if(headBone){
-          euler.set(pitch*0.7,yaw*0.7,roll*0.7,'YXZ');
-          qHead.setFromEuler(euler);
-          (headBone as THREE.Object3D).quaternion.multiply(qHead);
-        }
+        const roll=THREE.MathUtils.clamp(pose.roll,-0.3,0.3);
+        posed.neck.copy((neckBone as THREE.Object3D|null)?.quaternion??posed.neck);
+        posed.head.copy((headBone as THREE.Object3D|null)?.quaternion??posed.head);
+        posed.saved=true;
+        if(neckBone)turnInWorld(neckBone,pitch*0.3,yaw*0.3,roll*0.3);
+        if(headBone)turnInWorld(headBone,pitch*0.7,yaw*0.7,roll*0.7);
 
+        secondary?.step(elapsed,breath,!!reduced?.matches);
+
+        if(turnEyes){
+          const w=(i:number)=>weights[i]??0;
+          const up=(w(ARKIT_INDEX.eyeLookUpLeft)+w(ARKIT_INDEX.eyeLookUpRight)-w(ARKIT_INDEX.eyeLookDownLeft)-w(ARKIT_INDEX.eyeLookDownRight))/2;
+          const xL=w(ARKIT_INDEX.eyeLookOutLeft)-w(ARKIT_INDEX.eyeLookInLeft);
+          const xR=w(ARKIT_INDEX.eyeLookInRight)-w(ARKIT_INDEX.eyeLookOutRight);
+          for(const eye of eyeBones){
+            eye.bone.quaternion.copy(eye.rest);
+            turnInWorld(eye.bone,THREE.MathUtils.clamp(-0.4*up,-0.35,0.35),THREE.MathUtils.clamp(0.5*(eye.left?xL:xR),-0.45,0.45),0);
+          }
+        }
         if(arkit){
           // ARKit 模型：52 个通道同名直写，头、眼、牙、舌、眉、睫毛各个网格一起动。
           morphMeshes.forEach((mesh,i)=>{
             const infl=mesh.morphTargetInfluences!;
-            for(const [slot,channel] of arkitTargets[i])infl[slot]=Math.min(1,Math.max(0,weights[channel]??0));
+            for(const [slot,channel] of arkitTargets[i]){
+              infl[slot]=Math.min(1.25,Math.max(0,(weights[channel]??0)*(mouthGains?.[channel]??1)));
+            }
           });
           return;
         }

@@ -1,6 +1,6 @@
 // 两个 PMX 版本的形态顺序不同。沿用播放游标插值后的 ARKit 权重，逐帧按日文名映射，
 // 并支持直接驱动模型自带的专属眉眼/嘴颊/特效形态。
-import {ARKIT_COUNT,ARKIT_INDEX,type ArkitName} from './face-frames.ts';
+import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,type ArkitName} from './face-frames.ts';
 import {envelope} from './face-rig.ts';
 
 export type ModelActionGroup='eyes'|'mouth'|'fx'|'body';
@@ -139,22 +139,39 @@ const SPLIT_FALLBACK:Record<string,readonly [string,string]>={
 export const MMD_MORPHS:ReadonlySet<string>=new Set(Object.keys(project(new Float32Array(ARKIT_COUNT))));
 export const MMD_PACK_MORPHS:ReadonlySet<string>=new Set([
   ...MMD_MORPHS,
+  ...ARKIT_NAMES,
   ...MMD_MODEL_ACTIONS.flatMap(action=>action.morphs),
   ...Object.keys(SPLIT_FALLBACK),
 ]);
 const norm=(name:string)=>name.normalize('NFKC');
 const CANONICAL=new Map([...MMD_PACK_MORPHS].map(name=>[norm(name),name]));
-type MorphPlan={keys:(string|null)[];pairs:(readonly [string,string]|null)[]};
+const ARKIT_BY_NAME=new Map(ARKIT_NAMES.map((name,index)=>[name.toLowerCase(),index]));
+const arkitChannel=(name:string)=>ARKIT_BY_NAME.get(name.replace(/[^a-z0-9]/gi,'').toLowerCase());
+// 带 ARKit 形态的 PMX（面捕改模）由 A2F 的通道直接驱动；日文形态里同一部位的整组让给 ARKit，
+// 免得同一处被驱动两次。模型缺的部位（如只有「まばたき」没有 eyeBlink）仍走日文映射。
+const COVERED_BY:readonly (readonly [RegExp,readonly ArkitName[]])[]=[
+  [/^(?:あ|あ２|い|う|え|お|ん|ワ|口.*|頬を膨|鼻上)$/,['jawOpen']],
+  [/^(?:まばたき|ウィンク２|ウィンク２右)$/,['eyeBlinkLeft','eyeBlinkRight']],
+  [/^(?:びっくり.*|じと目.*|悲しい目.*|ウィンク|ウィンク右)$/,['eyeWideLeft','eyeSquintLeft']],
+  [/^(?:Out|In|Up|Down)_[LR]$/,['eyeLookOutLeft','eyeLookUpLeft']],
+  [/^(?:怒り.*|上.*|真面目.*|にこり.*|困る.*)$/,['browDownLeft','browOuterUpLeft']],
+];
+type MorphPlan={keys:(string|null)[];pairs:(readonly [string,string]|null)[];arkit:(number|null)[];covered:boolean[]};
 const plans=new WeakMap<readonly string[],MorphPlan>();
 /** Model morph i is driven by `keys[i]` (same name up to NFKC) or by the average of `pairs[i]`. */
 function planFor(names:readonly string[]):MorphPlan{
   let plan=plans.get(names);
   if(!plan){
     const present=new Set(names.map(norm));
+    const channels=names.map(arkitChannel);
+    const arkitRig=new Set(channels.filter(channel=>channel!==undefined)).size>=40;
+    const has=new Set(arkitRig?channels.filter(channel=>channel!==undefined):[]);
     plan={keys:names.map(name=>CANONICAL.get(norm(name))??null),pairs:names.map(name=>{
       const key=norm(name),pair=Object.hasOwn(SPLIT_FALLBACK,key)?SPLIT_FALLBACK[key]:null;
       return pair&&!pair.some(part=>present.has(norm(part)))?pair:null;
-    })};
+    }),arkit:channels.map(channel=>arkitRig&&channel!==undefined?channel:null),
+    covered:names.map(name=>COVERED_BY.some(([pattern,needs])=>
+      pattern.test(norm(name))&&needs.every(need=>has.has(ARKIT_INDEX[need]))))};
     plans.set(names,plan);
   }
   return plan;
@@ -174,7 +191,8 @@ export function mouthProfile(drop:(name:string)=>number):MouthProfile{
 }
 
 /** Models without gaze morphs turn the eyeball bones instead. */
-export const hasGazeMorphs=(names:readonly string[])=>names.some(name=>/^(?:Out|In|Up|Down)_[LR]$/.test(name));
+export const hasGazeMorphs=(names:readonly string[])=>
+  names.some(name=>/^(?:Out|In|Up|Down)_[LR]$/.test(name)||/^eyeLookOut(?:Left|Right)$/i.test(name));
 
 export function writeMmdMorphs(names:readonly string[],weights:ArrayLike<number>,out:Float32Array,
   mouth:MouthProfile={open2:'あ２'}){
@@ -183,10 +201,11 @@ export function writeMmdMorphs(names:readonly string[],weights:ArrayLike<number>
     frame[mouth.open2]=(mouth.open2==='あ'?frame.あ:0)+frame.あ２;
     frame.あ２=0;
   }
-  const {keys,pairs}=planFor(names);
+  const {keys,pairs,arkit,covered}=planFor(names);
   for(let i=0;i<names.length;i++){
-    const key=keys[i],pair=pairs[i];
-    out[i]=key!==null&&Object.hasOwn(frame,key)?frame[key]:pair?((frame[pair[0]]??0)+(frame[pair[1]]??0))/2:0;
+    const key=keys[i],pair=pairs[i],channel=arkit[i];
+    out[i]=channel!==null?unit(weights[channel]??0):covered[i]?0:
+      key!==null&&Object.hasOwn(frame,key)?frame[key]:pair?((frame[pair[0]]??0)+(frame[pair[1]]??0))/2:0;
   }
 }
 

@@ -24,6 +24,11 @@ def build(tmp_path):
 
 async def ready(rt):
     await rt.start()
+    await connected(rt)
+
+
+async def connected(rt):
+    """Also after switch_session: the provider reconnects in the background and has no socket meanwhile."""
     for _ in range(100):
         if all(client.ready for client in rt.realtime.values()):
             return
@@ -121,6 +126,7 @@ def test_chat_switch_stale_graph_failure_and_normal_chat(tmp_path):
         try:
             stale = await create(rt, "stale")
             await rt.switch_session("a", chat_id="other", persona_id="annie")
+            await connected(rt)
             row = await asyncio.to_thread(rt.reminders.store.get, "a", stale["task_id"])
             assert row["status"] == "stale_session"
             assert await rt.reminders.dispatch("a", now_ms=stale["due_ms"]+1) is None
@@ -223,6 +229,7 @@ def test_graph_completion_after_session_switch_never_speaks(tmp_path):
             runner = asyncio.create_task(rt.reminders.dispatch("a", now_ms=item["due_ms"]+1))
             await started.wait()
             await rt.switch_session("a", chat_id="new", persona_id="annie")
+            await connected(rt)
             release.set()
             outcome = await runner
             assert outcome["status"] == "stale_session"

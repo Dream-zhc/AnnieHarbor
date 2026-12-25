@@ -61,7 +61,8 @@ def test_reminder_control_due_dedupe_and_scope(tmp_path):
             first, second = await asyncio.gather(
                 rt.reminders.dispatch("a", now_ms=task["due_ms"]+1),
                 rt.reminders.dispatch("a", now_ms=task["due_ms"]+1))
-            assert {first["status"], second["status"]} <= {
+            # The slower call may find it already sent and have nothing to do.
+            assert {row["status"] for row in (first, second) if row} <= {
                 "submitted_unknown", "submitting"}
             saved = await asyncio.to_thread(rt.reminders.store.get, "a", task_id)
             assert saved["status"] == "submitted_unknown"

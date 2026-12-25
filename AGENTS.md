@@ -22,6 +22,7 @@
 - 当前回归：`uv run --locked pytest -q`、`npm --prefix web test`、`uv lock --check`、`uv run --locked ruff check apps packages tests`；启动验收必须额外真实执行`sh start.sh`/空闲端口HTTP。
 
 - 新架构：Room PCM → Audio Input Gate → Qwen-Audio 3.0 Realtime Flash（ASR/smart_turn/对话/Persona/Function Calling）→ 文本 → 独立Qwen-Audio-3.0-TTS-Flash → PCM；同一PCM+文本送ForcedAligner再映射嘴型。普通聊天禁止经过LangGraph；动作/表情/简单工具经Function Calling校验执行。
+- 她说的话由文本模型写（2026-12-25 用户决定，`config/runtime_defaults.toml [speaking]` 默认开，模型在 `config/providers.toml [llm.speaking]`）：实时模型只管听写、判停和工具，它写的回复扣着当备份，文本模型超时或出错时放出。`annie_runtime/mouth.py` 套在实时连接外面，主流程不感知；短人设与“先想后说”格式在 `annie_brain/saying.py`，各性格的 `brain` 在 `config/personas.toml`。心情词表与 `web/src/face-director.ts` 的 `FELT` 必须一致。换模型或改提示词前后，用 `scripts/真实链路端到端.py` 量速度、用 `docs/开发记录/2026-12-25/评测脚本/` 盲评。
 - 事件走Event Router + Speak Policy；需要发声才提交SpeakRequest，由TurnCoordinator协调，Realtime最终表达。LangGraph仅负责按需多步骤任务/状态/工具与结构化结果；Persona按Session/revision加载，不每轮重发。
 - 后续以总计划为准：已有React/Realtime/独立TTS与单头ForcedAligner、上下文/记忆/动作/事件及按需LangGraph、Phase 9分轮诊断；不改造双头嘴型。Phase 10及之后暂停，统一实测后按Bug处理；实时打断仍须同步外置TTS、已有嘴型与Realtime未播上下文。
 

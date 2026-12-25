@@ -16,6 +16,7 @@ if os.environ.get('NEUTRAL'):   # 两边身份不同（聊天软件里的人 / �
     SYS=("你是对话评审。给你两段聊天，甲和乙，对方说的话一样，回话的是同一个叫小安妮的姑娘的两种表现。不管她是网上聊天还是当面说话、是不是机器人、说一句还是几句，这些都不影响判断。"
      "只判断哪一段更像一个真实的、有自己性格和感情的人在跟人聊天。看四点：一、接住对方这句话和情绪；二、前后连贯，记得刚才说过什么；三、说话自然，不复读、不像客服、不像 AI；四、有她自己的态度。"
      "只返回 JSON：{\"better\":\"甲\"或\"乙\"或\"平\",\"why\":\"不超过40字\",\"bad_a\":[甲的硬伤],\"bad_b\":[乙的硬伤]}。硬伤只从这些里选：无故冷淡、编造、复读、客服腔、说教、答非所问、太长。没有就给空列表。")
+if os.environ.get('WHO'): SYS+='她这次的性格设定是：'+os.environ['WHO']+'。合乎这个性格的说话方式不算硬伤。'; OUT=H/('judged-'+os.environ['STYLE']+'.json')
 def text(label,name,seed):
     d=json.load(open(H/'out'/label/f'{name}-{seed}.json'))
     return '\n'.join((x['shown'] if x['shown'].startswith('（') else '对方：'+x['shown'])+('\n小安妮：'+clean(x['said']) if x['said'] else '') for x in d['rows'])

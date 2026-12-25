@@ -34,6 +34,11 @@ SHORT = (   # 短人设：只写她是什么样的人，不列禁令
 )
 THINK_SHORT = ("\n【先想后说】每次先在【】里写一句心里话：你此刻的第一反应、真实心情，或者你还惦记着什么，十来个字；接着才写说出口的话。心里话只有你自己看得见，说出口的可以跟心里不一样。"
                "例：【夸我呢，忍住别飘】一般般吧。不想多说就只说一两个字。")
+THINK_MOOD = ("\n【先想后说】每次先在【】里写一句心里话，最前面用一个词写此刻的心情，接着才写说出口的话。"
+              "心情从这些里选：平静、开心、得意、害羞、好奇、惊讶、无奈、嫌弃、委屈、生气、担心、难过。"
+              "心里话是你此刻的第一反应，或者你还惦记着什么，十来个字，只有你自己看得见；说出口的可以跟心里不一样。"
+              "例：【得意：夸我呢，忍住别飘】一般般吧。不想多说就只说一两个字。")
+SILENT = "\n【不是对你说的】听得出这句是旁边的人互相在说、在打电话，就只写【】里的想法，后面什么都不写。拿不准就当是对你说的。"
 http = httpx.AsyncClient(timeout=60, trust_env=False, proxy=cloud_proxy(), limits=httpx.Limits(max_connections=16))
 usage = {}
 from annie_adapters.decision import DecisionClient
@@ -67,9 +72,9 @@ class Alice:            # 旁路：心里话、反思、每日念头，生产用
 
 class Client:
     def __init__(s, stub): s.stub, s.who, s.resent, s.hurt = stub, None, 0, 0
-    persona_snapshot = {"style_id": "annie"}
+    persona_snapshot = {"style_id": os.environ.get("STYLE", "annie")}
     speakers = property(lambda s: SimpleNamespace(public=lambda: {"status": "matched", "name": s.who} if s.who else {"status": "unknown"}))
-    def active_persona_profile(s): return PROFILES["annie"]
+    def active_persona_profile(s): return PROFILES[os.environ.get("STYLE", "annie")]
     def inner_changed(s): s.resent += 1
     def publish(s, kind, **f): pass
     async def ask_decision(s, state, questions):    # d3 在内网连不上，用阿里线上的 decision-model（同一协议，配置里的保底）
@@ -86,16 +91,30 @@ def tail(at):
 
 class Voice:
     """一段对话：现在的指令、画面和刚看的一眼。"""
-    def __init__(s, svc, clock, think): s.svc, s.clock, s.think, s.scene, s.fresh = svc, clock, think, "", None
+    def __init__(s, svc, clock, think): s.svc, s.clock, s.think, s.scene, s.fresh = svc, clock, think, "", None; s.words = ""
     def instructions(s):
+        if s.short and os.environ.get("FORM") == "live":   # 和程序里一样的拼法（annie_brain.saying + realtime._facts_of_the_moment）
+            from annie_brain import saying as Y
+            st = os.environ.get("STYLE", "annie"); words = s.words; hints = []
+            if R.ASKS_WEATHER.search(words): hints.append("实时天气现在查不了，直说。")
+            if R.ASKS_FAVOUR.search(words): hints.append("查东西、设提醒、记人、换声音换性格这些，你的身体会自己去办，结果会写进对话；还没看到结果，就别说办好了，也别编。")
+            if R.ASKS_MOTION.search(words): hints.append("你能做的动作和表情只有：附和小点头、摇头、看左边、看右边、往上看、连眨两下、惊讶、坏笑、得意、怀疑、害羞。对方要的在里面，你就已经在做了，顺嘴接一句，别描述动作；不在里面就直说做不了。")
+            facts = (R.SOUNDS_HINT + R.clock_instructions(s.clock["now"]) + s.svc.hint("a", brief=True) + speaker_hint(s.svc._partner("a")) + ("\n【这件事】" + "".join(hints) if hints else "")
+                     + ("\n【眼前】" + s.scene.split("】", 1)[-1] if s.scene else "\n【眼前】现在没有画面，看不见面前是谁、什么样。" if R.ASKS_TO_SEE.search(words) else "") + (R.fresh_view_hint(*s.fresh) if s.fresh else ""))
+            return Y.instructions(Y.portrait(None, PROFILES[st]["brain"]), facts)
+        if s.short and os.environ.get("FORM"):
+            st = os.environ.get("STYLE", "annie")
+            return (Q.BODY + (Q.WARM.get(st) or Q.STYLE[st] if os.environ.get("WARM") else Q.STYLE[st]) + Q.TALK + R.SOUNDS_HINT + R.clock_instructions(s.clock["now"]) + s.svc.hint("a") + speaker_hint(s.svc._partner("a"))
+                    + ("\n【眼前】" + s.scene.split("】", 1)[-1] if s.scene else "") + (R.fresh_view_hint(*s.fresh) if s.fresh else "") + (Q.SIMPLE if os.environ["FORM"] == "simple" else Q.FORM))
         if s.short:
             facts = s.svc.hint("a")
             return (SHORT + R.SOUNDS_HINT + R.clock_instructions(s.clock["now"]) + facts + speaker_hint(s.svc._partner("a"))
-                    + ("\n【眼前】" + s.scene.split("】", 1)[-1] if s.scene else "") + (R.fresh_view_hint(*s.fresh) if s.fresh else "") + THINK_SHORT)
-        persona, _ = session_instructions("annie", PROFILES, {}, None, physical_actions=True, self_notes="")
+                    + ("\n【眼前】" + s.scene.split("】", 1)[-1] if s.scene else "") + (R.fresh_view_hint(*s.fresh) if s.fresh else "") + ((SILENT if os.environ.get("SILENT") else "") + THINK_MOOD if os.environ.get("MOOD") else THINK_SHORT))
+        persona, _ = session_instructions(os.environ.get("STYLE", "annie"), PROFILES, {}, None, physical_actions=True, self_notes="")
         text = R.visual_instructions(persona + tail(s.clock["now"]) + s.svc.hint("a") + WAKE_ADDRESS_INSTRUCTIONS + speaker_hint(s.svc._partner("a")), s.scene, fresh=bool(s.fresh))
         return text + (R.fresh_view_hint(*s.fresh) if s.fresh else "") + (THINK if s.think else "")
 
+import prompts as Q
 class RT:
     def __init__(s, model): s.model = model; s.sock = QwenRealtimeSocket(realtime_url(os.environ.get("ANNIE_REALTIME_URL") or DEFAULT_URL, model), KEY); s.sent = None; s.stale = []
     async def open(s, text):
@@ -170,7 +189,7 @@ async def one(label, name, seed, args):
             if not svc.tasks: return
             await asyncio.gather(*list(svc.tasks), return_exceptions=True)
     async def ask(prompt, shown, user=None):
-        text = voice.instructions(); hint = svc.hint("a")
+        voice.words = prompt; text = voice.instructions(); hint = svc.hint("a")
         said, first, marks = await link.turn(prompt, text)
         inner = re.match(r"\s*【([^】]*)】\s*", said) if args.think else None
         spoken = said[inner.end():] if inner else said

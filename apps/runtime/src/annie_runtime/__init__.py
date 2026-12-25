@@ -39,6 +39,7 @@ from annie_observability import ProcessProbe, Recorder, RuntimeEvent
 from annie_runtime.audio_devices import RoomAudioDevices
 from annie_runtime.events import EventService
 from annie_runtime.idle import IdleService
+from annie_runtime.jsonl_log import append_rows
 from annie_runtime.realtime import RealtimeRobot
 from annie_runtime.reminders import ReminderService
 from annie_runtime.room_monitor import RoomMonitor
@@ -903,6 +904,8 @@ class HarborRuntime:
         face_idle_patrol_enabled: bool = True,
         face_perception_enabled: bool = True,
         face_semantic_emotion_enabled: bool = True,
+        maai=None,
+        logs_dir=None,
         recording_keep_days: int = 7,
         tts_mixed_mode_enabled: bool = False,
         acoustic_url: str | None = None,
@@ -1065,6 +1068,8 @@ class HarborRuntime:
         self.face_idle_patrol_enabled = bool(face_idle_patrol_enabled)
         self.face_perception_enabled = bool(face_perception_enabled)
         self.face_semantic_emotion_enabled = bool(face_semantic_emotion_enabled)
+        self.maai = maai  # annie_runtime.maai.MaaiListener: when to nod while someone talks
+        self.logs_dir = logs_dir  # var/logs: the 3D preview's decisions go to face/<day>/
         if recording_dir is not None:
             from annie_runtime.audio_archive import AudioArchive
 
@@ -2008,6 +2013,10 @@ class HarborRuntime:
             return None
         return self.room_monitors[robot_id].view_details()
 
+    def log_face_performances(self, robot_id, rows):
+        """演出日志: what the 3D preview decided to act out, or why not. Blocking file write."""
+        return append_rows(self.logs_dir / "face", robot_id, rows) if self.logs_dir else 0
+
     def room_observations(self, robot_id):
         monitor = self.room_monitors[robot_id]
         listeners = self.playback_listeners.get(robot_id, ())
@@ -2103,6 +2112,8 @@ class HarborRuntime:
             for connection in connections:
                 connection.start()
         self._viseme_probe = asyncio.create_task(self._probe_viseme())
+        if self.maai is not None:
+            await self.maai.start()
 
     def viseme_status(self):
         """External Windows tts_viseme liveness per Room, from its reb_sam viseme_health."""
@@ -2154,6 +2165,8 @@ class HarborRuntime:
 
     async def close(self):
         await self.process_probe.close()
+        if self.maai is not None:
+            await self.maai.close()
         for robot in self.robots.values():
             if robot.audio_archive is not None:
                 robot.audio_archive.close()
@@ -2925,6 +2938,8 @@ class HarborRuntime:
                 "perception_alive": self.face_perception_enabled,
                 "semantic_emotion": self.face_semantic_emotion_enabled,
             },
+            # When to nod while someone talks: a sidecar started with the runtime.
+            "maai": self.maai.snapshot() if self.maai is not None else {"state": "off"},
             "capabilities": {
                 "brain": "fake",
                 "room": room_capability,

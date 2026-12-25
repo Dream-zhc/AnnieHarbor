@@ -5,10 +5,12 @@ import {useEffect,useRef,useState} from 'react';
 import {api,robotPath} from './api';
 import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,decodeFaceFrames,decodeFaceStop,emotionText,FaceTimeline,
   PlaybackClock,semanticEmotionText,streamKey,TTS_RATE} from './face-frames';
+import {type Decision,type GroupId,type MomentKind} from './face-director';
 import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,type Demeanor,DEMEANOR_MOUTH,DEMEANORS,
   EMOTION_ONSET_CLIPS,ExpressionLayer,FACE_COMMANDS,restrainMouth,restrainSpeechSmile,saveDemeanor,savedDemeanor,SOUND_ONSET_CLIPS,
   type SpeechCue,type TriggerSource} from './face-rig';
-import {AliveEngine,ATTENTION_LABELS,IDLE_LABELS,type IdleMood,type PerceptionSnapshot,type SimPerceptionEvent} from './face-perception';
+import {AliveEngine,ATTENTION_LABELS,type BackchannelUse,IDLE_LABELS,type IdleMood,type MaaiStatus,maaiText,type PerceptionSnapshot,
+  type SimPerceptionEvent} from './face-perception';
 import {usePodReadout} from './annie-state-pod';
 import {createFaceView,type FaceView} from './face-scene';
 import {isGlbModel,modelCredit,modelLabel,useAnnaLibrary,type Selection,type Avatar} from './local-avatar';
@@ -27,6 +29,7 @@ import {CURATED_MOTIONS,getPoolMotion,MOTION_POOL_LABELS,type MotionPoolKey,
 import {GNM_SAMPLE_CLIP} from './face-gnm-clip';
 import './face-preview.css';
 
+const PLAY_START_S=0.2;     // 第一包声音到了以后，扬声器大约这么久开始播
 const RECEIPT_WAIT_MS=600;  // the speaker starts ~0.2 s after the first PCM; wait for its cursor first
 const HEALTH_STALE_MS=6000;  // the sidecar beats every 2 s
 const RELEASE_S=0.12;
@@ -46,6 +49,24 @@ const SIM_PERCEPTION_BUTTONS:{id:SimPerceptionEvent;label:string}[]=[
   {id:'gas',label:'闻到气味'},{id:'sound',label:'听到动静'},{id:'wake',label:'模拟唤醒'},
   {id:'user_speaking',label:'模拟倾听'},{id:'clear',label:'清空感知'},
 ];
+const SIM_TALK_BUTTONS:{id:SimPerceptionEvent;label:string}[]=[
+  {id:'friend',label:'熟人来了'},{id:'press',label:'用力按'},{id:'touch_nose',label:'碰鼻子'},{id:'pat_shoulder',label:'拍肩膀'},
+  {id:'laugh',label:'对方大笑'},{id:'good_news',label:'说好消息'},{id:'sad_news',label:'说难过的事'},
+  {id:'praise',label:'夸她'},{id:'scold',label:'怼她'},{id:'thinking',label:'让她想一想'},{id:'asked',label:'她问完等你'},
+];
+// 服务端自己安排的动作（不是用户点名的）带固定前缀：倾听歪头、停顿点头、等待时抬眼、被碰、说完后的感受。
+const AUTO_MOTION=/^(listen|keep|think|quiet|nod|inner)-/;
+// 说完后决策模型按这轮的感受挑的动作 → 判断层的一件事，再由动作库挑变体来演。
+const INNER_MOMENTS:Record<string,readonly [MomentKind,GroupId?]>={
+  shy:['praise','bashful'],shy_retract:['praise','bashful'],proud:['praise','proud'],smirk:['praise','proud'],
+  sigh_droop:['scold','helpless'],think_tilt:['sad','care'],
+};
+/** 最近一次决定，例：轻碰头脸 · 看见了 → 享受.轻.01；没做时写原因。 */
+export function decisionText(row:Decision|null){
+  if(!row)return '还没有';
+  const facts=row.facts.filter(item=>item!==row.moment);
+  return [row.moment,...facts].join(' · ')+(row.pick?' → '+row.pick:' → 没做：'+row.skip);
+}
 const SOURCE_LABELS:Record<string,string>={speaker:'机器人扬声器',browser_test:'网页试听',audition_jaw:'网页试听 · 音量补口型',estimate:'按到达时间估算'};
 
 type Health={status:string;engine?:string;device?:string;reason?:string;inferMs?:number;latencyMs?:number;
@@ -80,11 +101,13 @@ export function healthText(health:Health|null,now:number){
 
 type FaceConfig={idle_patrol?:boolean;perception_alive?:boolean;semantic_emotion?:boolean};
 
-export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,cloudEmotion=null,d3Ready,listeningSeq,
-  robotId,generation,statusRevision,energyPct}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
-  selection:{current:Selection};faceConfig?:FaceConfig;cloudEmotion?:string|null;
+export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,maaiStatus,cloudEmotion=null,d3Ready,listeningSeq,
+  robotId,generation,statusRevision,energyPct,personaId=null,valence=null,askingTurn=null}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
+  selection:{current:Selection};faceConfig?:FaceConfig;maaiStatus?:MaaiStatus;cloudEmotion?:string|null;
   d3Ready:boolean;listeningSeq:number|null;
-  robotId:string;generation?:number;statusRevision:number;energyPct:number|null}){
+  robotId:string;generation?:number;statusRevision:number;energyPct:number|null;
+  /** 当前性格的 id、心情（−1～1）、最近一段以问句收尾的回复是哪一轮。 */
+  personaId?:string|null;valence?:number|null;askingTurn?:string|null}){
   const {snapshot}=usePodReadout(robotId,generation,statusRevision);
   // File handles stay in the current workbench tab only. Never send the folder to the server.
   const [saved,setLocal]=useState(selection.current);
@@ -162,7 +185,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const [idlePatrol,setIdlePatrol]=useState(idlePatrolDefault);
   const [perceptionOn,setPerceptionOn]=useState(perceptionDefault);
   const [maai,setMaai]=useState(true);
-  const [semanticListening,setSemanticListening]=useState(false);
+  const [semanticListening,setSemanticListening]=useState(true);
   const [listenerLabel,setListenerLabel]=useState('');
   const nextListenRequest=useRef(0);
   const [personAngle,setPersonAngle]=useState<number|null>(null);
@@ -171,7 +194,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const edited=useRef({patrol:false,perception:false,semantic:false});
   const [view,setView]=useState<View|null>(null);
   const previewYaw=personAngle===null?null:personAngle*Math.PI/180;
-  const currentSettings={gain,demeanor,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion,previewYaw,previewMood,energyPct};
+  const currentSettings={gain,demeanor,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion,previewYaw,previewMood,energyPct,
+    personaId,valence,askingTurn};
   const settings=useRef(currentSettings);
   settings.current=currentSettings;
   const core=useRef<{timeline:FaceTimeline;clock:PlaybackClock;layer:ExpressionLayer;alive:AliveEngine;
@@ -179,7 +203,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     servoFrame:Float32Array;neckDeg:{yawDeg:number;pitchDeg:number;rollDeg:number};
     activeMood:string|null;activeSounds:string[];
     lastMoodBeatKey:string|null;lastMoodBeatAt:number;speaking:boolean;source:string|null;
-    social:CoExpression;coord:CoordMeter;inhaledKey:string|null}|null>(null);
+    social:CoExpression;coord:CoordMeter;uses:BackchannelUse[]}|null>(null);
   if(!core.current){
     const startSec=performance.now()/1000;
     core.current={timeline:new FaceTimeline(),clock:new PlaybackClock(),
@@ -187,7 +211,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       alive:new AliveEngine(startSec),rooms:{},health:null,command:null,shown:new Float32Array(ARKIT_COUNT),
       servoFrame:new Float32Array(SERVO_COUNT),neckDeg:{yawDeg:0,pitchDeg:0,rollDeg:0},
       activeMood:null,activeSounds:[],lastMoodBeatKey:null,lastMoodBeatAt:-Infinity,speaking:false,source:null,
-      social:new CoExpression(),coord:new CoordMeter(),inhaledKey:null};
+      social:new CoExpression(),coord:new CoordMeter(),uses:[]};
   }
 
   useEffect(()=>{
@@ -223,6 +247,14 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     const state=core.current!;
     if(!state.layer.trigger(name,performance.now()/1000,1,source))return;
     state.command={label:COMMAND_LABELS[name]??name,from,at:Date.now()};
+  };
+
+  const simulate=(btn:{id:SimPerceptionEvent;label:string})=>{
+    const state=core.current!;
+    state.layer.stopPreview();
+    state.alive.simulate(btn.id,performance.now()/1000);
+    if(btn.id==='asked')state.layer.askBack();
+    state.command={label:btn.label,from:'感知模拟',at:Date.now()};
   };
 
   const triggerModel=(action:ModelMorphAction)=>{
@@ -276,16 +308,19 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       let speech:SpeechCue|undefined;
       if(key&&key===timeline.key){
         const ahead=speaking&&cursor!==null&&source!=='audition_jaw'?timeline.lookahead(cursor):null;
+        const asking=settings.current.askingTurn!==null&&timeline.chunks.at(-1)?.conversationId===settings.current.askingTurn;
         speech={silentAhead:ahead?.silentS??0,
           until:ahead?.until??(timeline.final&&timeline.stoppedAt===null?'end':'unknown'),
           interrupted:timeline.stoppedAt!==null,mood:timeline.semanticEmotion??settings.current.cloudEmotion??null,
-          accents:ahead&&cursor!==null?timeline.accents(cursor):undefined};
-      }
-      // 回复的表情帧到了、声音还没开始播：先吸一口气准备开口（每段回复一次）。
-      if(!speaking&&key&&key===timeline.key&&timeline.firstArrival!==null&&timeline.stoppedAt===null&&
-        cursor===null&&state.inhaledKey!==key){
-        state.inhaledKey=key;
-        state.layer.trigger('inhale',now/1000,1,'auto');
+          accents:ahead&&cursor!==null?timeline.accents(cursor):undefined,asking};
+        // 表情帧已到、声音还没开始播：按开头的静音算出还有多久能听见她，好在那之前看回来、吸口气。
+        if(cursor===null&&timeline.firstArrival!==null&&timeline.stoppedAt===null){
+          const lead=timeline.lookahead(timeline.firstStart??0);
+          if(lead.until==='voice'){
+            speech.until='voice';
+            speech.silentAhead=lead.silentS+Math.max(0.05,PLAY_START_S-(now-timeline.firstArrival)/1000);
+          }
+        }
       }
       const release=1-Math.exp(-dt/(timeline.stoppedAt===null?RELEASE_S:INTERRUPT_RELEASE_S));
       const amount=settings.current.gain;
@@ -294,6 +329,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         else base[i]-=base[i]*release;
       }
       const nowSec=now/1000;
+      state.alive.persona=settings.current.personaId;state.alive.valence=settings.current.valence;
       const directive=state.alive.step(nowSec,{
         speaking,
         hasManual:state.layer.hasManualActive(nowSec),
@@ -306,8 +342,21 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         energyPct:settings.current.energyPct,
       });
       const social=settings.current.perceptionOn?state.social.step(nowSec,dt,speaking):null;
+      state.alive.gloomy=(social?.weights.mouthFrownLeft??0)>0.01;
+      for(const kind of state.social.takeEvents()){
+        // 微笑和发愁由共情层直接跟着对方的脸走；大笑、凑近才另选一条表情。
+        if(kind==='smile'||kind==='sad')state.alive.director.mirrored(kind,nowSec,speaking?'speak':'rest');
+        else state.alive.director.notice(kind,nowSec,{seen:true});
+      }
       const head=state.layer.apply(base,nowSec,speaking,state.shown,amount,{...directive,reducedMotion:motion.matches},
         speech,social);
+      for(const {id,end} of state.layer.takeEnded())state.alive.director.ended(id,end);
+      const use=state.alive.takeBackchannelUse();
+      if(use){
+        // 已经有点头在播时，动作层不会再叠一次。
+        if(use.used&&!state.layer.activeNames.includes('listen_'+use.used)){delete use.used;use.skip='nodding';}
+        state.uses.push(use);
+      }
       let mood:string|null=null;
       let sounds:string[]=[];
       if(settings.current.semanticOn){
@@ -428,9 +477,16 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
             Number.isSafeInteger(data.stream_epoch))state.timeline.stop(streamKey(data.conversation_id,Number(data.stream_epoch)),null);
         }else if(channel==='main'){
           if(message.type==='action_trigger'&&settings.current.follow){
-            const script=(message.data as {script_id?:unknown}|undefined)?.script_id;
-            const clip=typeof script==='string'?ACTION_CLIPS[script]:undefined;
-            if(clip)trigger(clip,'对话动作 '+script,'cloud');
+            const data=message.data as {script_id?:unknown;conversation_id?:unknown}|undefined;
+            const script=typeof data?.script_id==='string'?data.script_id:'';
+            const auto=AUTO_MOTION.exec(String(data?.conversation_id??''))?.[1];
+            const felt=auto==='inner'?INNER_MOMENTS[script]:undefined;
+            // 这些是给机器人本体发的。预览自己会倾听、思考和回应触摸，再照播一遍就重了，
+            // 只借用两样：服务端听出对方停顿的那一刻，和说完后她这一轮的感受。
+            if(settings.current.perceptionOn&&auto&&(auto!=='inner'||felt)){
+              if(auto==='nod')state.alive.observePause(now/1000);
+              if(felt)state.alive.director.notice(felt[0],now/1000,{hint:felt[1]});
+            }else if(ACTION_CLIPS[script])trigger(ACTION_CLIPS[script],'对话动作 '+script,'cloud');
           }
         }
         if(channel==='facecoord'){
@@ -449,6 +505,22 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       }));
     return ()=>{for(const subscription of subscriptions)subscription.close();};
   },[roomId,robotId,urls?.sam,urls?.voice,urls?.main,urls?.visualdata,urls?.visualllm,urls?.facecoord]);
+
+  // MaAI 每个时机最后做没做，交给主程序和分数存在一起，之后调门槛有据可查。
+  useEffect(()=>{
+    const view=Math.random().toString(36).slice(2,10)||'0';
+    const send=()=>{
+      const rows=core.current!.uses.splice(0).slice(-50);
+      if(rows.length)void api(robotPath(robotId)+'/face-preview/backchannel','POST',{view,rows}).catch(()=>{});
+      // 演出日志：每个决定一行，没做的也记。指出「这里不对」时，按时间就能查到是没收到、判断错还是没演好。
+      const offset=Date.now()-performance.now();
+      const acts=core.current!.alive.director.takeRows().slice(-50)
+        .map(({at,...row})=>({ts_ms:Math.round(offset+at*1000),...row}));
+      if(acts.length)void api(robotPath(robotId)+'/face-preview/performances','POST',{view,rows:acts}).catch(()=>{});
+    };
+    const timer=window.setInterval(send,2000);
+    return ()=>{window.clearInterval(timer);send();};
+  },[robotId]);
 
   useEffect(()=>{
     const timer=window.setInterval(()=>{
@@ -507,9 +579,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         }
         const cue=result.cue;
         nextListenRequest.current=start+(cue==='wait'?1250:2500);
-        if(cue==='joy'||cue==='care'){
-          state.layer.trigger(cue==='joy'?'listen_joy':'listen_care',performance.now()/1000,1,'auto','social_gaze');
-        }
+        if(cue==='joy'||cue==='care')state.alive.director.notice(cue==='joy'?'good_news':'sad',performance.now()/1000);
         setListenerLabel((cue==='joy'?'微笑':cue==='care'?'关切':'继续听')+' · '+result.latency_ms+' ms');
       }catch{if(!controller.signal.aborted)setListenerLabel('本次未收到判定');}
     },90);
@@ -517,8 +587,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   },[listening,listeningSeq,generation,robotId]);
   const mood=view?.alive.idleMood;
   const bcMs=view?.alive.bcInferMs;
-  const bcLabel=!perceptionOn?'感知已关闭':!maai?'原有规则':view?.alive.simulated?'模拟使用原规则':
-    bcMs==null?'无模型数据 · 原规则':(view?.alive.bcGesture??'模型在线')+' · '+Math.round(bcMs)+' ms';
+  const bcLabel=!perceptionOn?'感知已关闭':!maai?'按停顿点头':view?.alive.simulated?'模拟时不点头':
+    bcMs==null?maaiText(maaiStatus):(view?.alive.bcGesture??'模型在线')+' · '+Math.round(bcMs)+' ms';
   const angleText=personAngle===null?'实时感知':personAngle===0?'正面':(personAngle<0?'左':'右')+Math.abs(personAngle)+'°';
   const simDisabled=!loaded||!perceptionOn;
   const playingDemo=view?.previewKind==='showcase'||view?.previewKind==='motion'||view?.previewKind==='performance';
@@ -594,7 +664,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
           core.current!.command={label:GNM_SAMPLE_CLIP.label,from:'GNM 表情捕捉',at:Date.now()};
         }}>{view?.previewKind==='performance'?'停止 GNM':'GNM 表情'}</button>
       <button type="button" className="face-sim-btn" disabled={busy}
-        title="从 24 条精选 Reachy Mini 动作中随机播一条，不连抽同一条"
+        title={`从 ${CURATED_MOTIONS.length} 条精选 Reachy Mini 动作中随机播一条，不连抽同一条`}
         onClick={()=>playPoolMotion(null)}>随机动作</button>
       <select className="face-pool-select" aria-label="Reachy 动作池" disabled={busy} value=""
         onChange={event=>{const id=event.target.value;if(id)playPoolMotion(id);}}>
@@ -663,7 +733,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       <div className="face-focus-title face-bc">
         <label><input type="checkbox" checked={maai} disabled={!perceptionOn}
           onChange={event=>setMaai(event.target.checked)}/>MaAI 中文倾听</label>
-        <span title="只调节点头和抬眉时机。毫秒数为最近一次模型推理耗时。勾选后有数据才生效。"
+        <span title={['随主程序自动启动，只调节点头和抬眉时机。毫秒数为最近一次模型推理耗时。',
+          maaiStatus?.reason&&'原因：'+maaiStatus.reason,maaiStatus?.log&&'日志：'+maaiStatus.log].filter(Boolean).join('\n')}
           className={maai&&perceptionOn&&bcMs!=null?'face-focus-angle':''}>{bcLabel}</span>
       </div>
       <div className="face-focus-title face-bc" title="只在真实倾听时，请在线 D3 判断当前稳定转写。仅在本页做表情，不出声或下发动作。">
@@ -682,12 +753,17 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         {SIM_PERCEPTION_BUTTONS.map(btn=><button key={btn.id} type="button" className="face-sim-btn"
           disabled={!loaded||!perceptionOn}
           onClick={()=>{
-            core.current!.layer.stopPreview();
             if(btn.id==='clear'){setPersonAngle(null);setPreviewMood(null);}
-            core.current!.alive.simulate(btn.id,performance.now()/1000);
-            core.current!.command={label:btn.label,from:'感知模拟',at:Date.now()};
+            simulate(btn);
           }}>{btn.id==='user_speaking'&&view?.alive.simulated&&view.alive.userSpeaking?'结束模拟倾听':btn.label}</button>)}
       </div>
+      <div className="face-alive-sim" role="group" aria-label="模拟对方的举动和对话阶段">
+        {SIM_TALK_BUTTONS.map(btn=><button key={btn.id} type="button" className="face-sim-btn"
+          disabled={!loaded||!perceptionOn} onClick={()=>simulate(btn)}>{btn.label}</button>)}
+      </div>
+      <div className="face-decision" role="status"
+        title="判断层最近一次决定：发生了什么、现场怎样 → 选了哪组表情、哪一档、哪条变体。没做也写原因。每条都记在 var/logs/face">
+        刚才：<strong>{decisionText(view?.alive.decision??null)}</strong></div>
     </details>
     <div className="face-preview-status">
       <span className={'face-pill tone-'+health.tone} title={health.title}>{health.text}</span>

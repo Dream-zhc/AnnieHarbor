@@ -64,7 +64,7 @@ test('fresh coordinates point the eyes; a slow text description only lends its n
 /** 每 1/60 秒走一帧，返回她还看着人的最后时刻。 */
 function lookingUntil(alive,from,feed){
   let last=null;
-  for(let t=from;t<from+9;t+=1/60){feed?.(t);if(alive.step(t,idle).layer==='social_gaze')last=t;}
+  for(let t=from;t<from+9;t+=1/60){feed?.(t);if(alive.step(t,idle).facing)last=t;}
   return last-from;
 }
 

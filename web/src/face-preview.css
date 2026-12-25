@@ -279,6 +279,8 @@
   color: var(--text-sub);
 }
 .face-alive-grid strong { color: var(--text-main); font-weight: 500; }
+.face-decision { margin-top: 6px; font-size: 11px; color: var(--text-sub); overflow-wrap: anywhere; }
+.face-decision strong { color: var(--text-main); font-weight: 500; }
 .face-alive-sim {
   display: flex;
   flex-wrap: wrap;

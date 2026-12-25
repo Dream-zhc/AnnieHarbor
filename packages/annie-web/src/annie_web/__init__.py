@@ -5,6 +5,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated, Literal
 
 from annie_core import InputRejectedError, RobotQueueFullError, RobotUnavailableError
 from fastapi import FastAPI, HTTPException, Request
@@ -21,6 +22,46 @@ class ListeningPreviewInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     seq: int = Field(gt=0)
     generation: int = Field(ge=0)
+
+
+class BackchannelUse(BaseModel):
+    """One MaAI cue and what the 3D preview did with it."""
+
+    model_config = ConfigDict(extra="forbid")
+    audio_end_ms: int = Field(gt=0)
+    p: float = Field(ge=0, le=1)
+    used: str | None = Field(default=None, pattern="^(nod|brow)$")
+    skip: str | None = Field(default=None, pattern="^[a-z_]{1,24}$")
+
+
+class BackchannelUseInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    view: str = Field(pattern="^[a-z0-9]{1,16}$")  # which open preview: two tabs each report
+    rows: list[BackchannelUse] = Field(min_length=1, max_length=50)
+
+
+FixedWords = Annotated[str, Field(pattern=r"^[\w .·（）()-]{1,24}$")]
+
+
+class FacePerformance(BaseModel):
+    """One decision of the 3D preview: what happened and what she did, or why she did nothing."""
+
+    model_config = ConfigDict(extra="forbid")
+    ts_ms: int = Field(gt=0)
+    moment: FixedWords
+    phase: Literal["rest", "listen", "gap", "speak", "after"]
+    facts: list[FixedWords] = Field(max_length=8)
+    score: list[Annotated[float, Field(ge=-1, le=1)]] = Field(min_length=3, max_length=3)
+    pick: FixedWords | None = None
+    runner_up: FixedWords | None = None
+    skip: FixedWords | None = None
+    end: FixedWords | None = None
+
+
+class FacePerformanceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    view: str = Field(pattern="^[a-z0-9]{1,16}$")
+    rows: list[FacePerformance] = Field(min_length=1, max_length=50)
 
 
 class TurnInput(BaseModel):
@@ -460,6 +501,23 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
         if not client:
             return {"status": "offline"}
         return await client.preview_listening_expression(body.seq, body.generation)
+
+    @app.post("/api/robots/{robot_id}/face-preview/backchannel")
+    async def backchannel_used(robot_id: str, body: BackchannelUseInput):
+        """Kept beside the MaAI scores: which cues became a nod, and why the others did not."""
+        require_robot(robot_id)
+        maai = getattr(runtime, "maai", None)
+        if maai is None:
+            return {"saved": 0}
+        rows = [{"view": body.view, **row.model_dump(exclude_none=True)} for row in body.rows]
+        return {"saved": await asyncio.to_thread(maai.record_used, robot_id, rows)}
+
+    @app.post("/api/robots/{robot_id}/face-preview/performances")
+    async def face_performances(robot_id: str, body: FacePerformanceInput):
+        """演出日志: every expression decision of the 3D preview, kept in var/logs/face."""
+        require_robot(robot_id)
+        rows = [{"view": body.view, **row.model_dump(exclude_none=True)} for row in body.rows]
+        return {"saved": await asyncio.to_thread(runtime.log_face_performances, robot_id, rows)}
 
     @app.get("/api/robots/{robot_id}/diagnostics")
     async def realtime_diagnostics(robot_id: str):

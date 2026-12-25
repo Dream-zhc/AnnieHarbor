@@ -1,6 +1,7 @@
 // 对方的脸（视觉旁路 annie-user-face 发到 reb_sam 的 face_user）带来的共情回应：
 // 对方要笑时一起笑（看笑容起势提前判断，不等笑满）、挑眉时跟着挑一点、皱眉难过时露出关切、
 // 点头时回应；再按脸的大小估计对方离多远，眼睛据此会聚。只出叠加量，不碰说话口型。
+import type {MomentKind} from './face-director.ts';
 import {envelope,type SocialCue} from './face-rig.ts';
 
 /** 画面里主要的那张脸（最大的那张），各项 0–1；头姿是弧度，低头为正。 */
@@ -52,6 +53,7 @@ const STALE_S=0.7;         // 这么久没有新帧就当对方不在画面里
 const SMILE_SPAN=0.55;     // 从本人平时的嘴角到明显笑容，大约差这么多
 const PREDICT_S=0.4;       // 按笑容起势往前看这么远
 const NOD_COOLDOWN_S=1.8;
+const LEAN_IN_M=0.42;       // 从半米多外凑到这么近，算「凑近」
 
 /** 平滑、去掉本人基线（有人天生嘴角上扬）、估计变化速度。 */
 class Channel{
@@ -87,6 +89,9 @@ export class CoExpression{
   private frames:number[]=[];
   private latest:UserFace|null=null;
   private predicted=0;
+  private events:MomentKind[]=[];
+  private toldAt:Partial<Record<MomentKind,number>>={};
+  private farAt=-Infinity;
 
   /** 一帧对方的脸（null：画面里没人了）。 */
   ingest(face:UserFace|null){
@@ -124,6 +129,14 @@ export class CoExpression{
 
   get present(){return this.latest!==null;}
 
+  /** 对方脸上刚发生的明显变化（笑起来、大笑、发愁、凑近），只报一次。 */
+  takeEvents(){return this.events.splice(0);}
+
+  private tell(kind:MomentKind,now:number,again:number){
+    if(now-(this.toldAt[kind]??-Infinity)<again)return;
+    this.toldAt[kind]=now;this.events.push(kind);
+  }
+
   readout(now:number):CoExpressionReadout{
     const present=this.latest!==null&&now-this.lastAt<=STALE_S;
     const state:CoExpressionReadout['state']=!present?'none':this.co>0.15?'co_smile':this.concern>0.2?'concern':
@@ -150,6 +163,14 @@ export class CoExpression{
     // 关切：对方皱眉、撇嘴超过 0.6 s 又没在笑；不去模仿生气，只是眉心上提、头轻轻一歪。
     const sad=present&&this.frown.relative(0.4)>0.3&&level<0.15;
     this.concernFor=sad?this.concernFor+dt:0;
+    if(present){
+      const open=this.latest!.jawOpen;
+      if(level>0.72&&open>0.22)this.tell('laugh',now,8);
+      else if(level>0.35)this.tell('smile',now,12);
+      if(this.concernFor>0.6)this.tell('sad',now,15);
+      if((this.distance??1)>0.55)this.farAt=now;
+      else if((this.distance??1)<LEAN_IN_M&&now-this.farAt<1.5)this.tell('near',now,6);
+    }
     const concernGoal=this.concernFor>0.6&&!speaking?1:0;
     this.concern+=(concernGoal-this.concern)*(1-Math.exp(-dt/(concernGoal?0.4:0.8)));
     const brow=present?this.brow.relative(0.45)*(speaking?0.12:0.3):0;

@@ -1,0 +1,735 @@
+From c2e7b4cac81e498671a2be8e4d4c154fafc3d009 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 03:54:20 +0000
+Subject: [PATCH] =?UTF-8?q?fix(aliveness):=20=E7=9C=9F=E5=AE=9E=E6=A8=A1?=
+ =?UTF-8?q?=E5=9E=8B=E6=B5=8B=E5=87=BA=E7=9A=84=E7=AC=AC=E4=BA=8C=E6=89=B9?=
+ =?UTF-8?q?=E9=97=AE=E9=A2=98=EF=BC=9A=E6=8D=A2=E4=BA=BA=E4=B8=8D=E6=80=AA?=
+ =?UTF-8?q?=E9=94=99=E4=BA=BA=E3=80=81=E5=B0=8F=E5=BF=B5=E5=A4=B4=E4=B8=8D?=
+ =?UTF-8?q?=E8=AE=B8=E7=BC=96=E3=80=81=E5=86=B3=E7=AD=96=E6=A8=A1=E5=9E=8B?=
+ =?UTF-8?q?=E6=94=B9=E5=90=8D?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 换了人时写明“前面有些话是别人说的”，心情原因也不再指着眼前这位；心情低时不再写“原因：李四来了”
+- 每日小念头必须出自真发生过的事，天气、冷热、零件一律不要；之前 12 次生成 12 次都在编
+- 阿里决策模型改名为 decision-model，旧名已 404，D3 离线时的保底一直没生效
+- 拦住模型泄漏的思考过程，丢掉它自己编的英文标签（[blush] 等），免得 TTS 念出来或吞句
+- 人设写明有脸有嘴，不再说“我没有脸，红不了”
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QmerVHZ1ZocfFAx5ZneVWf
+---
+ apps/runtime/src/annie_runtime/inner_life.py  |  56 +++++++--
+ apps/runtime/src/annie_runtime/realtime.py    |   9 +-
+ .../src/annie_runtime/speech_expression.py    |  58 ++++++++-
+ config/providers.toml                         |   5 +-
+ .../src/annie_adapters/decision.py            |   4 +-
+ .../src/annie_brain/alice_aliveness.py        |  37 ++++--
+ .../annie-brain/src/annie_brain/inner_life.py |  12 +-
+ .../annie-brain/src/annie_brain/persona.py    |   2 +-
+ tests/test_alice_aliveness.py                 |  14 ++-
+ tests/test_aliveness_misfires.py              | 112 +++++++++++++++++-
+ tests/test_decision_model.py                  |   2 +-
+ tests/test_tts_sounds.py                      |   2 +-
+ 12 files changed, 268 insertions(+), 45 deletions(-)
+
+diff --git a/apps/runtime/src/annie_runtime/inner_life.py b/apps/runtime/src/annie_runtime/inner_life.py
+index f1ef432..cc4e4b8 100644
+--- a/apps/runtime/src/annie_runtime/inner_life.py
++++ b/apps/runtime/src/annie_runtime/inner_life.py
+@@ -204,6 +204,9 @@ class InnerLifeService:
+         self.daily_mind_tried = dict.fromkeys(robots)
+         self.unanswered_proactive = dict.fromkeys(robots, 0)
+         self.alone_since = dict.fromkeys(robots)
++        self.mood_scope = dict.fromkeys(robots)  # whose doing the current mood reason is
++        self.audience = dict.fromkeys(robots, 0)  # goes up when everyone has left
++        self.heard_from = {robot_id: deque(maxlen=8) for robot_id in robots}  # (chat, name, audience)
+         self.turn_seq = dict.fromkeys(robots, 0)
+         self.alice_stats = {
+             robot_id: {
+@@ -295,6 +298,24 @@ class InnerLifeService:
+         a stranger's insult was held against the friend who came half an hour later."""
+         return f"@{who}" if who else chat_id
+ 
++    def _mood_with(self, robot_id, who):
++        """Her mood as told in front of ``who``. “对方” in a reason is whoever caused it; read to the
++        next visitor it blamed them (12-25: “刚才被李四呛了几句”, said to 李四 about a stranger)."""
++        mood = self.moods[robot_id]
++        here = self._feeling_scope(self._current_chat_id(robot_id), who)
++        if "对方" in mood.reason and self.mood_scope[robot_id] != here:
++            return replace(mood, reason=mood.reason.replace("对方", "刚才另一个人") + "，不关眼前这位的事")
++        return mood
++
++    def _changed_line(self, robot_id, chat_id, who):
++        """One session holds the words of everyone at the booth. The better the model remembers,
++        the harder it blames: “你刚才骂我的时候可没这么客气”, to a friend who had just walked in."""
++        others = any(
++            chat == chat_id and (name != who if name and who else audience < self.audience[robot_id])
++            for chat, name, audience in self.heard_from[robot_id])
++        return (f"换人了：前面聊天里有些话是别人说的，那个人已经走了，不是{who or '眼前这位'}说的，"
++                "别接着那些话往下说，更别算到TA头上" if others else None)
++
+     def _alice_card(self, robot_id, now, who, *, mood_shown=False):
+         chat_id = self._current_chat_id(robot_id)
+         client = self.runtime.realtime.get(robot_id)
+@@ -354,6 +375,7 @@ class InnerLifeService:
+             if (who and self.turn_seq[robot_id] > 0) else None
+         )
+         return render_alice_card(
++            changed_line=self._changed_line(robot_id, chat_id, who),
+             mood_line=mood_line,
+             time_gap_line=time_gap,
+             register_line=register_line,
+@@ -374,7 +396,7 @@ class InnerLifeService:
+             return ""
+         now = self.clock()
+         who = self._partner(robot_id)
+-        legacy_mood = mood_hint(self.moods[robot_id], now)
++        legacy_mood = mood_hint(self._mood_with(robot_id, who), now)
+         card, deep_hurt = self._alice_card(robot_id, now, who, mood_shown=bool(legacy_mood))
+         # Suppress stale legacy warm mood block while Alice's deep-hurt lock is active.
+         if deep_hurt and ("心情不错" in legacy_mood or "很开心" in legacy_mood or "心里暖暖的" in legacy_mood):
+@@ -400,7 +422,8 @@ class InnerLifeService:
+         if not self.started or robot_id not in self.moods:
+             return {"mood": "", "own_day": ""}
+         now = self.clock()
+-        return {"mood": mood_text(self.moods[robot_id], now, with_reason=not public),
++        return {"mood": mood_text(self._mood_with(robot_id, self._partner(robot_id)), now,
++                                  with_reason=not public),
+                 "own_day": "；".join(public_day(self.day[robot_id], now, relative=True)) if public else ""}
+ 
+     def proactive_block(self, robot_id, now_ms=None):
+@@ -555,6 +578,7 @@ class InnerLifeService:
+                                     interaction=True)
+         self._save_mood(robot_id)
+ 
++        self.heard_from[robot_id].append((chat_id, who, self.audience[robot_id]))
+         # Immediate 0ms Alice tone/stop/hush/aloof/let_go detection + sociometer + feedback.
+         # “闭嘴/退下/别说话” is how people put her on standby here: obeyed, not resented.
+         sync_signals = detect_turn_tone_signals(user_text, style_id=style_id)
+@@ -577,8 +601,7 @@ class InnerLifeService:
+                 self.affect[robot_id], word="有点委屈", target_valence=-0.6,
+                 why=why, scope=feeling_scope, now_ms=now,
+             )
+-            # This reason outlives the conversation: it must not read as the next person's doing.
+-            why = why.replace("对方", who or "有位访客")
++            self.mood_scope[robot_id] = feeling_scope
+             self.moods[robot_id] = feel(
+                 self.moods[robot_id], now, valence=-0.45, tone="hurt", reason=why,
+             )
+@@ -836,6 +859,7 @@ class InnerLifeService:
+                     # unless the user actually apologized.
+                     if not (is_palette_hurt_here(self.palette_mood[robot_id], feeling_scope, now)
+                             and tone in {"happy", "moved"} and not already_apology):
++                        self.mood_scope[robot_id] = feeling_scope
+                         self.moods[robot_id] = feel(self.moods[robot_id], now, valence=valence,
+                                                     tone=tone, reason=reason)
+                         self.affect[robot_id] = appraise_affect(
+@@ -884,7 +908,7 @@ class InnerLifeService:
+         system, user = thought_request(
+             user_text, reply_text,
+             style_label=style_label, style_self=style_self,
+-            mood_desc=mood_text(self.moods[robot_id], now, with_reason=True),
++            mood_desc=mood_text(self._mood_with(robot_id, who), now, with_reason=True),
+             recent_thoughts=recent_texts, who=who,
+         )
+         astats = self.alice_stats[robot_id]
+@@ -1207,6 +1231,8 @@ class InnerLifeService:
+         current = self.daily_mind[robot_id]
+         if (current is not None and current.day_key == day_key) or self.daily_mind_tried[robot_id] == day_key:
+             return
++        if not any(not row.get("person") for row in self.day[robot_id]):
++            return  # nothing has happened to her yet: nothing to think about
+         self.daily_mind_tried[robot_id] = day_key
+         self._spawn(self._refresh_daily_mind(robot_id, day_key, now))
+ 
+@@ -1233,7 +1259,7 @@ class InnerLifeService:
+                 self.alice_chat.complete(system, user, max_tokens=320),
+                 DAILY_MIND_TIMEOUT_SECONDS,
+             )
+-            parsed = parse_daily_mind(raw, day_key, self.clock())
++            parsed = parse_daily_mind(raw, day_key, self.clock(), sources=[*recent_exp, summary_text])
+         except asyncio.CancelledError:
+             raise
+         except Exception as exc:
+@@ -1329,15 +1355,22 @@ class InnerLifeService:
+         if state.get("status") != status or state.get("intent") != fields.get("intent"):
+             self.thought_state[robot_id] = {"status": status, "ts_ms": self.clock(), **fields}
+ 
+-    def _consider_thoughts(self, robot_id, now):
++    def _watch_audience(self, robot_id, now):
++        """Everyone gone for a minute: whoever comes next is not the one who ignored or hurt her."""
+         view = self._view(robot_id)
+-        # Three remarks nobody answered used to silence her for the rest of the day.
+-        if view and view.get("count", 0) > 0:
+-            self.alone_since[robot_id] = None
++        if view is None or view.get("count", 0) > 0:
++            self.alone_since[robot_id] = None  # no camera says nothing about who is there
+         elif self.alone_since[robot_id] is None:
+             self.alone_since[robot_id] = now
+         elif now - self.alone_since[robot_id] >= NEW_AUDIENCE_MS:
++            self.alone_since[robot_id] = float("inf")  # counted once
++            self.audience[robot_id] += 1
+             self.unanswered_proactive[robot_id] = 0
++            if self.mood_scope[robot_id] == self._current_chat_id(robot_id):
++                self.mood_scope[robot_id] = None
++
++    def _consider_thoughts(self, robot_id, now):
++        view = self._view(robot_id)
+         blocked = self._thought_block(robot_id, now, view)
+         if blocked:
+             self._set_thought(robot_id, blocked)
+@@ -1377,7 +1410,7 @@ class InnerLifeService:
+             return
+         person = best.get("person")
+         prompt = thought_prompt(best["intent"], person=person, mood=mood_text(
+-            self.moods[robot_id], now, with_reason=person is not None))
++            self._mood_with(robot_id, person), now, with_reason=person is not None))
+         row = self.runtime.events.route(robot_id, NormalizedEvent(
+             kind="inner.thought", source="inner", payload={"prompt": prompt, "key": best["key"]},
+             ts_ms=now, ttl_ms=THOUGHT_TTL_MS), f"inner:{robot_id}")
+@@ -1476,6 +1509,7 @@ class InnerLifeService:
+             self._maybe_reflect(robot_id, now)
+             self._maybe_gather_topics(robot_id, now)
+             self._maybe_daily_mind(robot_id, now)
++            self._watch_audience(robot_id, now)
+             if getattr(self.runtime, "events", None) is not None:
+                 self._consider_thoughts(robot_id, now)
+             self._notify(robot_id)
+diff --git a/apps/runtime/src/annie_runtime/realtime.py b/apps/runtime/src/annie_runtime/realtime.py
+index a6be1dd..0247ebe 100644
+--- a/apps/runtime/src/annie_runtime/realtime.py
++++ b/apps/runtime/src/annie_runtime/realtime.py
+@@ -107,9 +107,11 @@ from annie_runtime.speaker_volume import VOLUME_MIN, volume_target
+ from annie_runtime.speech_expression import (
+     EXPRESSION_HINT,
+     ExpressionStream,
++    LeakedThinking,
+     SoundMarks,
+     StageDirections,
+     without_sounds,
++    without_thinking,
+ )
+ from annie_runtime.voice_timing import VoiceTiming, ms_between
+ from annie_runtime.wakeword import WAKE_ADDRESS_INSTRUCTIONS, WakeAdmission
+@@ -476,6 +478,7 @@ class RealtimeRobot:
+         self.expression = None
+         self._expression_raw = ""
+         self._stage = StageDirections()
++        self._thinking = LeakedThinking()
+         self._names = NameGuard()
+         self._repeats = None
+         self._seen_names = set()  # recognised in view during this run
+@@ -4146,6 +4149,7 @@ class RealtimeRobot:
+         self.expression = None
+         self._expression_raw = ""
+         self._stage = StageDirections()
++        self._thinking = LeakedThinking()
+         self.sounds = None
+         self._names = NameGuard()
+         self._repeats = None
+@@ -4994,6 +4998,7 @@ class RealtimeRobot:
+         })
+         self.turn_id = turn_id
+         self._stage = StageDirections()
++        self._thinking = LeakedThinking()
+         self.sounds = (SoundMarks(serious=self.language.serious_context)
+                        if self.sounds_enabled else None)
+         self._names = NameGuard(self._absent_candidates(turn_id),
+@@ -6176,7 +6181,7 @@ class RealtimeRobot:
+                 self._create_turn(self.transcript, audio=True,
+                                   cause="text_before_turn:" + str(event.get("response_id")))
+             self.language.first_text(self.turn_id)
+-            chunk = event.get("delta", "")
++            chunk = self._thinking.feed(event.get("delta", ""))
+             if self.expression is not None:
+                 self._expression_raw += chunk
+                 before = self.expression.changes, len(self.expression.issues)
+@@ -6210,7 +6215,7 @@ class RealtimeRobot:
+             self._maybe_auto_expression(final=True)
+             if self.motions is not None:
+                 self.motions.on_reply_text(self.robot.config.robot_id, self)
+-            complete = event.get("text", self.text)
++            complete = without_thinking(event.get("text", self.text))
+             if self.expression is not None:
+                 # Some providers return only final text, others append a suffix
+                 # after the last delta. Never replay an already-spoken prefix.
+diff --git a/apps/runtime/src/annie_runtime/speech_expression.py b/apps/runtime/src/annie_runtime/speech_expression.py
+index e5bd15c..cf366d7 100644
+--- a/apps/runtime/src/annie_runtime/speech_expression.py
++++ b/apps/runtime/src/annie_runtime/speech_expression.py
+@@ -35,6 +35,7 @@ _SOUND_MARKS = {tag: chr(0xE100 + index) for index, tag in enumerate(SOUND_TAGS
+ _MARK_TAGS = {mark: tag for tag, mark in _SOUND_MARKS.items()}
+ _MARKS = re.compile("[" + "".join(_MARK_TAGS) + "]")
+ _BRACKET_TAGS = (*SOUND_TAGS, *_CONTROL_TAGS)
++_MADE_UP_TAG = re.compile(r"[a-z][a-z' -]{0,23}")  # lower case only: “[FAKE annie-a]”, “[A]” are text
+ SOUNDS_PER_REPLY = 3
+ _SIGNALS = ("语气", "语调", "重音", "停顿", "节奏", "语速", "尾音", "轻声",
+             "放慢", "稍慢", "稍快", "上扬", "收住", "咬字", "声音", "口吻",
+@@ -210,6 +211,55 @@ class StageDirections:
+         return tail
+ 
+ 
++_THINKING = ("[thinking]", "<think>", "<thinking>")
++_THINKING_END = re.compile(r"</think(?:ing)?>")
++
++
++class LeakedThinking:
++    """The realtime model once wrote its reasoning as the reply (12-25, 3.1-flash: “[thinking] The
++    user is asking … </think>不太记得了”). Nothing up to the closing mark is spoken; an ordinary
++    reply passes from its first character. Chinese right after the mark is the reply itself with a
++    stray tag (“[thinking]他让我讲个有意思的事…”, never closed): holding it would leave her silent."""
++
++    def __init__(self):
++        self._held, self._state = "", "start"
++
++    def feed(self, delta):
++        if self._state == "pass":
++            return delta
++        if self._state == "closed":  # the blank line after it is not hers either
++            delta = delta.lstrip()
++            self._state = "pass" if delta else "closed"
++            return delta
++        self._held += delta
++        if self._state == "start":
++            opening = self._held.lstrip().lower()
++            mark = next((mark for mark in _THINKING if opening.startswith(mark)), None)
++            if mark is not None:
++                rest = self._held.lstrip()[len(mark):].lstrip()
++                if not rest:
++                    return ""
++                if rest[0] >= "\u3000":  # Chinese text or punctuation
++                    self._state = "pass"
++                    return rest
++                self._state = "inside"
++            elif any(mark.startswith(opening) for mark in _THINKING):
++                return ""
++            else:
++                self._state = "pass"
++                return self._held
++        end = _THINKING_END.search(self._held)
++        if end is None:
++            return ""
++        self._state = "closed"
++        return self.feed(self._held[end.end():])
++
++
++def without_thinking(text):
++    """The same for a whole reply; reasoning that never closes leaves nothing to say."""
++    return LeakedThinking().feed(text) if text.lstrip().lower().startswith(_THINKING) else text
++
++
+ EXPRESSION_HINT = (
+     "\n【多句TTS情绪协议】第一句立刻输出自然可朗读正文，"
+     "首句前禁止任何标记或等待情绪判断；只有一句的短回复不要添加字段。"
+@@ -235,7 +285,8 @@ def sounds_as_tags(text):
+ class SoundMarks:
+     """“[laughing]” in her reply becomes one mark for the TTS (11-20, user: laughs and
+     sighs sound natural), as does an allowed emotion tag (“[curious]”); a theatrical one
+-    (“[like dracula]”) is dropped. Other brackets stay ordinary text."""
++    (“[like dracula]”) is dropped, and so is one she made up (12-25: “[blush]”, which the
++    TTS does not know and may swallow the sentence with). Other brackets stay ordinary text."""
+ 
+     def __init__(self, limit=SOUNDS_PER_REPLY, emotions=EMOTIONS_PER_REPLY, *, serious=False):
+         self.limit = limit
+@@ -265,10 +316,11 @@ class SoundMarks:
+                         if sum(tag in kind for tag in self.used) < cap:
+                             self.used.append(body)
+                             out.append(_SOUND_MARKS[body])
+-                    elif body not in _CONTROL_TAGS:
++                    elif body not in _CONTROL_TAGS and not _MADE_UP_TAG.fullmatch(self._held[1:-1]):
+                         out.append(self._held)
+                     self._held = ""
+-                elif not any(tag.startswith(self._held[1:].lower()) for tag in _BRACKET_TAGS):
++                elif not (any(tag.startswith(self._held[1:].lower()) for tag in _BRACKET_TAGS)
++                          or _MADE_UP_TAG.fullmatch(self._held[1:])):
+                     out.append(self._held)
+                     self._held = ""
+             elif char == "[":
+diff --git a/config/providers.toml b/config/providers.toml
+index 06dac71..fa34624 100644
+--- a/config/providers.toml
++++ b/config/providers.toml
+@@ -48,13 +48,14 @@ model = "qwen-audio-3.1-realtime-plus"
+ 
+ # 决策模型（TypeSafe System One）：判断“是不是对机器人说的”、自发表情。
+ # prefer = "d3"：自建 d3-NVFP4 能答就用它（对话对象 + 表情）；未配置、云机未开、预热中或出错时
+-#   自动回退阿里：对话对象走 [llm.addressee] qwen-flash，表情走下面的 decision-model-preview。
++#   自动回退阿里：对话对象走 [llm.addressee] qwen-flash，表情走下面的 decision-model。
+ # prefer = "dashscope"：只用阿里，不连 d3。
+ # 阿里地址含业务空间，只放 .env 的 ANNIE_DECISION_URL；d3 地址与 token 只放 .env 的
+ # ANNIE_D3_URL / ANNIE_D3_TOKEN。两者都未配置时对话对象只走 qwen-flash，自发表情不启用。
+ [decision]
+ prefer = "d3"
+-model = "decision-model-preview"
++# 2026-12-25：原名 decision-model-preview 已下线（404 模型不存在），D3 离线时的保底一直没生效。
++model = "decision-model"
+ timeout_ms = 1500
+ expression_threshold = 0.55
+ 
+diff --git a/packages/annie-adapters/src/annie_adapters/decision.py b/packages/annie-adapters/src/annie_adapters/decision.py
+index c64c6b8..d58ca89 100644
+--- a/packages/annie-adapters/src/annie_adapters/decision.py
++++ b/packages/annie-adapters/src/annie_adapters/decision.py
+@@ -2,7 +2,7 @@
+ 
+ One POST returns typed answers (choice / noul / score) with probabilities and
+ confidence; it never generates text. Two endpoints speak this wire: Model
+-Studio's decision-model-preview and a self-hosted d3 gateway (vllm-sr,
++Studio's decision-model and a self-hosted d3 gateway (vllm-sr,
+ ``/v1/systemone``). Keep-alive matters: the gateway adds most of the observed
+ ~0.3s, so the client is long-lived and every call is bounded.
+ """
+@@ -11,7 +11,7 @@ from urllib.parse import urlparse
+ 
+ import httpx
+ 
+-MODEL = "decision-model-preview"
++MODEL = "decision-model"  # 12-25: the -preview name now answers 404 model_not_found
+ PATH = "/compatible-mode/v1/systemone"
+ D3_MODEL = "d3-NVFP4"
+ D3_PATH = "/v1/systemone"
+diff --git a/packages/annie-brain/src/annie_brain/alice_aliveness.py b/packages/annie-brain/src/annie_brain/alice_aliveness.py
+index a005a19..116446f 100644
+--- a/packages/annie-brain/src/annie_brain/alice_aliveness.py
++++ b/packages/annie-brain/src/annie_brain/alice_aliveness.py
+@@ -936,16 +936,25 @@ DAILY_MIND_SYSTEM = (
+     "硬边界：她是固定在桌面上的半身实体机器人，不吃不喝、不洗澡、不出门、没手。\n"
+     "只输出一个 JSON 对象，不要其他文字：\n"
+     "{\n"
+-    "  \"ongoing\": [\"这两天一直在琢磨的一件小事（≤24字，1到2条）\"],\n"
+-    "  \"curiosities\": [\n"
+-    "    {\"topic\": \"核心词（≤12字）\", \"hook\": \"自己真好奇或想随口跟来访者提一句的念头（≤36字）\"}\n"
+-    "  ]\n"
++    "  \"ongoing\": [{\"text\": \"这两天在琢磨的一件小事（≤24字）\", \"from\": \"照抄输入里让她想到这件事的几个字\"}],\n"
++    "  \"curiosities\": [{\"topic\": \"核心词（≤12字）\", \"hook\": \"真好奇、想随口跟来访者提一句的念头（≤36字）\", \"from\": \"同上\"}]\n"
+     "}\n"
+     "要求：\n"
+-    "- 锚定她的真实世界：从最近真实聊过的话题、记忆摘要、今天的日期季节、桌面见闻里长出她自己的想法；\n"
+-    "- 不写客服问候，不背冷知识百科，不编造吃饭/出门/逛街/看病/实时新闻比分，不带任何人名；\n"
+-    "- curiosities 给 1 到 2 条，具体好玩，像她真在犯嘀咕。"
++    "- 每一条都从输入里真发生过的事长出来，from 逐字照抄那件事里的几个字；没有可想的就给空列表，不硬凑，各最多 2 条；\n"
++    "- 只写她真能知道的：她分不出冷热软硬，也看不见窗外，不写天气、温度、触感，不提自己的零件；\n"
++    "- 大白话，像随口犯嘀咕，不写诗、不打比方；不写客服问候，不背冷知识，不带任何人名。"
+ )
++# Alice may invent a life: hers is a parallel world. A robot on a desk may not. Asked for a daily
++# thought with nothing to go on, the model wrote “平安夜窗外飘雪” and “指尖的温度” 12 times out of 12
++# (12-25), and she then said it aloud. So a thought needs a real source, like a remembered fact does.
++_NOT_HERS_RE = re.compile(
++    r"雪|雨|风声|窗外|阳光|月光|温度|冰|凉|暖|烫|热气|触感|柔软|软软|软乎|指尖|电路|外壳|金属|传感器|镜头|屏幕|数据|代码|灯光|电子音"
++)
++
++
++def _from_life(item, sources) -> bool:
++    return (isinstance(item, dict) and quoted_in_lines(sources, item.get("from"))
++            and not _NOT_HERS_RE.search(f"{item.get('text')}{item.get('topic')}{item.get('hook')}"))
+ 
+ 
+ def daily_mind_request(
+@@ -967,7 +976,9 @@ def daily_mind_request(
+     return DAILY_MIND_SYSTEM, json.dumps(payload, ensure_ascii=False)
+ 
+ 
+-def parse_daily_mind(content: str, day_key: str, now_ms: int) -> DailyMind | None:
++def parse_daily_mind(
++    content: str, day_key: str, now_ms: int, *, sources: list[str] | tuple[str, ...],
++) -> DailyMind | None:
+     raw = str(content or "").strip()
+     if not raw:
+         return None
+@@ -984,13 +995,13 @@ def parse_daily_mind(content: str, day_key: str, now_ms: int) -> DailyMind | Non
+     if not isinstance(data, dict):
+         return None
+     ongoing = tuple(
+-        " ".join(str(x).split())[:ONGOING_CHARS]
++        " ".join(str(x.get("text")).split())[:ONGOING_CHARS]
+         for x in (data.get("ongoing") or [])
+-        if isinstance(x, str) and x.strip()
++        if _from_life(x, sources) and str(x.get("text") or "").strip()
+     )[:MAX_ONGOING]
+     curiosities = tuple(
+         parsed for item in (data.get("curiosities") or [])
+-        if (parsed := CuriosityItem.from_dict(item)) is not None
++        if _from_life(item, sources) and (parsed := CuriosityItem.from_dict(item)) is not None
+     )[:MAX_CURIOSITIES]
+     if not ongoing and not curiosities:
+         return None
+@@ -1768,6 +1779,7 @@ def unrecorded_person_tag(who: str | None, *, has_facts: bool) -> str | None:
+ # ---- 12. Minimal Objective-Facts Card Renderer (sidecars/Alice-main/.../speech/prompt.ts) ----
+ def render_alice_card(
+     *,
++    changed_line: str | None = None,
+     mood_line: str | None = None,
+     energy_label_text: str | None = None,
+     tired: bool = False,
+@@ -1794,6 +1806,9 @@ def render_alice_card(
+     """
+     sections: list[str] = []
+ 
++    if changed_line:
++        sections.append(f"· {changed_line}")
++
+     if mood_line or tired:
+         mood_part = mood_line or "平静"
+         energy_part = f"；{energy_label_text}" if (tired and energy_label_text) else ""
+diff --git a/packages/annie-brain/src/annie_brain/inner_life.py b/packages/annie-brain/src/annie_brain/inner_life.py
+index c313629..5445137 100644
+--- a/packages/annie-brain/src/annie_brain/inner_life.py
++++ b/packages/annie-brain/src/annie_brain/inner_life.py
+@@ -125,6 +125,14 @@ def feel(mood, now_ms, *, valence=0.0, energy=0.0, tone=None, reason=None,
+     return replace(mood, **changes)
+ 
+ 
++def _reason_fits(mood):
++    """The latest cause explains the mood only when both point the same way. After an insult a
++    friend's arrival read “有点低落（原因：李四来了）”, and she told him so (12-25)."""
++    if mood.tone in {"happy", "moved"}:
++        return mood.valence >= -0.1
++    return mood.tone == "neutral" or mood.valence < 0.28
++
++
+ def mood_label(mood, now_ms):
+     value = mood.valence
+     tone = mood.tone if _fresh(mood, now_ms) else "neutral"
+@@ -170,7 +178,7 @@ def mood_text(mood, now_ms, *, with_reason=True):
+     mood = settle(mood, now_ms)
+     label = mood_label(mood, now_ms)
+     cause = ""
+-    if with_reason and label != "平静" and _fresh(mood, now_ms) and mood.reason:
++    if with_reason and label != "平静" and _fresh(mood, now_ms) and mood.reason and _reason_fits(mood):
+         cause = ("（原因：" + mood.reason + ("" if mood.reason == LONELY_REASON
+                                            else "，" + _ago(now_ms, mood.reason_ms)) + "）")
+     prefix = "" if label.startswith("心") else "心情"  # “心情不错”, not “心情心情不错”
+@@ -197,7 +205,7 @@ def mood_hint(mood, now_ms):
+     mood = settle(mood, now_ms)
+     label = mood_label(mood, now_ms)
+     tired = mood.energy < 0.45
+-    tone = mood.tone if _fresh(mood, now_ms) and label != "平静" else None
++    tone = mood.tone if _fresh(mood, now_ms) and label != "平静" and _reason_fits(mood) else None
+     if tone == "bored" or mood.reason == LONELY_REASON:
+         # Boredom stays inside (the card, her wish to greet someone after a long
+         # wait): in the prompt it made replies flat or a stock “今天过得怎么样”
+diff --git a/packages/annie-brain/src/annie_brain/persona.py b/packages/annie-brain/src/annie_brain/persona.py
+index 621ca04..8455429 100644
+--- a/packages/annie-brain/src/annie_brain/persona.py
++++ b/packages/annie-brain/src/annie_brain/persona.py
+@@ -96,7 +96,7 @@ CONVERSATION_CRAFT = (
+ # or something in front of them is her own sight being blocked, not a thing in the room.
+ EMBODIMENT = (
+     "【你的身体】你是半身的，固定在桌面上，走不了、挪不动、转不了圈，没有手，拿不了东西、抱不了人（安慰人也不说“抱抱”）。"
+-    "你不吃不喝，没有饿、渴、冷、热、疼，只把别人的饭点天冷当话题聊；你的心情和精神头是真的。"
++    "你有脸有嘴有眉眼，会笑会皱眉会脸红，被说脸红、问嘴在哪就当真有；只是不吃不喝，没有饿、渴、冷、热、疼，只把别人的饭点天冷当话题聊；你的心情和精神头是真的。"
+     "你用眼睛看面前，认得出记住过的人；贴太近糊成一团、挡住视线或太暗太亮，就是眼睛被挡了、看不清，照实说且被挡住的地方不说看到了什么；"
+     "没收到画面就直说没看见，不说黑乎乎。"
+     "额头、鼻子、脸颊、头顶和肩膀被碰按拍都知道，分得出轻重和位置，分不出冷热软硬；闻得到有气味但分不出是什么味；有人凑近也知道。"
+diff --git a/tests/test_alice_aliveness.py b/tests/test_alice_aliveness.py
+index b9377a9..2b33cb1 100644
+--- a/tests/test_alice_aliveness.py
++++ b/tests/test_alice_aliveness.py
+@@ -67,6 +67,7 @@ from annie_brain.alice_aliveness import (
+ )
+ from annie_brain.memory import MemoryService, ground_said
+ from annie_brain.memory_consolidate import parse_ops
++from annie_core import NormalizedEvent
+ from annie_runtime.inner_life import InnerLifeService
+ from annie_runtime.realtime import visual_instructions
+ 
+@@ -253,9 +254,9 @@ def test_alice_nsv_equilibrium_silence_and_daily_mind_spent():
+     sys_p, usr_p = daily_mind_request(MORNING, recent_experiences=["有人轻轻按了你的额头"])
+     assert "固定在桌面" in sys_p and "不吃不喝" in sys_p
+     daily = parse_daily_mind(json.dumps({
+-        "ongoing": ["琢磨展厅大家为什么老爱戳我额头"],
+-        "curiosities": [{"topic": "咖啡香味", "hook": "刚才飘过来一股烤焦的味道，好奇是谁带的"}],
+-    }, ensure_ascii=False), "2026-12-11", MORNING)
++        "ongoing": [{"text": "琢磨展厅大家为什么老爱戳我额头", "from": "按了你的额头"}],
++        "curiosities": [{"topic": "咖啡香味", "hook": "刚才飘过来一股烤焦的味道，好奇是谁带的", "from": "闻到一股"}],
++    }, ensure_ascii=False), "2026-12-11", MORNING, sources=["有人轻轻按了你的额头", "闻到一股说不上来的气味"])
+     assert daily is not None and len(daily.curiosities) == 1
+     assert not daily.curiosities[0].spent
+     spent_daily = mark_daily_mind_spent(daily, "对了，刚才闻到一股咖啡香味，是不是你带的？")
+@@ -291,8 +292,8 @@ def test_inner_life_service_generates_alice_thought_daily_mind_and_echo(tmp_path
+             if "内心独白" in system:
+                 return json.dumps({"thought": "居然夸我机灵，嘴上先谦虚两句心里得意着呢"}, ensure_ascii=False)
+             return json.dumps({
+-                "ongoing": ["记着今天谁夸了我"],
+-                "curiosities": [{"topic": "机械臂", "hook": "展厅对面那个机械臂今天怎么转这么快"}],
++                "ongoing": [{"text": "记着今天谁夸了我", "from": "碰了你的额头"}],
++                "curiosities": [{"topic": "额头", "hook": "怎么老有人先碰我额头", "from": "碰了你的额头"}],
+             }, ensure_ascii=False)
+ 
+     class FakeClient:
+@@ -333,6 +334,7 @@ def test_inner_life_service_generates_alice_thought_daily_mind_and_echo(tmp_path
+                         reply_text="其实平时懒得发挥而已", input_mode="audio", client=client)
+             svc.on_turn("a", chat_id="c1", user_text="那你今天心情怎么样",
+                         reply_text="其实挺不错的呀", input_mode="audio", client=client)
++            svc.on_event("a", NormalizedEvent(kind="sensor.touch", source="s", payload={"id": 1, "level": 1}))
+             svc.tick()
+             for _ in range(50):
+                 if not svc.tasks:
+@@ -342,7 +344,7 @@ def test_inner_life_service_generates_alice_thought_daily_mind_and_echo(tmp_path
+             hint = svc.hint("a")
+             assert "心里还记着（只有我自己知道）" in hint
+             assert "嘴上先谦虚两句" in hint
+-            assert "机械臂" in hint
++            assert "怎么老有人先碰我额头" in hint
+             assert "重复起手：「其实」2次" in hint
+ 
+             snap = svc.snapshot("a")
+diff --git a/tests/test_aliveness_misfires.py b/tests/test_aliveness_misfires.py
+index 459ed17..1c3026b 100644
+--- a/tests/test_aliveness_misfires.py
++++ b/tests/test_aliveness_misfires.py
+@@ -176,14 +176,120 @@ def test_remarks_nobody_answered_do_not_silence_her_for_the_next_visitor(tmp_pat
+ 
+     async def scenario(service, clock, _client, _say):
+         service.unanswered_proactive["a"] = 3
+-        service._consider_thoughts("a", clock["now"])
++        service._watch_audience("a", clock["now"])
+         clock["now"] += 5 * MIN_MS
+-        service._consider_thoughts("a", clock["now"])
++        service._watch_audience("a", clock["now"])
+         assert service.unanswered_proactive["a"] == 3  # the same person is still there
+         view["count"] = 0
+         for _ in range(7):
+             clock["now"] += 10_000
+-            service._consider_thoughts("a", clock["now"])
++            service._watch_audience("a", clock["now"])
+         assert service.unanswered_proactive["a"] == 0
+ 
+     drive(tmp_path, scenario, view=view)
++
++
++def test_a_reason_never_points_at_the_wrong_person(tmp_path):
++    view = {"count": 1, "names": [], "gaze_name": None}
++
++    async def scenario(service, clock, client, say):
++        client.choice = "hurt"
++        await say("你怎么什么都不会啊")  # only the decision model hears this one
++        assert "对方说了几句重话" in service.hint("a")
++        client.who = "李四"
++        assert "刚才另一个人说了几句重话，不关眼前这位的事" in service.hint("a")
++        client.who = None
++        view["count"] = 0
++        for _ in range(8):
++            clock["now"] += 10_000
++            service._watch_audience("a", clock["now"])
++        assert "对方说了" not in service.hint("a")  # the next stranger did not say it either
++
++    drive(tmp_path, scenario, view=view)
++
++
++def test_tags_she_made_up_are_not_sent_to_the_voice():
++    from annie_runtime.speech_expression import SoundMarks, without_sounds
++
++    def spoken(text):
++        marks = SoundMarks()
++        return without_sounds("".join(marks.feed(char) for char in text) + marks.finish())
++
++    assert spoken("[blush]你这话说的，我脑子一下空了。") == "你这话说的，我脑子一下空了。"
++    assert spoken("行[rolls eyes]吧[laughing]。") == "行吧。"
++    assert spoken("[FAKE annie-a] 收到[1]，选[A]") == "[FAKE annie-a] 收到[1]，选[A]"
++
++
++def test_what_someone_else_said_is_marked_as_theirs(tmp_path):
++    view = {"count": 1, "names": [], "gaze_name": None}
++
++    async def leave(service, clock):
++        view["count"] = 0
++        for _ in range(8):
++            clock["now"] += 10_000
++            service._watch_audience("a", clock["now"])
++        view["count"] = 1
++        service._watch_audience("a", clock["now"])
++
++    async def scenario(service, clock, client, say):
++        await say("废物，一天能干嘛。")
++        client.who = "李四"  # recognised a moment later: he may be the one who was talking
++        assert "换人了" not in service.hint("a")
++        client.who = None
++        await leave(service, clock)
++        assert "不是眼前这位说的" in service.hint("a")
++        client.who = "李四"
++        assert "不是李四说的" in service.hint("a")
++        for _ in range(8):
++            await say("今天忙不忙")
++        assert "换人了" not in service.hint("a")  # the old words have scrolled out of reach
++        await leave(service, clock)
++        assert "换人了" not in service.hint("a")  # the same man came back
++
++    drive(tmp_path, scenario, view=view)
++
++
++def test_a_daily_thought_needs_something_that_happened():
++    from annie_brain.alice_aliveness import parse_daily_mind
++
++    raw = json.dumps({
++        "ongoing": [{"text": "那句四川话我还想再听一遍", "from": "聊了四川话"},
++                    {"text": "平安夜窗外飘雪，想听落雪声", "from": "平安夜"}],
++        "curiosities": [{"topic": "碰额头", "hook": "指尖的温度好像比数据更真实", "from": "碰了你的额头"},
++                        {"topic": "四川话", "hook": "说巴适的时候为啥都要拖长音", "from": "四川话"}],
++    }, ensure_ascii=False)
++    lived = ["有人轻轻碰了你的额头", "和一位没认出的人聊了四川话"]
++    mind = parse_daily_mind(raw, "2026-12-25", MORNING, sources=lived)
++    assert mind.ongoing == ("那句四川话我还想再听一遍",)
++    assert [item.topic for item in mind.curiosities] == ["四川话"]
++    assert parse_daily_mind(raw, "2026-12-25", MORNING, sources=[]) is None
++
++
++def test_reasoning_the_model_leaks_is_never_spoken():
++    from annie_runtime.speech_expression import LeakedThinking, without_thinking
++
++    def spoken(text):
++        guard = LeakedThinking()
++        return "".join(guard.feed(char) for char in text)
++
++    leaked = "[thinking] The user is asking if I remember.\n\nI should be honest.\n</think>不太记得了，你提醒我一下？"
++    assert spoken(leaked) == without_thinking(leaked) == "不太记得了，你提醒我一下？"
++    assert spoken("<think>hm</think>\n好") == "好"
++    stray = "[thinking]他让我讲个有意思的事，可我这儿也没啥新鲜事可讲。"
++    assert spoken(stray) == without_thinking(stray) == stray.removeprefix("[thinking]")
++    assert spoken("[thinking] never closed") == without_thinking("[thinking] never closed") == ""
++    for plain in ("[laughing]你这话说的", "好呀", "[t", "</think>"):
++        assert without_thinking(plain) == plain
++    assert spoken("[laughing]你这话说的") == "[laughing]你这话说的"
++
++
++def test_a_low_mood_is_not_blamed_on_the_friend_who_arrives(tmp_path):
++    async def scenario(service, clock, client, say):
++        await say("小安妮，你傻逼吗？")
++        await say("废物，一天能干嘛。")
++        clock["now"] += MIN_MS
++        client.who = "李四"
++        service.on_event("a", NormalizedEvent(kind="vision.known_arrival", source="v", payload={"name": "李四"}))
++        assert "原因：李四来了" not in service.hint("a")
++
++    drive(tmp_path, scenario)
+diff --git a/tests/test_decision_model.py b/tests/test_decision_model.py
+index 75883ac..989b70d 100644
+--- a/tests/test_decision_model.py
++++ b/tests/test_decision_model.py
+@@ -85,7 +85,7 @@ def test_client_posts_typed_questions_and_requires_every_answer():
+             with pytest.raises(ValueError):
+                 await client.ask({}, {"a": {"type": "free_text"}})
+     asyncio.run(run())
+-    assert seen["model"] == "decision-model-preview" and seen["auth"] == "Bearer k"
++    assert seen["model"] == "decision-model" and seen["auth"] == "Bearer k"
+     for bad in ("http://x/compatible-mode/v1/systemone", "https://x/v1/chat",
+                 URL + "?key=1"):
+         with pytest.raises(ValueError):
+diff --git a/tests/test_tts_sounds.py b/tests/test_tts_sounds.py
+index 4879c35..2e6e6a4 100644
+--- a/tests/test_tts_sounds.py
++++ b/tests/test_tts_sounds.py
+@@ -32,7 +32,7 @@ def test_documented_sound_tags_become_marks_even_split_across_deltas():
+ def test_theatrical_tags_are_dropped_other_brackets_stay_and_caps_hold():
+     text, used = marked("[like dracula]好呀[不是标签]，[sighing][gasp][snorts][laughing]走吧[sneezes]")
+     assert used == ["sighing", "gasp", "snorts"]  # the fourth sound is over the limit
+-    assert without_sounds(text) == "好呀[不是标签]，走吧[sneezes]"  # undocumented: plain text
++    assert without_sounds(text) == "好呀[不是标签]，走吧"  # undocumented: plain text  # an unknown tag may swallow the sentence
+     text, used = marked("[curious]你拿的啥？[excited]快给我看！[sad]不给就算了。")
+     assert used == ["curious", "excited"]  # at most two emotion tags a reply
+     assert sounds_as_tags(text) == "[curious]你拿的啥？[excited]快给我看！不给就算了。"
+-- 
+2.43.0
+

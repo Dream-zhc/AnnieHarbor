@@ -1,0 +1,299 @@
+diff --git a/apps/runtime/src/annie_runtime/inner_life.py b/apps/runtime/src/annie_runtime/inner_life.py
+index cc4e4b8..19efef5 100644
+--- a/apps/runtime/src/annie_runtime/inner_life.py
++++ b/apps/runtime/src/annie_runtime/inner_life.py
+@@ -564,6 +564,19 @@ class InnerLifeService:
+                        person=person)
+         self._notify(robot_id)
+ 
++    @staticmethod
++    def _tone_of(user_text, style_id):
++        signals = detect_turn_tone_signals(user_text, style_id=style_id)
++        if signals.stop and DialoguePresence.is_sleep_request(user_text):
++            signals = replace(signals, stop=False, tone="neutral")
++        return signals
++
++    def heard(self, robot_id, user_text, client):
++        """“hurt” when the words alone say so: her face can react before she answers."""
++        if robot_id not in self.moods or not self.started:
++            return None
++        return "hurt" if self._tone_of(user_text, self._client_style(client)[0]).tone == "hostile" else None
++
+     def on_turn(self, robot_id, *, chat_id, user_text, reply_text, input_mode, client):
+         """A completed user turn: she gets a little tired, and the exchange is read."""
+         if robot_id not in self.moods or not self.started or not user_text.strip():
+@@ -581,9 +594,7 @@ class InnerLifeService:
+         self.heard_from[robot_id].append((chat_id, who, self.audience[robot_id]))
+         # Immediate 0ms Alice tone/stop/hush/aloof/let_go detection + sociometer + feedback.
+         # “闭嘴/退下/别说话” is how people put her on standby here: obeyed, not resented.
+-        sync_signals = detect_turn_tone_signals(user_text, style_id=style_id)
+-        if sync_signals.stop and DialoguePresence.is_sleep_request(user_text):
+-            sync_signals = replace(sync_signals, stop=False, tone="neutral")
++        sync_signals = self._tone_of(user_text, style_id)
+         feeling_scope = self._feeling_scope(chat_id, who)
+         view = self._view(robot_id)
+         is_public = bool(view and view.get("count", 1) > 1)
+diff --git a/apps/runtime/src/annie_runtime/realtime.py b/apps/runtime/src/annie_runtime/realtime.py
+index 23129df..01ab64b 100644
+--- a/apps/runtime/src/annie_runtime/realtime.py
++++ b/apps/runtime/src/annie_runtime/realtime.py
+@@ -5114,6 +5114,8 @@ class RealtimeRobot:
+                     self.asr_delta_count if audio else None, visible_text[:LOGGED_TEXT_CHARS])
+         self.publish("turn.started", turn_id=turn_id, user_text=visible_text,
+                      turn_source=source,
++                     heard=(self.inner_life.heard(self.robot.config.robot_id, visible_text, self)
++                            if self.inner_life is not None and source == "user" else None),
+                      speech_started_ms=(
+                          self.last_provider_speech_ms if audio and
+                          self.last_provider_speech_ms is not None and
+diff --git a/tests/test_aliveness_misfires.py b/tests/test_aliveness_misfires.py
+index 1c3026b..4e0a3b6 100644
+--- a/tests/test_aliveness_misfires.py
++++ b/tests/test_aliveness_misfires.py
+@@ -189,6 +189,15 @@ def test_remarks_nobody_answered_do_not_silence_her_for_the_next_visitor(tmp_pat
+     drive(tmp_path, scenario, view=view)
+ 
+ 
++def test_her_face_hears_an_insult_before_she_answers(tmp_path):
++    async def scenario(service, _clock, client, _say):
++        assert service.heard("a", "你傻逼吗", client) == "hurt"
++        assert service.heard("a", "没让你退下。", client) is None
++        assert service.heard("a", "小安妮，你先别说话了。", client) is None  # standby, not an insult
++        client.persona_snapshot = {"style_id": "annie-savage"}
++        assert service.heard("a", "你傻逼吗", client) is None  # that style trades insults for fun
++
++
+ def test_a_reason_never_points_at_the_wrong_person(tmp_path):
+     view = {"count": 1, "names": [], "gaze_name": None}
+ 
+diff --git a/web/src/api.ts b/web/src/api.ts
+index 1bd081f..373ac0f 100644
+--- a/web/src/api.ts
++++ b/web/src/api.ts
+@@ -29,6 +29,8 @@ export type RealtimeEvent={
+   session_epoch:number;generation:number;turn_id?:string|null;text?:string;stash?:string;delta?:string;status?:string;
+   user_text?:string;item_id?:string;ts_ms?:number;after_speech_ms?:number|null;
+   turn_source?:'user'|'external';
++  /** 这句话伤到她了（只在 turn.started 上）。 */
++  heard?:'hurt'|null;
+   error?:string;result?:unknown;name?:string;arguments?:string;first_text_ms?:number;
+   call_id?:string;valid?:boolean;duration_ms?:number;evidence_count?:number|null;
+   provider_session_id?:string|null;
+diff --git a/web/src/face-director.ts b/web/src/face-director.ts
+index 5050c29..0ecb7d5 100644
+--- a/web/src/face-director.ts
++++ b/web/src/face-director.ts
+@@ -71,6 +71,8 @@ export type Scene={
+   face:boolean;known:boolean;
+   /** 内在生活的心情（−1～1）和精力低不低。 */
+   valence?:number|null;tired?:boolean;
++  /** 刚被眼前的人伤到，还没缓过来；和这个人攒下的亲近、疙瘩（0～1，不认识就是 0）。都由服务端的内核给。 */
++  hurt?:boolean;bond?:number;scar?:number;
+   persona?:string|null;
+   /** 指令、云端动作正在用脸：这时发生的事记下来，不演也不补演。 */
+   busy?:'manual'|'cloud'|'off'|null;
+@@ -114,7 +116,8 @@ export const SKIPPED={late:'过期',off:'感知已关闭',manual:'按钮指令
+ const clamp=(v:number,lo:number,hi:number)=>Math.min(hi,Math.max(lo,v));
+ export const levelOf=(force:number):Level=>force<0.42?'light':force<=0.62?'mid':'strong';
+ 
+-export type Context={seen?:boolean|null;repeats?:number;known?:boolean;feeling?:number;valence?:number|null;tired?:boolean;force?:number};
++export type Context={seen?:boolean|null;repeats?:number;known?:boolean;feeling?:number;valence?:number|null;tired?:boolean;force?:number;
++  hurt?:boolean;bond?:number;scar?:number};
+ /** 一件事 → 意外、喜欢、强度，按现场修正。对所有来源都用同一套规则。 */
+ export function appraise(kind:MomentKind,ctx:Context={}):[number,number,number]{
+   const def:MomentDef=MOMENTS[kind];
+@@ -128,8 +131,11 @@ export function appraise(kind:MomentKind,ctx:Context={}):[number,number,number]{
+   if(ctx.known&&def.aim.includes('me'))like+=0.12;
+   // 刚闹得不愉快：喜欢最多减 0.35；刚被哄得高兴，也只多一点点。
+   const feeling=ctx.feeling??0;
+-  like+=feeling<0?0.35*feeling:0.06*feeling;
+-  like+=0.1*clamp(ctx.valence??0,-1,1);
++  let mood=(feeling<0?0.35*feeling:0.06*feeling)+0.1*clamp(ctx.valence??0,-1,1);
++  // 记在这个人身上的：处得好更高兴一点，心里有疙瘩就热不起来。
++  if(def.aim.includes('me'))mood=ctx.hurt?-1:mood+0.15*(ctx.bond??0)-1.2*(ctx.scar??0);
++  // 再不高兴，善意的动作（挥手、轻碰）头一回最多换来无奈，不会直接嫌弃。
++  like+=Math.max(-0.8,mood);
+   if(ctx.tired)force*=0.75;
+   return [clamp(surprise,0,1),clamp(like,-1,1),clamp(force,0,1)];
+ }
+@@ -214,14 +220,15 @@ export class Director{
+     const orient=scene.busy||age>0.9?0:this.orientLevel*Math.min(1,age/0.09)*(1-smooth((age-0.35)/0.45));
+     const current=this.played.at(-1);
+     return {play,orient,sustain:!!this.held&&this.held.kind===current?.kind&&now-current.at<HELD_MAX_S,
+-      warmth:clamp(0.65*this.feeling(now)+0.35*clamp(scene.valence??0,-1,1),-1,1)};
++      // 自己的情绪 20 秒就淡；内核说她还委屈着，脸就一直沉着。
++      warmth:clamp(0.65*(scene.hurt?Math.min(this.feeling(now),-0.85):this.feeling(now))+0.35*clamp(scene.valence??0,-1,1),-1,1)};
+   }
+ 
+   private decide(batch:Pending[],now:number,scene:Scene):Performance|null{
+     const top=batch.reduce((best,item)=>MOMENTS[item.kind].rank>=MOMENTS[best.kind].rank?item:best);
+     const def:MomentDef=MOMENTS[top.kind];
+     const score=appraise(top.kind,{seen:top.seen,repeats:top.repeats,force:top.force,known:scene.known,
+-      feeling:this.feeling(now),valence:scene.valence,tired:scene.tired});
++      feeling:this.feeling(now),valence:scene.valence,tired:scene.tired,hurt:scene.hurt,bond:scene.bond,scar:scene.scar});
+     const facts:string[]=batch.map(item=>MOMENTS[item.kind].label);
+     if(top.seen!==null)facts.push(top.seen?'看见了':'没看见');
+     if(top.repeats)facts.push('一分钟内第 '+(top.repeats+1)+' 次');
+diff --git a/web/src/face-perception.ts b/web/src/face-perception.ts
+index 17f1b91..952c218 100644
+--- a/web/src/face-perception.ts
++++ b/web/src/face-perception.ts
+@@ -210,6 +210,8 @@ export class AliveEngine{
+   private simulatedPhase:{attention:Attention;until:number}|null=null;
+   persona:string|null=null;
+   valence:number|null=null;
++  /** 内核记在眼前这个人身上的。 */
++  relation:{hurt:boolean;bond:number;scar:number}={hurt:false,bond:0,scar:0};
+   private noticedAt=-Infinity;
+   private idleMood:IdleMood|null=null;
+   private previewYaw:number|null=null;
+@@ -600,7 +602,7 @@ export class AliveEngine{
+     const phase:Phase=options.speaking||focus==='answer'?'speak':focus==='listen'?'listen':focus==='think'?'gap':
+       focus==='followup'||focus==='settle'?'after':'rest';
+     this.cue=this.director.step(nowSec,{phase,face:faceFresh,known:faceFresh&&this.faceKnown,valence:this.valence,tired,
+-      persona:this.persona,busy:!options.perceptionEnabled?'off':options.hasManual?'manual':options.hasCloud?'cloud':null});
++      persona:this.persona,...this.relation,busy:!options.perceptionEnabled?'off':options.hasManual?'manual':options.hasCloud?'cloud':null});
+     this.facing=faceFresh;
+     if(this.cue.play){this.reactUntil=nowSec+REACT_S;this.reactMood=GROUPS[this.cue.play.group].mood;}
+     if(this.lastLayer!=='patrol'&&nowSec>=this.nextSpontaneousAt-2){
+diff --git a/web/src/face-preview.tsx b/web/src/face-preview.tsx
+index 7a6eb80..f064a09 100644
+--- a/web/src/face-preview.tsx
++++ b/web/src/face-preview.tsx
+@@ -99,13 +99,16 @@ export function healthText(health:Health|null,now:number){
+ 
+ type FaceConfig={idle_patrol?:boolean;perception_alive?:boolean;semantic_emotion?:boolean};
+ 
++const NO_RELATION={hurt:false,bond:0,scar:0};
+ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,maaiStatus,cloudEmotion=null,d3Ready,listeningSeq,
+-  robotId,generation,statusRevision,energyPct,personaId=null,valence=null,askingTurn=null}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
++  robotId,generation,statusRevision,energyPct,personaId=null,valence=null,askingTurn=null,relation=NO_RELATION,heard=null}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
+   selection:{current:Selection};faceConfig?:FaceConfig;maaiStatus?:MaaiStatus;cloudEmotion?:string|null;
+   d3Ready:boolean;listeningSeq:number|null;
+   robotId:string;generation?:number;statusRevision:number;energyPct:number|null;
+   /** 当前性格的 id、心情（−1～1）、最近一段以问句收尾的回复是哪一轮。 */
+-  personaId?:string|null;valence?:number|null;askingTurn?:string|null}){
++  personaId?:string|null;valence?:number|null;askingTurn?:string|null;
++  /** 内核记在眼前这个人身上的；刚听清的这句话伤到她了（哪一轮）。 */
++  relation?:{hurt:boolean;bond:number;scar:number};heard?:string|null}){
+   const {snapshot}=usePodReadout(robotId,generation,statusRevision);
+   // File handles stay in the current workbench tab only. Never send the folder to the server.
+   const [saved,setLocal]=useState(selection.current);
+@@ -193,7 +196,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
+   const [view,setView]=useState<View|null>(null);
+   const previewYaw=personAngle===null?null:personAngle*Math.PI/180;
+   const currentSettings={gain,demeanor,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion,previewYaw,previewMood,energyPct,
+-    personaId,valence,askingTurn};
++    personaId,valence,askingTurn,relation};
+   const settings=useRef(currentSettings);
+   settings.current=currentSettings;
+   const core=useRef<{timeline:FaceTimeline;clock:PlaybackClock;layer:ExpressionLayer;alive:AliveEngine;
+@@ -224,6 +227,11 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
+     if(!edited.current.semantic)setSemanticOn(semanticDefault);
+   },[idlePatrolDefault,perceptionDefault,semanticDefault]);
+ 
++  // 这句话伤到她了：不等回答生成，脸先有反应。
++  useEffect(()=>{
++    if(heard&&settings.current.perceptionOn)core.current!.alive.director.notice('scold',performance.now()/1000);
++  },[heard]);
++
+   useEffect(()=>{
+     core.current!.layer.setDemeanor(demeanor);
+   },[demeanor]);
+@@ -327,7 +335,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
+         else base[i]-=base[i]*release;
+       }
+       const nowSec=now/1000;
+-      state.alive.persona=settings.current.personaId;state.alive.valence=settings.current.valence;
++      state.alive.persona=settings.current.personaId;state.alive.valence=settings.current.valence;state.alive.relation=settings.current.relation;
+       const directive=state.alive.step(nowSec,{
+         speaking,
+         hasManual:state.layer.hasManualActive(nowSec),
+diff --git a/web/src/inner-life-state.ts b/web/src/inner-life-state.ts
+index 261953c..f4a05be 100644
+--- a/web/src/inner-life-state.ts
++++ b/web/src/inner-life-state.ts
+@@ -24,7 +24,7 @@ export type InnerLife={
+   motions?:{actions_enabled?:boolean;listening:boolean;speaking:boolean;reactions:boolean;per_reply:number;
+     recent:InnerLifeMotion[];stats:{listen:number;speech:number;inner:number;skipped:number;decision_failures:number}}|null;
+   alice?:{
+-    active:boolean;model:string|null;affect_valence:number;
++    active:boolean;model:string|null;affect_valence:number;palette_hurt?:boolean;
+     thoughts:Array<{text:string;at_ms:number;spent:boolean;about?:string|null}>;
+     daily_mind:{day_key:string;ongoing:string[];curiosities:Array<{topic:string;hook:string;spent:boolean}>}|null;
+     echo:{repeated_starters:Array<[string,number]>;recent_count:number};
+@@ -65,6 +65,8 @@ export type InnerLifeView={
+   aliceEcho:string;
+   aliceAttachment:string;
+   aliceMeta:string;
++  /** 给 3D 预览：此刻是不是被眼前的人伤到了，以及和这个人攒下的亲近、疙瘩。 */
++  relation:{hurt:boolean;bond:number;scar:number};
+ };
+ 
+ function thoughtLabel(status:string){
+@@ -78,7 +80,8 @@ export function innerLifeView(data:InnerLife|null,status:string):InnerLifeView{
+     day:[],conversation:'—',appraisal:'—',
+     summarizer:'—',session:'—',failures:'',partner:'—',threads:[],impression:'—',lately:'—',
+     thought:'—',motions:'—',motionLines:[],
+-    aliceThoughts:[],aliceOngoing:[],aliceCuriosities:[],aliceEcho:'',aliceAttachment:'',aliceMeta:'—'};
++    aliceThoughts:[],aliceOngoing:[],aliceCuriosities:[],aliceEcho:'',aliceAttachment:'',aliceMeta:'—',
++    relation:{hurt:false,bond:0,scar:0}};
+   if(!data)return {...empty,badge:status,ready:false};
+   const motionsOff=!data.motions;
+   const motions=motionsOff?'未启用：config/runtime_defaults.toml [motions] 或 ANNIE_INTERACTION_MOTIONS_ENABLED':
+@@ -155,5 +158,6 @@ export function innerLifeView(data:InnerLife|null,status:string):InnerLifeView{
+       (typeof data.proactive_last_hour==='number'?` · 这一小时已主动说 ${data.proactive_last_hour} 次`:''):'—',
+     motions,motionLines,
+     aliceThoughts,aliceOngoing,aliceCuriosities,aliceEcho,aliceAttachment,aliceMeta,
++    relation:{hurt:!!alice?.palette_hurt,bond:att?.bond??0,scar:att?.scar??0},
+   };
+ }
+diff --git a/web/src/workbench.tsx b/web/src/workbench.tsx
+index 3221dd1..0dc4550 100644
+--- a/web/src/workbench.tsx
++++ b/web/src/workbench.tsx
+@@ -288,6 +288,7 @@ export function Workbench(){
+   const [diagnostics,setDiagnostics]=useState<RealtimeDiagnostics|null>(null);
+   const [liveTurn,setLiveTurn]=useState<{turnId:string;userText:string;source:'user'|'external'}|null>(null);
+   const [liveText,setLiveText]=useState('');
++  const [heardTurn,setHeardTurn]=useState<string|null>(null); // 刚听清、伤到她的那一轮：脸先有反应，再开口
+   const [askingTurn,setAskingTurn]=useState<string|null>(null); // 以问句收尾的那一轮：3D 预览说完等对方接话
+   const [previewTranscript,setPreviewTranscript]=useState('');
+   const [pendingAsr,setPendingAsr]=useState('');
+@@ -674,6 +675,7 @@ export function Workbench(){
+               }
+             }
+             if(item.kind==='text.delta'||item.kind==='text.done')setLiveText(item.text??'');
++            if(item.kind==='turn.started'&&item.turn_id&&item.heard==='hurt')setHeardTurn(item.turn_id);
+             if(item.kind==='text.done'&&item.turn_id)setAskingTurn(asksBack(item.text??'')?item.turn_id:null);
+             if(item.kind==='session.error')notify('Realtime：'+(item.error??'发生错误'),'error');
+             if(item.kind==='session.ready'){
+@@ -965,6 +967,7 @@ export function Workbench(){
+           listeningSeq={asrStage==='speech'?listeningSeq:null}
+           energyPct={innerLife.energyPct} valence={innerLife.valencePct===null?null:innerLife.valencePct/50-1}
+           personaId={savedStyle} askingTurn={askingTurn}
++          relation={innerLife.relation} heard={heardTurn}
+           cloudEmotion={speech?.mixed_last_run?.tag??(speech?.speech_style?.emotion&&speech.speech_style.emotion!=='neutral'?speech.speech_style.emotion:null)}
+           robotId={robotId} generation={session?.generation} statusRevision={podStatusRevision}
+           onInterrupt={()=>void cancelCurrent()} onClose={()=>setFaceOpen(false)}/></Suspense>
+diff --git a/web/tests/face-director.test.mjs b/web/tests/face-director.test.mjs
+index 5d7a178..b6ed372 100644
+--- a/web/tests/face-director.test.mjs
++++ b/web/tests/face-director.test.mjs
+@@ -140,3 +140,16 @@ test('only fixed words reach the log: the server refuses a whole batch over one
+     ...Object.values(GROUPS).flatMap(g=>Object.values(LEVEL_LABELS).map(level=>g.label+'.'+level+'.01'))];
+   assert.deepEqual(words.filter(word=>!allowed.test(word)),[]);
+ });
++
++test('what the kernel remembers of the person in front shows on her face',()=>{
++  const pick=(kind,scene,opts={})=>{const d=new Director();d.notice(kind,1,opts);
++    for(let t=1;t<2;t+=1/60){const cue=d.step(t,{phase:'rest',face:true,known:true,persona:'annie',...scene});if(cue.play)return GROUPS[cue.play.group].label;}return null;};
++  assert.equal(pick('touch',{}),'享受');
++  assert.equal(pick('touch',{hurt:true,scar:0.32}),'无奈','hurt a moment ago: being petted is not enjoyed');
++  assert.equal(pick('wave',{hurt:true,scar:0.64}),'无奈','a friendly wave never gets disgust or pity');
++  assert.ok(['惊喜','真笑'].includes(pick('friend',{bond:0.7})));
++  assert.ok(!['惊喜','真笑','浅笑'].includes(pick('friend',{scar:0.6})),'someone she fell out with is not beamed at');
++  const calm=new Director(),sore=new Director();
++  assert.ok(calm.step(1,{phase:'rest',face:true,known:true}).warmth===0);
++  assert.ok(sore.step(1,{phase:'rest',face:true,known:true,hurt:true}).warmth<-0.4,'and it stays on her face between events');
++});

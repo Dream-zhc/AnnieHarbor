@@ -2,7 +2,7 @@
 
 One POST returns typed answers (choice / noul / score) with probabilities and
 confidence; it never generates text. Two endpoints speak this wire: Model
-Studio's decision-model-preview and a self-hosted d3 gateway (vllm-sr,
+Studio's decision-model and a self-hosted d3 gateway (vllm-sr,
 ``/v1/systemone``). Keep-alive matters: the gateway adds most of the observed
 ~0.3s, so the client is long-lived and every call is bounded.
 """
@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-MODEL = "decision-model-preview"
+MODEL = "decision-model"  # 12-25: the -preview name now answers 404 model_not_found
 PATH = "/compatible-mode/v1/systemone"
 D3_MODEL = "d3-NVFP4"
 D3_PATH = "/v1/systemone"

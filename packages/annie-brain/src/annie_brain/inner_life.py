@@ -125,6 +125,14 @@ def feel(mood, now_ms, *, valence=0.0, energy=0.0, tone=None, reason=None,
     return replace(mood, **changes)
 
 
+def _reason_fits(mood):
+    """The latest cause explains the mood only when both point the same way. After an insult a
+    friend's arrival read “有点低落（原因：李四来了）”, and she told him so (12-25)."""
+    if mood.tone in {"happy", "moved"}:
+        return mood.valence >= -0.1
+    return mood.tone == "neutral" or mood.valence < 0.28
+
+
 def mood_label(mood, now_ms):
     value = mood.valence
     tone = mood.tone if _fresh(mood, now_ms) else "neutral"
@@ -170,7 +178,7 @@ def mood_text(mood, now_ms, *, with_reason=True):
     mood = settle(mood, now_ms)
     label = mood_label(mood, now_ms)
     cause = ""
-    if with_reason and label != "平静" and _fresh(mood, now_ms) and mood.reason:
+    if with_reason and label != "平静" and _fresh(mood, now_ms) and mood.reason and _reason_fits(mood):
         cause = ("（原因：" + mood.reason + ("" if mood.reason == LONELY_REASON
                                            else "，" + _ago(now_ms, mood.reason_ms)) + "）")
     prefix = "" if label.startswith("心") else "心情"  # “心情不错”, not “心情心情不错”
@@ -197,7 +205,7 @@ def mood_hint(mood, now_ms):
     mood = settle(mood, now_ms)
     label = mood_label(mood, now_ms)
     tired = mood.energy < 0.45
-    tone = mood.tone if _fresh(mood, now_ms) and label != "平静" else None
+    tone = mood.tone if _fresh(mood, now_ms) and label != "平静" and _reason_fits(mood) else None
     if tone == "bored" or mood.reason == LONELY_REASON:
         # Boredom stays inside (the card, her wish to greet someone after a long
         # wait): in the prompt it made replies flat or a stock “今天过得怎么样”

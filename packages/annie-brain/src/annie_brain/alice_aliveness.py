@@ -936,16 +936,25 @@ DAILY_MIND_SYSTEM = (
     "硬边界：她是固定在桌面上的半身实体机器人，不吃不喝、不洗澡、不出门、没手。\n"
     "只输出一个 JSON 对象，不要其他文字：\n"
     "{\n"
-    "  \"ongoing\": [\"这两天一直在琢磨的一件小事（≤24字，1到2条）\"],\n"
-    "  \"curiosities\": [\n"
-    "    {\"topic\": \"核心词（≤12字）\", \"hook\": \"自己真好奇或想随口跟来访者提一句的念头（≤36字）\"}\n"
-    "  ]\n"
+    "  \"ongoing\": [{\"text\": \"这两天在琢磨的一件小事（≤24字）\", \"from\": \"照抄输入里让她想到这件事的几个字\"}],\n"
+    "  \"curiosities\": [{\"topic\": \"核心词（≤12字）\", \"hook\": \"真好奇、想随口跟来访者提一句的念头（≤36字）\", \"from\": \"同上\"}]\n"
     "}\n"
     "要求：\n"
-    "- 锚定她的真实世界：从最近真实聊过的话题、记忆摘要、今天的日期季节、桌面见闻里长出她自己的想法；\n"
-    "- 不写客服问候，不背冷知识百科，不编造吃饭/出门/逛街/看病/实时新闻比分，不带任何人名；\n"
-    "- curiosities 给 1 到 2 条，具体好玩，像她真在犯嘀咕。"
+    "- 每一条都从输入里真发生过的事长出来，from 逐字照抄那件事里的几个字；没有可想的就给空列表，不硬凑，各最多 2 条；\n"
+    "- 只写她真能知道的：她分不出冷热软硬，也看不见窗外，不写天气、温度、触感，不提自己的零件；\n"
+    "- 大白话，像随口犯嘀咕，不写诗、不打比方；不写客服问候，不背冷知识，不带任何人名。"
 )
+# Alice may invent a life: hers is a parallel world. A robot on a desk may not. Asked for a daily
+# thought with nothing to go on, the model wrote “平安夜窗外飘雪” and “指尖的温度” 12 times out of 12
+# (12-25), and she then said it aloud. So a thought needs a real source, like a remembered fact does.
+_NOT_HERS_RE = re.compile(
+    r"雪|雨|风声|窗外|阳光|月光|温度|冰|凉|暖|烫|热气|触感|柔软|软软|软乎|指尖|电路|外壳|金属|传感器|镜头|屏幕|数据|代码|灯光|电子音"
+)
+
+
+def _from_life(item, sources) -> bool:
+    return (isinstance(item, dict) and quoted_in_lines(sources, item.get("from"))
+            and not _NOT_HERS_RE.search(f"{item.get('text')}{item.get('topic')}{item.get('hook')}"))
 
 
 def daily_mind_request(
@@ -967,7 +976,9 @@ def daily_mind_request(
     return DAILY_MIND_SYSTEM, json.dumps(payload, ensure_ascii=False)
 
 
-def parse_daily_mind(content: str, day_key: str, now_ms: int) -> DailyMind | None:
+def parse_daily_mind(
+    content: str, day_key: str, now_ms: int, *, sources: list[str] | tuple[str, ...],
+) -> DailyMind | None:
     raw = str(content or "").strip()
     if not raw:
         return None
@@ -984,13 +995,13 @@ def parse_daily_mind(content: str, day_key: str, now_ms: int) -> DailyMind | Non
     if not isinstance(data, dict):
         return None
     ongoing = tuple(
-        " ".join(str(x).split())[:ONGOING_CHARS]
+        " ".join(str(x.get("text")).split())[:ONGOING_CHARS]
         for x in (data.get("ongoing") or [])
-        if isinstance(x, str) and x.strip()
+        if _from_life(x, sources) and str(x.get("text") or "").strip()
     )[:MAX_ONGOING]
     curiosities = tuple(
         parsed for item in (data.get("curiosities") or [])
-        if (parsed := CuriosityItem.from_dict(item)) is not None
+        if _from_life(item, sources) and (parsed := CuriosityItem.from_dict(item)) is not None
     )[:MAX_CURIOSITIES]
     if not ongoing and not curiosities:
         return None
@@ -1768,6 +1779,7 @@ def unrecorded_person_tag(who: str | None, *, has_facts: bool) -> str | None:
 # ---- 12. Minimal Objective-Facts Card Renderer (sidecars/Alice-main/.../speech/prompt.ts) ----
 def render_alice_card(
     *,
+    changed_line: str | None = None,
     mood_line: str | None = None,
     energy_label_text: str | None = None,
     tired: bool = False,
@@ -1793,6 +1805,9 @@ def render_alice_card(
     never truncated.
     """
     sections: list[str] = []
+
+    if changed_line:
+        sections.append(f"· {changed_line}")
 
     if mood_line or tired:
         mood_part = mood_line or "平静"

@@ -85,7 +85,7 @@ def test_client_posts_typed_questions_and_requires_every_answer():
             with pytest.raises(ValueError):
                 await client.ask({}, {"a": {"type": "free_text"}})
     asyncio.run(run())
-    assert seen["model"] == "decision-model-preview" and seen["auth"] == "Bearer k"
+    assert seen["model"] == "decision-model" and seen["auth"] == "Bearer k"
     for bad in ("http://x/compatible-mode/v1/systemone", "https://x/v1/chat",
                 URL + "?key=1"):
         with pytest.raises(ValueError):

@@ -204,6 +204,9 @@ class InnerLifeService:
         self.daily_mind_tried = dict.fromkeys(robots)
         self.unanswered_proactive = dict.fromkeys(robots, 0)
         self.alone_since = dict.fromkeys(robots)
+        self.mood_scope = dict.fromkeys(robots)  # whose doing the current mood reason is
+        self.audience = dict.fromkeys(robots, 0)  # goes up when everyone has left
+        self.heard_from = {robot_id: deque(maxlen=8) for robot_id in robots}  # (chat, name, audience)
         self.turn_seq = dict.fromkeys(robots, 0)
         self.alice_stats = {
             robot_id: {
@@ -295,6 +298,24 @@ class InnerLifeService:
         a stranger's insult was held against the friend who came half an hour later."""
         return f"@{who}" if who else chat_id
 
+    def _mood_with(self, robot_id, who):
+        """Her mood as told in front of ``who``. “对方” in a reason is whoever caused it; read to the
+        next visitor it blamed them (12-25: “刚才被李四呛了几句”, said to 李四 about a stranger)."""
+        mood = self.moods[robot_id]
+        here = self._feeling_scope(self._current_chat_id(robot_id), who)
+        if "对方" in mood.reason and self.mood_scope[robot_id] != here:
+            return replace(mood, reason=mood.reason.replace("对方", "刚才另一个人") + "，不关眼前这位的事")
+        return mood
+
+    def _changed_line(self, robot_id, chat_id, who):
+        """One session holds the words of everyone at the booth. The better the model remembers,
+        the harder it blames: “你刚才骂我的时候可没这么客气”, to a friend who had just walked in."""
+        others = any(
+            chat == chat_id and (name != who if name and who else audience < self.audience[robot_id])
+            for chat, name, audience in self.heard_from[robot_id])
+        return (f"换人了：前面聊天里有些话是别人说的，那个人已经走了，不是{who or '眼前这位'}说的，"
+                "别接着那些话往下说，更别算到TA头上" if others else None)
+
     def _alice_card(self, robot_id, now, who, *, mood_shown=False):
         chat_id = self._current_chat_id(robot_id)
         client = self.runtime.realtime.get(robot_id)
@@ -354,6 +375,7 @@ class InnerLifeService:
             if (who and self.turn_seq[robot_id] > 0) else None
         )
         return render_alice_card(
+            changed_line=self._changed_line(robot_id, chat_id, who),
             mood_line=mood_line,
             time_gap_line=time_gap,
             register_line=register_line,
@@ -374,7 +396,7 @@ class InnerLifeService:
             return ""
         now = self.clock()
         who = self._partner(robot_id)
-        legacy_mood = mood_hint(self.moods[robot_id], now)
+        legacy_mood = mood_hint(self._mood_with(robot_id, who), now)
         card, deep_hurt = self._alice_card(robot_id, now, who, mood_shown=bool(legacy_mood))
         # Suppress stale legacy warm mood block while Alice's deep-hurt lock is active.
         if deep_hurt and ("心情不错" in legacy_mood or "很开心" in legacy_mood or "心里暖暖的" in legacy_mood):
@@ -400,7 +422,8 @@ class InnerLifeService:
         if not self.started or robot_id not in self.moods:
             return {"mood": "", "own_day": ""}
         now = self.clock()
-        return {"mood": mood_text(self.moods[robot_id], now, with_reason=not public),
+        return {"mood": mood_text(self._mood_with(robot_id, self._partner(robot_id)), now,
+                                  with_reason=not public),
                 "own_day": "；".join(public_day(self.day[robot_id], now, relative=True)) if public else ""}
 
     def proactive_block(self, robot_id, now_ms=None):
@@ -555,6 +578,7 @@ class InnerLifeService:
                                     interaction=True)
         self._save_mood(robot_id)
 
+        self.heard_from[robot_id].append((chat_id, who, self.audience[robot_id]))
         # Immediate 0ms Alice tone/stop/hush/aloof/let_go detection + sociometer + feedback.
         # “闭嘴/退下/别说话” is how people put her on standby here: obeyed, not resented.
         sync_signals = detect_turn_tone_signals(user_text, style_id=style_id)
@@ -577,8 +601,7 @@ class InnerLifeService:
                 self.affect[robot_id], word="有点委屈", target_valence=-0.6,
                 why=why, scope=feeling_scope, now_ms=now,
             )
-            # This reason outlives the conversation: it must not read as the next person's doing.
-            why = why.replace("对方", who or "有位访客")
+            self.mood_scope[robot_id] = feeling_scope
             self.moods[robot_id] = feel(
                 self.moods[robot_id], now, valence=-0.45, tone="hurt", reason=why,
             )
@@ -836,6 +859,7 @@ class InnerLifeService:
                     # unless the user actually apologized.
                     if not (is_palette_hurt_here(self.palette_mood[robot_id], feeling_scope, now)
                             and tone in {"happy", "moved"} and not already_apology):
+                        self.mood_scope[robot_id] = feeling_scope
                         self.moods[robot_id] = feel(self.moods[robot_id], now, valence=valence,
                                                     tone=tone, reason=reason)
                         self.affect[robot_id] = appraise_affect(
@@ -884,7 +908,7 @@ class InnerLifeService:
         system, user = thought_request(
             user_text, reply_text,
             style_label=style_label, style_self=style_self,
-            mood_desc=mood_text(self.moods[robot_id], now, with_reason=True),
+            mood_desc=mood_text(self._mood_with(robot_id, who), now, with_reason=True),
             recent_thoughts=recent_texts, who=who,
         )
         astats = self.alice_stats[robot_id]
@@ -1207,6 +1231,8 @@ class InnerLifeService:
         current = self.daily_mind[robot_id]
         if (current is not None and current.day_key == day_key) or self.daily_mind_tried[robot_id] == day_key:
             return
+        if not any(not row.get("person") for row in self.day[robot_id]):
+            return  # nothing has happened to her yet: nothing to think about
         self.daily_mind_tried[robot_id] = day_key
         self._spawn(self._refresh_daily_mind(robot_id, day_key, now))
 
@@ -1233,7 +1259,7 @@ class InnerLifeService:
                 self.alice_chat.complete(system, user, max_tokens=320),
                 DAILY_MIND_TIMEOUT_SECONDS,
             )
-            parsed = parse_daily_mind(raw, day_key, self.clock())
+            parsed = parse_daily_mind(raw, day_key, self.clock(), sources=[*recent_exp, summary_text])
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1329,15 +1355,22 @@ class InnerLifeService:
         if state.get("status") != status or state.get("intent") != fields.get("intent"):
             self.thought_state[robot_id] = {"status": status, "ts_ms": self.clock(), **fields}
 
-    def _consider_thoughts(self, robot_id, now):
+    def _watch_audience(self, robot_id, now):
+        """Everyone gone for a minute: whoever comes next is not the one who ignored or hurt her."""
         view = self._view(robot_id)
-        # Three remarks nobody answered used to silence her for the rest of the day.
-        if view and view.get("count", 0) > 0:
-            self.alone_since[robot_id] = None
+        if view is None or view.get("count", 0) > 0:
+            self.alone_since[robot_id] = None  # no camera says nothing about who is there
         elif self.alone_since[robot_id] is None:
             self.alone_since[robot_id] = now
         elif now - self.alone_since[robot_id] >= NEW_AUDIENCE_MS:
+            self.alone_since[robot_id] = float("inf")  # counted once
+            self.audience[robot_id] += 1
             self.unanswered_proactive[robot_id] = 0
+            if self.mood_scope[robot_id] == self._current_chat_id(robot_id):
+                self.mood_scope[robot_id] = None
+
+    def _consider_thoughts(self, robot_id, now):
+        view = self._view(robot_id)
         blocked = self._thought_block(robot_id, now, view)
         if blocked:
             self._set_thought(robot_id, blocked)
@@ -1377,7 +1410,7 @@ class InnerLifeService:
             return
         person = best.get("person")
         prompt = thought_prompt(best["intent"], person=person, mood=mood_text(
-            self.moods[robot_id], now, with_reason=person is not None))
+            self._mood_with(robot_id, person), now, with_reason=person is not None))
         row = self.runtime.events.route(robot_id, NormalizedEvent(
             kind="inner.thought", source="inner", payload={"prompt": prompt, "key": best["key"]},
             ts_ms=now, ttl_ms=THOUGHT_TTL_MS), f"inner:{robot_id}")
@@ -1476,6 +1509,7 @@ class InnerLifeService:
             self._maybe_reflect(robot_id, now)
             self._maybe_gather_topics(robot_id, now)
             self._maybe_daily_mind(robot_id, now)
+            self._watch_audience(robot_id, now)
             if getattr(self.runtime, "events", None) is not None:
                 self._consider_thoughts(robot_id, now)
             self._notify(robot_id)

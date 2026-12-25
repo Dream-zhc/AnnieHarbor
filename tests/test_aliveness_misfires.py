@@ -176,14 +176,120 @@ def test_remarks_nobody_answered_do_not_silence_her_for_the_next_visitor(tmp_pat
 
     async def scenario(service, clock, _client, _say):
         service.unanswered_proactive["a"] = 3
-        service._consider_thoughts("a", clock["now"])
+        service._watch_audience("a", clock["now"])
         clock["now"] += 5 * MIN_MS
-        service._consider_thoughts("a", clock["now"])
+        service._watch_audience("a", clock["now"])
         assert service.unanswered_proactive["a"] == 3  # the same person is still there
         view["count"] = 0
         for _ in range(7):
             clock["now"] += 10_000
-            service._consider_thoughts("a", clock["now"])
+            service._watch_audience("a", clock["now"])
         assert service.unanswered_proactive["a"] == 0
 
     drive(tmp_path, scenario, view=view)
+
+
+def test_a_reason_never_points_at_the_wrong_person(tmp_path):
+    view = {"count": 1, "names": [], "gaze_name": None}
+
+    async def scenario(service, clock, client, say):
+        client.choice = "hurt"
+        await say("你怎么什么都不会啊")  # only the decision model hears this one
+        assert "对方说了几句重话" in service.hint("a")
+        client.who = "李四"
+        assert "刚才另一个人说了几句重话，不关眼前这位的事" in service.hint("a")
+        client.who = None
+        view["count"] = 0
+        for _ in range(8):
+            clock["now"] += 10_000
+            service._watch_audience("a", clock["now"])
+        assert "对方说了" not in service.hint("a")  # the next stranger did not say it either
+
+    drive(tmp_path, scenario, view=view)
+
+
+def test_tags_she_made_up_are_not_sent_to_the_voice():
+    from annie_runtime.speech_expression import SoundMarks, without_sounds
+
+    def spoken(text):
+        marks = SoundMarks()
+        return without_sounds("".join(marks.feed(char) for char in text) + marks.finish())
+
+    assert spoken("[blush]你这话说的，我脑子一下空了。") == "你这话说的，我脑子一下空了。"
+    assert spoken("行[rolls eyes]吧[laughing]。") == "行吧。"
+    assert spoken("[FAKE annie-a] 收到[1]，选[A]") == "[FAKE annie-a] 收到[1]，选[A]"
+
+
+def test_what_someone_else_said_is_marked_as_theirs(tmp_path):
+    view = {"count": 1, "names": [], "gaze_name": None}
+
+    async def leave(service, clock):
+        view["count"] = 0
+        for _ in range(8):
+            clock["now"] += 10_000
+            service._watch_audience("a", clock["now"])
+        view["count"] = 1
+        service._watch_audience("a", clock["now"])
+
+    async def scenario(service, clock, client, say):
+        await say("废物，一天能干嘛。")
+        client.who = "李四"  # recognised a moment later: he may be the one who was talking
+        assert "换人了" not in service.hint("a")
+        client.who = None
+        await leave(service, clock)
+        assert "不是眼前这位说的" in service.hint("a")
+        client.who = "李四"
+        assert "不是李四说的" in service.hint("a")
+        for _ in range(8):
+            await say("今天忙不忙")
+        assert "换人了" not in service.hint("a")  # the old words have scrolled out of reach
+        await leave(service, clock)
+        assert "换人了" not in service.hint("a")  # the same man came back
+
+    drive(tmp_path, scenario, view=view)
+
+
+def test_a_daily_thought_needs_something_that_happened():
+    from annie_brain.alice_aliveness import parse_daily_mind
+
+    raw = json.dumps({
+        "ongoing": [{"text": "那句四川话我还想再听一遍", "from": "聊了四川话"},
+                    {"text": "平安夜窗外飘雪，想听落雪声", "from": "平安夜"}],
+        "curiosities": [{"topic": "碰额头", "hook": "指尖的温度好像比数据更真实", "from": "碰了你的额头"},
+                        {"topic": "四川话", "hook": "说巴适的时候为啥都要拖长音", "from": "四川话"}],
+    }, ensure_ascii=False)
+    lived = ["有人轻轻碰了你的额头", "和一位没认出的人聊了四川话"]
+    mind = parse_daily_mind(raw, "2026-12-25", MORNING, sources=lived)
+    assert mind.ongoing == ("那句四川话我还想再听一遍",)
+    assert [item.topic for item in mind.curiosities] == ["四川话"]
+    assert parse_daily_mind(raw, "2026-12-25", MORNING, sources=[]) is None
+
+
+def test_reasoning_the_model_leaks_is_never_spoken():
+    from annie_runtime.speech_expression import LeakedThinking, without_thinking
+
+    def spoken(text):
+        guard = LeakedThinking()
+        return "".join(guard.feed(char) for char in text)
+
+    leaked = "[thinking] The user is asking if I remember.\n\nI should be honest.\n</think>不太记得了，你提醒我一下？"
+    assert spoken(leaked) == without_thinking(leaked) == "不太记得了，你提醒我一下？"
+    assert spoken("<think>hm</think>\n好") == "好"
+    stray = "[thinking]他让我讲个有意思的事，可我这儿也没啥新鲜事可讲。"
+    assert spoken(stray) == without_thinking(stray) == stray.removeprefix("[thinking]")
+    assert spoken("[thinking] never closed") == without_thinking("[thinking] never closed") == ""
+    for plain in ("[laughing]你这话说的", "好呀", "[t", "</think>"):
+        assert without_thinking(plain) == plain
+    assert spoken("[laughing]你这话说的") == "[laughing]你这话说的"
+
+
+def test_a_low_mood_is_not_blamed_on_the_friend_who_arrives(tmp_path):
+    async def scenario(service, clock, client, say):
+        await say("小安妮，你傻逼吗？")
+        await say("废物，一天能干嘛。")
+        clock["now"] += MIN_MS
+        client.who = "李四"
+        service.on_event("a", NormalizedEvent(kind="vision.known_arrival", source="v", payload={"name": "李四"}))
+        assert "原因：李四来了" not in service.hint("a")
+
+    drive(tmp_path, scenario)

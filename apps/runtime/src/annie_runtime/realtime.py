@@ -107,9 +107,11 @@ from annie_runtime.speaker_volume import VOLUME_MIN, volume_target
 from annie_runtime.speech_expression import (
     EXPRESSION_HINT,
     ExpressionStream,
+    LeakedThinking,
     SoundMarks,
     StageDirections,
     without_sounds,
+    without_thinking,
 )
 from annie_runtime.voice_timing import VoiceTiming, ms_between
 from annie_runtime.wakeword import WAKE_ADDRESS_INSTRUCTIONS, WakeAdmission
@@ -476,6 +478,7 @@ class RealtimeRobot:
         self.expression = None
         self._expression_raw = ""
         self._stage = StageDirections()
+        self._thinking = LeakedThinking()
         self._names = NameGuard()
         self._repeats = None
         self._seen_names = set()  # recognised in view during this run
@@ -4146,6 +4149,7 @@ class RealtimeRobot:
         self.expression = None
         self._expression_raw = ""
         self._stage = StageDirections()
+        self._thinking = LeakedThinking()
         self.sounds = None
         self._names = NameGuard()
         self._repeats = None
@@ -4994,6 +4998,7 @@ class RealtimeRobot:
         })
         self.turn_id = turn_id
         self._stage = StageDirections()
+        self._thinking = LeakedThinking()
         self.sounds = (SoundMarks(serious=self.language.serious_context)
                        if self.sounds_enabled else None)
         self._names = NameGuard(self._absent_candidates(turn_id),
@@ -6176,7 +6181,7 @@ class RealtimeRobot:
                 self._create_turn(self.transcript, audio=True,
                                   cause="text_before_turn:" + str(event.get("response_id")))
             self.language.first_text(self.turn_id)
-            chunk = event.get("delta", "")
+            chunk = self._thinking.feed(event.get("delta", ""))
             if self.expression is not None:
                 self._expression_raw += chunk
                 before = self.expression.changes, len(self.expression.issues)
@@ -6210,7 +6215,7 @@ class RealtimeRobot:
             self._maybe_auto_expression(final=True)
             if self.motions is not None:
                 self.motions.on_reply_text(self.robot.config.robot_id, self)
-            complete = event.get("text", self.text)
+            complete = without_thinking(event.get("text", self.text))
             if self.expression is not None:
                 # Some providers return only final text, others append a suffix
                 # after the last delta. Never replay an already-spoken prefix.

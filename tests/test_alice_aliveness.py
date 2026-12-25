@@ -67,6 +67,7 @@ from annie_brain.alice_aliveness import (
 )
 from annie_brain.memory import MemoryService, ground_said
 from annie_brain.memory_consolidate import parse_ops
+from annie_core import NormalizedEvent
 from annie_runtime.inner_life import InnerLifeService
 from annie_runtime.realtime import visual_instructions
 
@@ -253,9 +254,9 @@ def test_alice_nsv_equilibrium_silence_and_daily_mind_spent():
     sys_p, usr_p = daily_mind_request(MORNING, recent_experiences=["有人轻轻按了你的额头"])
     assert "固定在桌面" in sys_p and "不吃不喝" in sys_p
     daily = parse_daily_mind(json.dumps({
-        "ongoing": ["琢磨展厅大家为什么老爱戳我额头"],
-        "curiosities": [{"topic": "咖啡香味", "hook": "刚才飘过来一股烤焦的味道，好奇是谁带的"}],
-    }, ensure_ascii=False), "2026-12-11", MORNING)
+        "ongoing": [{"text": "琢磨展厅大家为什么老爱戳我额头", "from": "按了你的额头"}],
+        "curiosities": [{"topic": "咖啡香味", "hook": "刚才飘过来一股烤焦的味道，好奇是谁带的", "from": "闻到一股"}],
+    }, ensure_ascii=False), "2026-12-11", MORNING, sources=["有人轻轻按了你的额头", "闻到一股说不上来的气味"])
     assert daily is not None and len(daily.curiosities) == 1
     assert not daily.curiosities[0].spent
     spent_daily = mark_daily_mind_spent(daily, "对了，刚才闻到一股咖啡香味，是不是你带的？")
@@ -291,8 +292,8 @@ def test_inner_life_service_generates_alice_thought_daily_mind_and_echo(tmp_path
             if "内心独白" in system:
                 return json.dumps({"thought": "居然夸我机灵，嘴上先谦虚两句心里得意着呢"}, ensure_ascii=False)
             return json.dumps({
-                "ongoing": ["记着今天谁夸了我"],
-                "curiosities": [{"topic": "机械臂", "hook": "展厅对面那个机械臂今天怎么转这么快"}],
+                "ongoing": [{"text": "记着今天谁夸了我", "from": "碰了你的额头"}],
+                "curiosities": [{"topic": "额头", "hook": "怎么老有人先碰我额头", "from": "碰了你的额头"}],
             }, ensure_ascii=False)
 
     class FakeClient:
@@ -333,6 +334,7 @@ def test_inner_life_service_generates_alice_thought_daily_mind_and_echo(tmp_path
                         reply_text="其实平时懒得发挥而已", input_mode="audio", client=client)
             svc.on_turn("a", chat_id="c1", user_text="那你今天心情怎么样",
                         reply_text="其实挺不错的呀", input_mode="audio", client=client)
+            svc.on_event("a", NormalizedEvent(kind="sensor.touch", source="s", payload={"id": 1, "level": 1}))
             svc.tick()
             for _ in range(50):
                 if not svc.tasks:
@@ -342,7 +344,7 @@ def test_inner_life_service_generates_alice_thought_daily_mind_and_echo(tmp_path
             hint = svc.hint("a")
             assert "心里还记着（只有我自己知道）" in hint
             assert "嘴上先谦虚两句" in hint
-            assert "机械臂" in hint
+            assert "怎么老有人先碰我额头" in hint
             assert "重复起手：「其实」2次" in hint
 
             snap = svc.snapshot("a")

@@ -48,13 +48,14 @@ model = "qwen-audio-3.1-realtime-plus"
 
 # 决策模型（TypeSafe System One）：判断“是不是对机器人说的”、自发表情。
 # prefer = "d3"：自建 d3-NVFP4 能答就用它（对话对象 + 表情）；未配置、云机未开、预热中或出错时
-#   自动回退阿里：对话对象走 [llm.addressee] qwen-flash，表情走下面的 decision-model-preview。
+#   自动回退阿里：对话对象走 [llm.addressee] qwen-flash，表情走下面的 decision-model。
 # prefer = "dashscope"：只用阿里，不连 d3。
 # 阿里地址含业务空间，只放 .env 的 ANNIE_DECISION_URL；d3 地址与 token 只放 .env 的
 # ANNIE_D3_URL / ANNIE_D3_TOKEN。两者都未配置时对话对象只走 qwen-flash，自发表情不启用。
 [decision]
 prefer = "d3"
-model = "decision-model-preview"
+# 2026-12-25：原名 decision-model-preview 已下线（404 模型不存在），D3 离线时的保底一直没生效。
+model = "decision-model"
 timeout_ms = 1500
 expression_threshold = 0.55
 

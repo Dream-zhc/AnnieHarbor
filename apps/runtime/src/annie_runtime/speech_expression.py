@@ -35,6 +35,7 @@ _SOUND_MARKS = {tag: chr(0xE100 + index) for index, tag in enumerate(SOUND_TAGS 
 _MARK_TAGS = {mark: tag for tag, mark in _SOUND_MARKS.items()}
 _MARKS = re.compile("[" + "".join(_MARK_TAGS) + "]")
 _BRACKET_TAGS = (*SOUND_TAGS, *_CONTROL_TAGS)
+_MADE_UP_TAG = re.compile(r"[a-z][a-z' -]{0,23}")  # lower case only: “[FAKE annie-a]”, “[A]” are text
 SOUNDS_PER_REPLY = 3
 _SIGNALS = ("语气", "语调", "重音", "停顿", "节奏", "语速", "尾音", "轻声",
             "放慢", "稍慢", "稍快", "上扬", "收住", "咬字", "声音", "口吻",
@@ -210,6 +211,55 @@ class StageDirections:
         return tail
 
 
+_THINKING = ("[thinking]", "<think>", "<thinking>")
+_THINKING_END = re.compile(r"</think(?:ing)?>")
+
+
+class LeakedThinking:
+    """The realtime model once wrote its reasoning as the reply (12-25, 3.1-flash: “[thinking] The
+    user is asking … </think>不太记得了”). Nothing up to the closing mark is spoken; an ordinary
+    reply passes from its first character. Chinese right after the mark is the reply itself with a
+    stray tag (“[thinking]他让我讲个有意思的事…”, never closed): holding it would leave her silent."""
+
+    def __init__(self):
+        self._held, self._state = "", "start"
+
+    def feed(self, delta):
+        if self._state == "pass":
+            return delta
+        if self._state == "closed":  # the blank line after it is not hers either
+            delta = delta.lstrip()
+            self._state = "pass" if delta else "closed"
+            return delta
+        self._held += delta
+        if self._state == "start":
+            opening = self._held.lstrip().lower()
+            mark = next((mark for mark in _THINKING if opening.startswith(mark)), None)
+            if mark is not None:
+                rest = self._held.lstrip()[len(mark):].lstrip()
+                if not rest:
+                    return ""
+                if rest[0] >= "\u3000":  # Chinese text or punctuation
+                    self._state = "pass"
+                    return rest
+                self._state = "inside"
+            elif any(mark.startswith(opening) for mark in _THINKING):
+                return ""
+            else:
+                self._state = "pass"
+                return self._held
+        end = _THINKING_END.search(self._held)
+        if end is None:
+            return ""
+        self._state = "closed"
+        return self.feed(self._held[end.end():])
+
+
+def without_thinking(text):
+    """The same for a whole reply; reasoning that never closes leaves nothing to say."""
+    return LeakedThinking().feed(text) if text.lstrip().lower().startswith(_THINKING) else text
+
+
 EXPRESSION_HINT = (
     "\n【多句TTS情绪协议】第一句立刻输出自然可朗读正文，"
     "首句前禁止任何标记或等待情绪判断；只有一句的短回复不要添加字段。"
@@ -235,7 +285,8 @@ def sounds_as_tags(text):
 class SoundMarks:
     """“[laughing]” in her reply becomes one mark for the TTS (11-20, user: laughs and
     sighs sound natural), as does an allowed emotion tag (“[curious]”); a theatrical one
-    (“[like dracula]”) is dropped. Other brackets stay ordinary text."""
+    (“[like dracula]”) is dropped, and so is one she made up (12-25: “[blush]”, which the
+    TTS does not know and may swallow the sentence with). Other brackets stay ordinary text."""
 
     def __init__(self, limit=SOUNDS_PER_REPLY, emotions=EMOTIONS_PER_REPLY, *, serious=False):
         self.limit = limit
@@ -265,10 +316,11 @@ class SoundMarks:
                         if sum(tag in kind for tag in self.used) < cap:
                             self.used.append(body)
                             out.append(_SOUND_MARKS[body])
-                    elif body not in _CONTROL_TAGS:
+                    elif body not in _CONTROL_TAGS and not _MADE_UP_TAG.fullmatch(self._held[1:-1]):
                         out.append(self._held)
                     self._held = ""
-                elif not any(tag.startswith(self._held[1:].lower()) for tag in _BRACKET_TAGS):
+                elif not (any(tag.startswith(self._held[1:].lower()) for tag in _BRACKET_TAGS)
+                          or _MADE_UP_TAG.fullmatch(self._held[1:])):
                     out.append(self._held)
                     self._held = ""
             elif char == "[":

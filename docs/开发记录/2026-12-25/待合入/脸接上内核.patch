@@ -1,8 +1,8 @@
 diff --git a/apps/runtime/src/annie_runtime/inner_life.py b/apps/runtime/src/annie_runtime/inner_life.py
-index f1ef432..9f2a910 100644
+index cc4e4b8..19efef5 100644
 --- a/apps/runtime/src/annie_runtime/inner_life.py
 +++ b/apps/runtime/src/annie_runtime/inner_life.py
-@@ -541,6 +541,19 @@ class InnerLifeService:
+@@ -564,6 +564,19 @@ class InnerLifeService:
                         person=person)
          self._notify(robot_id)
  
@@ -22,8 +22,8 @@ index f1ef432..9f2a910 100644
      def on_turn(self, robot_id, *, chat_id, user_text, reply_text, input_mode, client):
          """A completed user turn: she gets a little tired, and the exchange is read."""
          if robot_id not in self.moods or not self.started or not user_text.strip():
-@@ -557,9 +570,7 @@ class InnerLifeService:
- 
+@@ -581,9 +594,7 @@ class InnerLifeService:
+         self.heard_from[robot_id].append((chat_id, who, self.audience[robot_id]))
          # Immediate 0ms Alice tone/stop/hush/aloof/let_go detection + sociometer + feedback.
          # “闭嘴/退下/别说话” is how people put her on standby here: obeyed, not resented.
 -        sync_signals = detect_turn_tone_signals(user_text, style_id=style_id)
@@ -34,10 +34,10 @@ index f1ef432..9f2a910 100644
          view = self._view(robot_id)
          is_public = bool(view and view.get("count", 1) > 1)
 diff --git a/apps/runtime/src/annie_runtime/realtime.py b/apps/runtime/src/annie_runtime/realtime.py
-index a7f6515..dcf269b 100644
+index 23129df..01ab64b 100644
 --- a/apps/runtime/src/annie_runtime/realtime.py
 +++ b/apps/runtime/src/annie_runtime/realtime.py
-@@ -5109,6 +5109,8 @@ class RealtimeRobot:
+@@ -5114,6 +5114,8 @@ class RealtimeRobot:
                      self.asr_delta_count if audio else None, visible_text[:LOGGED_TEXT_CHARS])
          self.publish("turn.started", turn_id=turn_id, user_text=visible_text,
                       turn_source=source,
@@ -47,15 +47,13 @@ index a7f6515..dcf269b 100644
                           self.last_provider_speech_ms if audio and
                           self.last_provider_speech_ms is not None and
 diff --git a/tests/test_aliveness_misfires.py b/tests/test_aliveness_misfires.py
-index 459ed17..6d30657 100644
+index 1c3026b..4e0a3b6 100644
 --- a/tests/test_aliveness_misfires.py
 +++ b/tests/test_aliveness_misfires.py
-@@ -187,3 +187,14 @@ def test_remarks_nobody_answered_do_not_silence_her_for_the_next_visitor(tmp_pat
-         assert service.unanswered_proactive["a"] == 0
- 
+@@ -189,6 +189,15 @@ def test_remarks_nobody_answered_do_not_silence_her_for_the_next_visitor(tmp_pat
      drive(tmp_path, scenario, view=view)
-+
-+
+ 
+ 
 +def test_her_face_hears_an_insult_before_she_answers(tmp_path):
 +    async def scenario(service, _clock, client, _say):
 +        assert service.heard("a", "你傻逼吗", client) == "hurt"
@@ -64,7 +62,10 @@ index 459ed17..6d30657 100644
 +        client.persona_snapshot = {"style_id": "annie-savage"}
 +        assert service.heard("a", "你傻逼吗", client) is None  # that style trades insults for fun
 +
-+    drive(tmp_path, scenario)
++
+ def test_a_reason_never_points_at_the_wrong_person(tmp_path):
+     view = {"count": 1, "names": [], "gaze_name": None}
+ 
 diff --git a/web/src/api.ts b/web/src/api.ts
 index 1bd081f..373ac0f 100644
 --- a/web/src/api.ts

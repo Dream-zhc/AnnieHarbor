@@ -5114,6 +5114,8 @@ class RealtimeRobot:
                     self.asr_delta_count if audio else None, visible_text[:LOGGED_TEXT_CHARS])
         self.publish("turn.started", turn_id=turn_id, user_text=visible_text,
                      turn_source=source,
+                     heard=(self.inner_life.heard(self.robot.config.robot_id, visible_text, self)
+                            if self.inner_life is not None and source == "user" else None),
                      speech_started_ms=(
                          self.last_provider_speech_ms if audio and
                          self.last_provider_speech_ms is not None and

@@ -99,13 +99,16 @@ export function healthText(health:Health|null,now:number){
 
 type FaceConfig={idle_patrol?:boolean;perception_alive?:boolean;semantic_emotion?:boolean};
 
+const NO_RELATION={hurt:false,bond:0,scar:0};
 export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,maaiStatus,cloudEmotion=null,d3Ready,listeningSeq,
-  robotId,generation,statusRevision,energyPct,personaId=null,valence=null,askingTurn=null}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
+  robotId,generation,statusRevision,energyPct,personaId=null,valence=null,askingTurn=null,relation=NO_RELATION,heard=null}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
   selection:{current:Selection};faceConfig?:FaceConfig;maaiStatus?:MaaiStatus;cloudEmotion?:string|null;
   d3Ready:boolean;listeningSeq:number|null;
   robotId:string;generation?:number;statusRevision:number;energyPct:number|null;
   /** 当前性格的 id、心情（−1～1）、最近一段以问句收尾的回复是哪一轮。 */
-  personaId?:string|null;valence?:number|null;askingTurn?:string|null}){
+  personaId?:string|null;valence?:number|null;askingTurn?:string|null;
+  /** 内核记在眼前这个人身上的；刚听清的这句话伤到她了（哪一轮）。 */
+  relation?:{hurt:boolean;bond:number;scar:number};heard?:string|null}){
   const {snapshot}=usePodReadout(robotId,generation,statusRevision);
   // File handles stay in the current workbench tab only. Never send the folder to the server.
   const [saved,setLocal]=useState(selection.current);
@@ -193,7 +196,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const [view,setView]=useState<View|null>(null);
   const previewYaw=personAngle===null?null:personAngle*Math.PI/180;
   const currentSettings={gain,demeanor,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion,previewYaw,previewMood,energyPct,
-    personaId,valence,askingTurn};
+    personaId,valence,askingTurn,relation};
   const settings=useRef(currentSettings);
   settings.current=currentSettings;
   const core=useRef<{timeline:FaceTimeline;clock:PlaybackClock;layer:ExpressionLayer;alive:AliveEngine;
@@ -223,6 +226,11 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     if(!edited.current.perception)setPerceptionOn(perceptionDefault);
     if(!edited.current.semantic)setSemanticOn(semanticDefault);
   },[idlePatrolDefault,perceptionDefault,semanticDefault]);
+
+  // 这句话伤到她了：不等回答生成，脸先有反应。
+  useEffect(()=>{
+    if(heard&&settings.current.perceptionOn)core.current!.alive.director.notice('scold',performance.now()/1000);
+  },[heard]);
 
   useEffect(()=>{
     core.current!.layer.setDemeanor(demeanor);
@@ -327,7 +335,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         else base[i]-=base[i]*release;
       }
       const nowSec=now/1000;
-      state.alive.persona=settings.current.personaId;state.alive.valence=settings.current.valence;
+      state.alive.persona=settings.current.personaId;state.alive.valence=settings.current.valence;state.alive.relation=settings.current.relation;
       const directive=state.alive.step(nowSec,{
         speaking,
         hasManual:state.layer.hasManualActive(nowSec),

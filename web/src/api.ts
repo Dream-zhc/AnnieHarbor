@@ -29,6 +29,8 @@ export type RealtimeEvent={
   session_epoch:number;generation:number;turn_id?:string|null;text?:string;stash?:string;delta?:string;status?:string;
   user_text?:string;item_id?:string;ts_ms?:number;after_speech_ms?:number|null;
   turn_source?:'user'|'external';
+  /** 这句话伤到她了（只在 turn.started 上）。 */
+  heard?:'hurt'|null;
   error?:string;result?:unknown;name?:string;arguments?:string;first_text_ms?:number;
   call_id?:string;valid?:boolean;duration_ms?:number;evidence_count?:number|null;
   provider_session_id?:string|null;

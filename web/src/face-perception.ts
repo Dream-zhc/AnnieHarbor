@@ -210,6 +210,8 @@ export class AliveEngine{
   private simulatedPhase:{attention:Attention;until:number}|null=null;
   persona:string|null=null;
   valence:number|null=null;
+  /** 内核记在眼前这个人身上的。 */
+  relation:{hurt:boolean;bond:number;scar:number}={hurt:false,bond:0,scar:0};
   private noticedAt=-Infinity;
   private idleMood:IdleMood|null=null;
   private previewYaw:number|null=null;
@@ -600,7 +602,7 @@ export class AliveEngine{
     const phase:Phase=options.speaking||focus==='answer'?'speak':focus==='listen'?'listen':focus==='think'?'gap':
       focus==='followup'||focus==='settle'?'after':'rest';
     this.cue=this.director.step(nowSec,{phase,face:faceFresh,known:faceFresh&&this.faceKnown,valence:this.valence,tired,
-      persona:this.persona,busy:!options.perceptionEnabled?'off':options.hasManual?'manual':options.hasCloud?'cloud':null});
+      persona:this.persona,...this.relation,busy:!options.perceptionEnabled?'off':options.hasManual?'manual':options.hasCloud?'cloud':null});
     this.facing=faceFresh;
     if(this.cue.play){this.reactUntil=nowSec+REACT_S;this.reactMood=GROUPS[this.cue.play.group].mood;}
     if(this.lastLayer!=='patrol'&&nowSec>=this.nextSpontaneousAt-2){

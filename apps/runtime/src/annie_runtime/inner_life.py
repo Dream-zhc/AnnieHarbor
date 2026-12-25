@@ -564,6 +564,19 @@ class InnerLifeService:
                        person=person)
         self._notify(robot_id)
 
+    @staticmethod
+    def _tone_of(user_text, style_id):
+        signals = detect_turn_tone_signals(user_text, style_id=style_id)
+        if signals.stop and DialoguePresence.is_sleep_request(user_text):
+            signals = replace(signals, stop=False, tone="neutral")
+        return signals
+
+    def heard(self, robot_id, user_text, client):
+        """“hurt” when the words alone say so: her face can react before she answers."""
+        if robot_id not in self.moods or not self.started:
+            return None
+        return "hurt" if self._tone_of(user_text, self._client_style(client)[0]).tone == "hostile" else None
+
     def on_turn(self, robot_id, *, chat_id, user_text, reply_text, input_mode, client):
         """A completed user turn: she gets a little tired, and the exchange is read."""
         if robot_id not in self.moods or not self.started or not user_text.strip():
@@ -581,9 +594,7 @@ class InnerLifeService:
         self.heard_from[robot_id].append((chat_id, who, self.audience[robot_id]))
         # Immediate 0ms Alice tone/stop/hush/aloof/let_go detection + sociometer + feedback.
         # “闭嘴/退下/别说话” is how people put her on standby here: obeyed, not resented.
-        sync_signals = detect_turn_tone_signals(user_text, style_id=style_id)
-        if sync_signals.stop and DialoguePresence.is_sleep_request(user_text):
-            sync_signals = replace(sync_signals, stop=False, tone="neutral")
+        sync_signals = self._tone_of(user_text, style_id)
         feeling_scope = self._feeling_scope(chat_id, who)
         view = self._view(robot_id)
         is_public = bool(view and view.get("count", 1) > 1)

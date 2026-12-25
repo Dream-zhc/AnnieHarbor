@@ -189,6 +189,15 @@ def test_remarks_nobody_answered_do_not_silence_her_for_the_next_visitor(tmp_pat
     drive(tmp_path, scenario, view=view)
 
 
+def test_her_face_hears_an_insult_before_she_answers(tmp_path):
+    async def scenario(service, _clock, client, _say):
+        assert service.heard("a", "你傻逼吗", client) == "hurt"
+        assert service.heard("a", "没让你退下。", client) is None
+        assert service.heard("a", "小安妮，你先别说话了。", client) is None  # standby, not an insult
+        client.persona_snapshot = {"style_id": "annie-savage"}
+        assert service.heard("a", "你傻逼吗", client) is None  # that style trades insults for fun
+
+
 def test_a_reason_never_points_at_the_wrong_person(tmp_path):
     view = {"count": 1, "names": [], "gaze_name": None}
 

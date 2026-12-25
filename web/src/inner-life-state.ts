@@ -24,7 +24,7 @@ export type InnerLife={
   motions?:{actions_enabled?:boolean;listening:boolean;speaking:boolean;reactions:boolean;per_reply:number;
     recent:InnerLifeMotion[];stats:{listen:number;speech:number;inner:number;skipped:number;decision_failures:number}}|null;
   alice?:{
-    active:boolean;model:string|null;affect_valence:number;
+    active:boolean;model:string|null;affect_valence:number;palette_hurt?:boolean;
     thoughts:Array<{text:string;at_ms:number;spent:boolean;about?:string|null}>;
     daily_mind:{day_key:string;ongoing:string[];curiosities:Array<{topic:string;hook:string;spent:boolean}>}|null;
     echo:{repeated_starters:Array<[string,number]>;recent_count:number};
@@ -65,6 +65,8 @@ export type InnerLifeView={
   aliceEcho:string;
   aliceAttachment:string;
   aliceMeta:string;
+  /** 给 3D 预览：此刻是不是被眼前的人伤到了，以及和这个人攒下的亲近、疙瘩。 */
+  relation:{hurt:boolean;bond:number;scar:number};
 };
 
 function thoughtLabel(status:string){
@@ -78,7 +80,8 @@ export function innerLifeView(data:InnerLife|null,status:string):InnerLifeView{
     day:[],conversation:'—',appraisal:'—',
     summarizer:'—',session:'—',failures:'',partner:'—',threads:[],impression:'—',lately:'—',
     thought:'—',motions:'—',motionLines:[],
-    aliceThoughts:[],aliceOngoing:[],aliceCuriosities:[],aliceEcho:'',aliceAttachment:'',aliceMeta:'—'};
+    aliceThoughts:[],aliceOngoing:[],aliceCuriosities:[],aliceEcho:'',aliceAttachment:'',aliceMeta:'—',
+    relation:{hurt:false,bond:0,scar:0}};
   if(!data)return {...empty,badge:status,ready:false};
   const motionsOff=!data.motions;
   const motions=motionsOff?'未启用：config/runtime_defaults.toml [motions] 或 ANNIE_INTERACTION_MOTIONS_ENABLED':
@@ -155,5 +158,6 @@ export function innerLifeView(data:InnerLife|null,status:string):InnerLifeView{
       (typeof data.proactive_last_hour==='number'?` · 这一小时已主动说 ${data.proactive_last_hour} 次`:''):'—',
     motions,motionLines,
     aliceThoughts,aliceOngoing,aliceCuriosities,aliceEcho,aliceAttachment,aliceMeta,
+    relation:{hurt:!!alice?.palette_hurt,bond:att?.bond??0,scar:att?.scar??0},
   };
 }

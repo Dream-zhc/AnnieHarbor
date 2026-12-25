@@ -140,3 +140,16 @@ test('only fixed words reach the log: the server refuses a whole batch over one 
     ...Object.values(GROUPS).flatMap(g=>Object.values(LEVEL_LABELS).map(level=>g.label+'.'+level+'.01'))];
   assert.deepEqual(words.filter(word=>!allowed.test(word)),[]);
 });
+
+test('what the kernel remembers of the person in front shows on her face',()=>{
+  const pick=(kind,scene,opts={})=>{const d=new Director();d.notice(kind,1,opts);
+    for(let t=1;t<2;t+=1/60){const cue=d.step(t,{phase:'rest',face:true,known:true,persona:'annie',...scene});if(cue.play)return GROUPS[cue.play.group].label;}return null;};
+  assert.equal(pick('touch',{}),'享受');
+  assert.equal(pick('touch',{hurt:true,scar:0.32}),'无奈','hurt a moment ago: being petted is not enjoyed');
+  assert.equal(pick('wave',{hurt:true,scar:0.64}),'无奈','a friendly wave never gets disgust or pity');
+  assert.ok(['惊喜','真笑'].includes(pick('friend',{bond:0.7})));
+  assert.ok(!['惊喜','真笑','浅笑'].includes(pick('friend',{scar:0.6})),'someone she fell out with is not beamed at');
+  const calm=new Director(),sore=new Director();
+  assert.ok(calm.step(1,{phase:'rest',face:true,known:true}).warmth===0);
+  assert.ok(sore.step(1,{phase:'rest',face:true,known:true,hurt:true}).warmth<-0.4,'and it stays on her face between events');
+});

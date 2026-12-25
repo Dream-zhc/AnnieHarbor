@@ -288,6 +288,7 @@ export function Workbench(){
   const [diagnostics,setDiagnostics]=useState<RealtimeDiagnostics|null>(null);
   const [liveTurn,setLiveTurn]=useState<{turnId:string;userText:string;source:'user'|'external'}|null>(null);
   const [liveText,setLiveText]=useState('');
+  const [heardTurn,setHeardTurn]=useState<string|null>(null); // 刚听清、伤到她的那一轮：脸先有反应，再开口
   const [askingTurn,setAskingTurn]=useState<string|null>(null); // 以问句收尾的那一轮：3D 预览说完等对方接话
   const [previewTranscript,setPreviewTranscript]=useState('');
   const [pendingAsr,setPendingAsr]=useState('');
@@ -674,6 +675,7 @@ export function Workbench(){
               }
             }
             if(item.kind==='text.delta'||item.kind==='text.done')setLiveText(item.text??'');
+            if(item.kind==='turn.started'&&item.turn_id&&item.heard==='hurt')setHeardTurn(item.turn_id);
             if(item.kind==='text.done'&&item.turn_id)setAskingTurn(asksBack(item.text??'')?item.turn_id:null);
             if(item.kind==='session.error')notify('Realtime：'+(item.error??'发生错误'),'error');
             if(item.kind==='session.ready'){
@@ -965,6 +967,7 @@ export function Workbench(){
           listeningSeq={asrStage==='speech'?listeningSeq:null}
           energyPct={innerLife.energyPct} valence={innerLife.valencePct===null?null:innerLife.valencePct/50-1}
           personaId={savedStyle} askingTurn={askingTurn}
+          relation={innerLife.relation} heard={heardTurn}
           cloudEmotion={speech?.mixed_last_run?.tag??(speech?.speech_style?.emotion&&speech.speech_style.emotion!=='neutral'?speech.speech_style.emotion:null)}
           robotId={robotId} generation={session?.generation} statusRevision={podStatusRevision}
           onInterrupt={()=>void cancelCurrent()} onClose={()=>setFaceOpen(false)}/></Suspense>

@@ -71,6 +71,8 @@ export type Scene={
   face:boolean;known:boolean;
   /** 内在生活的心情（−1～1）和精力低不低。 */
   valence?:number|null;tired?:boolean;
+  /** 刚被眼前的人伤到，还没缓过来；和这个人攒下的亲近、疙瘩（0～1，不认识就是 0）。都由服务端的内核给。 */
+  hurt?:boolean;bond?:number;scar?:number;
   persona?:string|null;
   /** 指令、云端动作正在用脸：这时发生的事记下来，不演也不补演。 */
   busy?:'manual'|'cloud'|'off'|null;
@@ -114,7 +116,8 @@ export const SKIPPED={late:'过期',off:'感知已关闭',manual:'按钮指令�
 const clamp=(v:number,lo:number,hi:number)=>Math.min(hi,Math.max(lo,v));
 export const levelOf=(force:number):Level=>force<0.42?'light':force<=0.62?'mid':'strong';
 
-export type Context={seen?:boolean|null;repeats?:number;known?:boolean;feeling?:number;valence?:number|null;tired?:boolean;force?:number};
+export type Context={seen?:boolean|null;repeats?:number;known?:boolean;feeling?:number;valence?:number|null;tired?:boolean;force?:number;
+  hurt?:boolean;bond?:number;scar?:number};
 /** 一件事 → 意外、喜欢、强度，按现场修正。对所有来源都用同一套规则。 */
 export function appraise(kind:MomentKind,ctx:Context={}):[number,number,number]{
   const def:MomentDef=MOMENTS[kind];
@@ -128,8 +131,11 @@ export function appraise(kind:MomentKind,ctx:Context={}):[number,number,number]{
   if(ctx.known&&def.aim.includes('me'))like+=0.12;
   // 刚闹得不愉快：喜欢最多减 0.35；刚被哄得高兴，也只多一点点。
   const feeling=ctx.feeling??0;
-  like+=feeling<0?0.35*feeling:0.06*feeling;
-  like+=0.1*clamp(ctx.valence??0,-1,1);
+  let mood=(feeling<0?0.35*feeling:0.06*feeling)+0.1*clamp(ctx.valence??0,-1,1);
+  // 记在这个人身上的：处得好更高兴一点，心里有疙瘩就热不起来。
+  if(def.aim.includes('me'))mood=ctx.hurt?-1:mood+0.15*(ctx.bond??0)-1.2*(ctx.scar??0);
+  // 再不高兴，善意的动作（挥手、轻碰）头一回最多换来无奈，不会直接嫌弃。
+  like+=Math.max(-0.8,mood);
   if(ctx.tired)force*=0.75;
   return [clamp(surprise,0,1),clamp(like,-1,1),clamp(force,0,1)];
 }
@@ -214,14 +220,15 @@ export class Director{
     const orient=scene.busy||age>0.9?0:this.orientLevel*Math.min(1,age/0.09)*(1-smooth((age-0.35)/0.45));
     const current=this.played.at(-1);
     return {play,orient,sustain:!!this.held&&this.held.kind===current?.kind&&now-current.at<HELD_MAX_S,
-      warmth:clamp(0.65*this.feeling(now)+0.35*clamp(scene.valence??0,-1,1),-1,1)};
+      // 自己的情绪 20 秒就淡；内核说她还委屈着，脸就一直沉着。
+      warmth:clamp(0.65*(scene.hurt?Math.min(this.feeling(now),-0.85):this.feeling(now))+0.35*clamp(scene.valence??0,-1,1),-1,1)};
   }
 
   private decide(batch:Pending[],now:number,scene:Scene):Performance|null{
     const top=batch.reduce((best,item)=>MOMENTS[item.kind].rank>=MOMENTS[best.kind].rank?item:best);
     const def:MomentDef=MOMENTS[top.kind];
     const score=appraise(top.kind,{seen:top.seen,repeats:top.repeats,force:top.force,known:scene.known,
-      feeling:this.feeling(now),valence:scene.valence,tired:scene.tired});
+      feeling:this.feeling(now),valence:scene.valence,tired:scene.tired,hurt:scene.hurt,bond:scene.bond,scar:scene.scar});
     const facts:string[]=batch.map(item=>MOMENTS[item.kind].label);
     if(top.seen!==null)facts.push(top.seen?'看见了':'没看见');
     if(top.repeats)facts.push('一分钟内第 '+(top.repeats+1)+' 次');

@@ -117,7 +117,7 @@ def test_alice_dynaffect_ou_mood_conditional_reset_bid_and_stop_reconcile():
         why="被凶了", scope="c1", now_ms=MORNING,
     )
     lg = mark_affect_let_go(hurt, "c1")
-    assert "先不追究了" in (affect_card_line(lg, "c1", MORNING + MIN_MS) or "")
+    assert "已经道过歉" in (affect_card_line(lg, "c1", MORNING + MIN_MS) or "")  # she never said she let it go
 
 
 # ---- 2. Dual-track bond/scar + booth stranger isolation ------------------------------
@@ -446,7 +446,8 @@ def test_alice_subjective_reflection_self_facts_and_time_gap_guards():
     assert len(select_self_facts(facts, MORNING + HOUR_MS, scope="c1", segment_start_ms=MORNING + 50 * MIN_MS)) == 1
 
     assert since_last_line(MORNING, MORNING + 5 * MIN_MS) is None
-    assert "分钟" in (since_last_line(MORNING, MORNING + 20 * MIN_MS) or "")
+    assert since_last_line(MORNING, MORNING + 20 * MIN_MS) == "离上一句已经过了好一会儿"
+    assert since_last_line(MORNING, MORNING + 2 * HOUR_MS) == "离上一句已经过了约2小时"
     assert lonely_line(MORNING, MORNING + 5 * HOUR_MS) is not None
     assert "记不清" in (unrecorded_person_tag("阿杰", has_facts=False) or "")
     assert unrecorded_person_tag("阿杰", has_facts=True) is None

@@ -268,16 +268,21 @@ def plain_affect_word(valence: float) -> str:
 
 
 def human_ago(ms: int) -> str:
-    s = max(0, ms) / 1000.0
-    if s <= 300:
+    """Coarse on purpose: this text sits in the session instructions, so a line that
+    counted minutes resent the whole prompt every minute of an idle hour."""
+    minutes = max(0, ms) // MIN_MS
+    if minutes < 10:
         return "刚才"
-    if s <= 1800:
-        return f"{max(1, round(s / 60))} 分钟前"
-    if s <= 3600:
-        return "半小时前"
-    if s < 24 * 3600:
-        return f"{max(1, round(s / 3600))} 小时前"
-    return f"{max(1, round(s / 86400))} 天前"
+    if minutes < 60:
+        return "不久前"
+    if minutes < 24 * 60:
+        return f"约{minutes // 60}小时前"
+    return f"约{minutes // (24 * 60)}天前"
+
+
+def human_span(ms: int) -> str:
+    """How long, not when: “过了约2小时”."""
+    return "好一会儿" if ms < HOUR_MS else human_ago(ms).removesuffix("前")
 
 
 def reconcile_mood_line(raw_mood: str | None, context_text: str = "") -> str | None:
@@ -308,8 +313,9 @@ def affect_card_line(
     target_shift = abs((state.appraisal_valence or state.home) - state.home)
     word = state.word if abs(shift) >= target_shift / 2.0 else fading_word(state.word)
     when = human_ago(now_ms - (state.appraisal_at_ms or now_ms))
-    note = "，我说过这事先不追究了" if state.let_go else ""
-    if state.private and state.scope != scope:
+    note = "，对方已经道过歉" if state.let_go else ""
+    # Someone else's doing is never put on the person in front of her.
+    if state.scope != scope:
         base = "心情不错" if (state.appraisal_valence or 0.0) >= state.home else "有点低落"
         return reconcile_mood_line(f"{base}（{when}，因为别处的一件事）", stop_context)
     if not allow_reason or not state.why:
@@ -709,8 +715,8 @@ def echo_fact_block(
         return None, []
     shown = window[-max_lines:]
     lines = [
-        f"- [{human_ago(now_ms - at)}] \"{text[:ECHO_CHARS]}{'…' if len(text) > ECHO_CHARS else ''}\""
-        for at, text in shown
+        f"- \"{text[:ECHO_CHARS]}{'…' if len(text) > ECHO_CHARS else ''}\""
+        for _at, text in shown
     ]
     if repeated:
         tags = "、".join(f"「{s}」{n}次" for s, n in repeated)
@@ -1090,12 +1096,25 @@ REJECTION_PRIOR_RECOVERIES = 3
 REJECTION_BASE_TAU_MS = 2 * HOUR_MS
 REJECTION_FADED = 0.01
 
+# The fast path only takes words that are plainly said to her. Alice asks a model with the chat
+# around the line for this, because literal reading misfires (llm/tone.ts); in 2,143 recorded turns
+# a bare word search was wrong 10 times out of 18: “没让你退下”, “你让他闭嘴，他就直接待机” told to a
+# customer, “咱刚才说话太多了” between two people. What this misses is left to the decision model.
+TONE_MAX_CHARS = 30
+_LEAD = r"^(?:小[安爱艾][妮你]?|安妮|喂|行了|好了|那|你|他妈的?|妈的|请|先|就|快|赶紧|给我|能不能|可不可以|真|也)*"
 _EXPLICIT_STOP_RE = re.compile(
-    r"(?:闭嘴|别说了|别说话|别再说了|别理我|别回我|别烦我|别搭理我|走开|滚开|滚一边去|你退下|给我闭嘴|安静点吧)"
+    _LEAD + r"(?:闭嘴|别再?说了|别说话|别(?:理|回|烦|搭理)我|走开|滚)"
 )
-_EXPLICIT_HUSH_RE = re.compile(r"(?:话(?:真|太)?多|少说点|少说两句|怪烦人的|有点烦|真烦人|真够烦的|烦死了|吵死了|别插话)")
+_EXPLICIT_HUSH_RE = re.compile(
+    _LEAD + r"(?:少说(?:点|两句)|别插话|话(?:真|太|好)?多|(?:怪|有点|真够?|好|太)?(?:烦人|吵|烦)(?:死了|的)?$)"
+)
+_CLAUSE_RE = re.compile(r"[，。！!？?；;、\s]+")
 _EXPLICIT_ALOOF_RE = re.compile(r"^(?:行了随便吧?|随便你?|哦+|嗯+|行吧|懒得理你|算了不聊了)[。.!！~～\s]*$")
-_EXPLICIT_HOSTILE_RE = re.compile(r"(?:真蠢|笨死了|傻(?:逼|瓜|子)|垃圾|废物|智障|有病|滚犊子|神经病)")
+# “我爸有病住院了” and “垃圾桶在哪” are not insults; “傻瓜” is mostly fond.
+_INSULT = r"(?:蠢|笨死|傻[逼子]|垃圾(?![桶分袋车站])|废物(?!利用)|智障|有病(?![历人房毒情])|神经病)"
+_EXPLICIT_HOSTILE_RE = re.compile(
+    rf"(?:你|小[安爱艾][妮你]?|安妮)[^我他她它]{{0,6}}{_INSULT}|{_LEAD}{_INSULT}[吧啊呀]?$|滚犊子"
+)
 _EXPLICIT_APOLOGY_RE = re.compile(
     r"(?:对不起|对不住|抱歉|不好意思|刚才(?:说重了|我错了|态度不好|不该那样)|别生气|原谅我|算了别气)"
 )
@@ -1123,10 +1142,11 @@ def detect_turn_tone_signals(
     Fast 0ms detector for explicit Chinese cues, refined when an async appraisal arrives.
     """
     text = str(user_text or "").strip()
-    stop = bool(_EXPLICIT_STOP_RE.search(text))
-    hush = bool(_EXPLICIT_HUSH_RE.search(text))
+    clauses = _CLAUSE_RE.split(text) if len(text) <= TONE_MAX_CHARS else ()
+    stop = any(_EXPLICIT_STOP_RE.match(clause) for clause in clauses)
+    hush = any(_EXPLICIT_HUSH_RE.match(clause) for clause in clauses)
     aloof = bool(_EXPLICIT_ALOOF_RE.fullmatch(text)) and not stop
-    explicit_hostile = bool(_EXPLICIT_HOSTILE_RE.search(text))
+    explicit_hostile = any(_EXPLICIT_HOSTILE_RE.search(clause) for clause in clauses)
     apology = bool(_EXPLICIT_APOLOGY_RE.search(text)) and not stop and not explicit_hostile
 
     # In savage banter mode, playful insults without stop/hush are not genuine rejection.
@@ -1325,6 +1345,9 @@ def feedback_intrinsic_gain(affect_valence: float, social_ou: float = 0.0) -> fl
 # ---- 9. Mood-Gated Authentic Register Palette (sidecars/Alice-main/.../palette.ts) ----
 PALETTE_HALF_LIFE_MS = 2 * HOUR_MS
 PALETTE_ROTATION_WINDOW_MS = 15 * MIN_MS
+# Alice's two hours fit messages minutes apart. Face to face a few ordinary exchanges thaw her
+# (the scar keeps the memory), and a stranger's rudeness is not waiting for the next visitor.
+PALETTE_THAW = 0.12
 
 # Full 12-register Alice POOL_AUTHENTIC emotional spectrum (sidecars/Alice-main/runtime/src/mechanisms/palette.ts)
 # expressed strictly as non-quotable reaction methods (zero fixed sample lines, because live
@@ -1370,9 +1393,12 @@ def decayed_palette_valence(state: PaletteMood, now_ms: int) -> float:
     return state.valence * (0.5 ** ((now_ms - state.at_ms) / PALETTE_HALF_LIFE_MS))
 
 
-def is_palette_hurt_here(state: PaletteMood, scope: str, now_ms: int) -> bool:
+def is_palette_hurt_here(
+    state: PaletteMood, scope: str, now_ms: int, *, stranger: bool = False,
+) -> bool:
     hurt_at = state.hurt_scopes.get(scope)
-    return hurt_at is not None and 0 <= now_ms - hurt_at < PALETTE_HALF_LIFE_MS
+    window = EPHEMERAL_STRANGER_TTL_MS if stranger else PALETTE_HALF_LIFE_MS
+    return hurt_at is not None and 0 <= now_ms - hurt_at < window
 
 
 def update_palette_mood(
@@ -1406,10 +1432,15 @@ def update_palette_mood(
             if next_v >= 0:
                 pruned.pop(scope, None)
             return PaletteMood(valence=next_v, at_ms=now_ms, hurt_scopes=pruned)
+        if scope in pruned:
+            next_v = _clamp(decayed + PALETTE_THAW, -1.0, 1.0)
+            if next_v >= 0:
+                pruned.pop(scope, None)
+            return PaletteMood(valence=next_v, at_ms=now_ms, hurt_scopes=pruned)
     if reflection_valence is not None:
+        # Feeling bad is not being hurt: a sad story she reflected on (“心疼，TA被裁员了”) must not
+        # lock her into answering that person coldly. Only what was said to her does (palette.ts).
         next_v = _clamp(decayed * 0.4 + reflection_valence * 0.6, -1.0, 1.0)
-        if reflection_valence < -0.25:
-            pruned[scope] = now_ms
         return PaletteMood(valence=next_v, at_ms=now_ms, hurt_scopes=pruned)
     return PaletteMood(valence=decayed, at_ms=now_ms, hurt_scopes=pruned)
 
@@ -1422,6 +1453,7 @@ def authentic_register_hint(
     turn_seq: int = 0,
     style_id: str | None = None,
     scar: float = 0.0,
+    stranger: bool = False,
 ) -> tuple[str | None, bool]:
     """Alice paletteAuthentic: return ``(register_cadence_block, deep_hurt_active)``.
 
@@ -1429,7 +1461,7 @@ def authentic_register_hint(
     physical-robot grounded) so audio-native Realtime models inherit Alice's relaxed,
     zero-preaching, zero-exclamation rhythm instead of collapsing into chatbot clichés.
     """
-    hurt_here = is_palette_hurt_here(state, scope, now_ms)
+    hurt_here = is_palette_hurt_here(state, scope, now_ms, stranger=stranger)
     mood_now = decayed_palette_valence(state, now_ms)
     if hurt_here or scar >= 0.28:
         if style_id == "annie-savage":
@@ -1713,7 +1745,7 @@ def since_last_line(last_turn_ms: int | None, now_ms: int) -> str | None:
     """Alice prompt.ts sinceLast: surface elapsed gap once >10 min since last exchange."""
     if not last_turn_ms or now_ms - last_turn_ms < GAP_MARK_MS:
         return None
-    return f"离上一句已经过了 {human_ago(now_ms - last_turn_ms)}"
+    return f"离上一句已经过了{human_span(now_ms - last_turn_ms)}"
 
 
 def lonely_line(sought_at_ms: int | None, now_ms: int) -> str | None:
@@ -1723,7 +1755,7 @@ def lonely_line(sought_at_ms: int | None, now_ms: int) -> str | None:
     hour = datetime.fromtimestamp(now_ms / 1000, BEIJING).hour
     if not (8 <= hour < 22):
         return None
-    return f"已经 {human_ago(now_ms - sought_at_ms)}没有人找过我了"
+    return f"已经{human_span(now_ms - sought_at_ms)}没有人找过我了"
 
 
 def unrecorded_person_tag(who: str | None, *, has_facts: bool) -> str | None:

@@ -249,6 +249,25 @@ def inner_life_options(inner_life: dict, llm: dict, environ) -> dict:
     }
 
 
+def speaking_options(speaking: dict, llm: dict, environ) -> dict:
+    """HarborRuntime kwargs for the text model that writes what she says ([speaking], [llm.speaking]).
+
+    ANNIE_SPEAKING_MODEL_ENABLED=0/1 overrides the file; without a key the realtime model speaks."""
+    enabled = environ.get("ANNIE_SPEAKING_MODEL_ENABLED",
+                          "1" if speaking.get("enabled", False) else "0") == "1"
+    config = llm.get("speaking") or {}
+    model = environ.get("ANNIE_SPEAKING_MODEL", "").strip() or config.get("model")
+    if not (enabled and model and environ.get("DASHSCOPE_API_KEY")):
+        return {}
+    from annie_adapters.chat_stream import ChatStream
+
+    return {"speaking_model": ChatStream(
+        environ["DASHSCOPE_API_KEY"], model=model, base_url=llm["base_url"],
+        temperature=float(config.get("temperature", 0.7)),
+        max_tokens=int(config.get("max_tokens", 400)),
+        timeout_s=int(config.get("timeout_ms", 8000)) / 1000)}
+
+
 def lookup_options(lookup_cfg: dict, llm: dict, root: Path, environ) -> dict:
     """HarborRuntime kwargs for exhibition knowledge cards and bounded dual-speed web search."""
     enabled = environ.get(
@@ -546,6 +565,8 @@ def main():
         motion_options=motions,
         **inner_life_options(runtime_defaults.get("inner_life", {}),
                              provider_defaults["llm"], os.environ),
+        **speaking_options(runtime_defaults.get("speaking", {}),
+                           provider_defaults["llm"], os.environ),
         **lookup_options(runtime_defaults.get("lookup", {}),
                          provider_defaults["llm"], root, os.environ),
         **vision_intent_options(runtime_defaults["vision"], os.environ,

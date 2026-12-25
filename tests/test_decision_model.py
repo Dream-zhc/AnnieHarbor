@@ -216,9 +216,12 @@ def test_side_talk_is_fetched_on_demand_never_put_in_the_instructions(tmp_path):
                     if e["type"] == "session.update"]
             # Live: lines in the instructions made smart_turn drop later questions.
             assert not any("爬山" in text for text in sent)
+            # What the provider itself filed as background counts too, once somebody asks (12-25).
+            await client.handle({"type": "conversation.item.ambient_audio_transcription.completed",
+                                 "item_id": "a1", "transcript": "那得早点起。"}, client.robot.generation)
             client._create_turn("小安妮，我们刚才说周末要去干嘛？")
             result = (await result_from_call(client, "c1", "recall_overheard", {}))[0]
-            assert result == {"status": "ok", "lines": ["我们这周末去爬山吧？"]}
+            assert result == {"status": "ok", "lines": ["我们这周末去爬山吧？", "那得早点起。"]}
             client._forget_overheard("sleep_command")
             result = (await result_from_call(client, "c2", "recall_overheard", {}))[0]
             assert result == {"status": "empty", "lines": []}

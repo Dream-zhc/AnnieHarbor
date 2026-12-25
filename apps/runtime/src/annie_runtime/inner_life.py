@@ -77,6 +77,7 @@ from annie_brain.alice_aliveness import (
 from annie_brain.inner_life import (
     APPRAISAL_QUESTION,
     LONELY_REASON,
+    MOOD_APPRAISAL,
     PROACTIVE_GAP_MS,
     PROACTIVE_PER_HOUR,
     QUIET_BEFORE_MS,
@@ -207,6 +208,7 @@ class InnerLifeService:
         self.mood_scope = dict.fromkeys(robots)  # whose doing the current mood reason is
         self.audience = dict.fromkeys(robots, 0)  # goes up when everyone has left
         self.heard_from = {robot_id: deque(maxlen=8) for robot_id in robots}  # (chat, name, audience)
+        self.last_felt = dict.fromkeys(robots)  # the last appraisal her own mood word gave
         self.turn_seq = dict.fromkeys(robots, 0)
         self.alice_stats = {
             robot_id: {
@@ -307,6 +309,15 @@ class InnerLifeService:
             return replace(mood, reason=mood.reason.replace("对方", "刚才另一个人") + "，不关眼前这位的事")
         return mood
 
+    def company(self, robot_id):
+        """Who is in front of her now, as a tag to put on what is said."""
+        return self._partner(robot_id), self.audience.get(robot_id, 0)
+
+    def same_company(self, robot_id, tag):
+        """Whether words tagged earlier were said by, or to, the person here now."""
+        (name, audience), who = tag, self._partner(robot_id)
+        return name == who if name and who else audience >= self.audience.get(robot_id, 0)
+
     def _changed_line(self, robot_id, chat_id, who):
         """One session holds the words of everyone at the booth. The better the model remembers,
         the harder it blames: “你刚才骂我的时候可没这么客气”, to a friend who had just walked in."""
@@ -316,7 +327,7 @@ class InnerLifeService:
         return (f"换人了：前面聊天里有些话是别人说的，那个人已经走了，不是{who or '眼前这位'}说的，"
                 "别接着那些话往下说，更别算到TA头上" if others else None)
 
-    def _alice_card(self, robot_id, now, who, *, mood_shown=False):
+    def _alice_card(self, robot_id, now, who, *, mood_shown=False, brief=False):
         chat_id = self._current_chat_id(robot_id)
         client = self.runtime.realtime.get(robot_id)
         style_id, _label, _self = self._client_style(client)
@@ -374,8 +385,10 @@ class InnerLifeService:
             unrecorded_person_tag(who, has_facts=has_known_facts)
             if (who and self.turn_seq[robot_id] > 0) else None
         )
+        if brief and not deep_hurt:
+            register_line = None
         return render_alice_card(
-            changed_line=self._changed_line(robot_id, chat_id, who),
+            changed_line=None if brief else self._changed_line(robot_id, chat_id, who),
             mood_line=mood_line,
             time_gap_line=time_gap,
             register_line=register_line,
@@ -391,13 +404,16 @@ class InnerLifeService:
             now_ms=now,
         ), deep_hurt
 
-    def hint(self, robot_id):
+    def hint(self, robot_id, *, brief=False):
+        """brief: for the text model that writes what she says. Facts only: how to talk is in its
+        portrait, and it is not shown what was said among other people (runtime.mouth)."""
         if not self.started or robot_id not in self.moods:
             return ""
         now = self.clock()
         who = self._partner(robot_id)
         legacy_mood = mood_hint(self._mood_with(robot_id, who), now)
-        card, deep_hurt = self._alice_card(robot_id, now, who, mood_shown=bool(legacy_mood))
+        card, deep_hurt = self._alice_card(robot_id, now, who, mood_shown=bool(legacy_mood),
+                                           brief=brief)
         # Suppress stale legacy warm mood block while Alice's deep-hurt lock is active.
         if deep_hurt and ("心情不错" in legacy_mood or "很开心" in legacy_mood or "心里暖暖的" in legacy_mood):
             legacy_mood = ""
@@ -577,8 +593,20 @@ class InnerLifeService:
             return None
         return "hurt" if self._tone_of(user_text, self._client_style(client)[0]).tone == "hostile" else None
 
-    def on_turn(self, robot_id, *, chat_id, user_text, reply_text, input_mode, client):
-        """A completed user turn: she gets a little tired, and the exchange is read."""
+    def thought(self, robot_id, text, client):
+        """What she thought before speaking, for the workbench; her next prompt has it already."""
+        if robot_id not in self.moods or not self.started or not text:
+            return
+        self.alice_thoughts[robot_id].append(InnerThought(
+            text=text, scope=self._current_chat_id(robot_id), at_ms=self.clock(),
+            turn_id=str(getattr(client, "turn_id", None) or ""), about=self._partner(robot_id),
+            spent=True))
+        del self.alice_thoughts[robot_id][:-MAX_THOUGHT_BUFFER]
+
+    def on_turn(self, robot_id, *, chat_id, user_text, reply_text, input_mode, client, mood=None):
+        """A completed user turn: she gets a little tired, and the exchange is read.
+
+        mood: the word she opened her own thought with, when the text model spoke."""
         if robot_id not in self.moods or not self.started or not user_text.strip():
             return
         now = self.clock()
@@ -687,7 +715,7 @@ class InnerLifeService:
             self._close_stretch(robot_id)
         self._spawn(self._appraise(
             robot_id, client, chat_id, turn_seq, turn_index, user_text, reply_text or "", who,
-            sync_signals,
+            sync_signals, mood,
         ))
         self._notify(robot_id)
 
@@ -827,8 +855,16 @@ class InnerLifeService:
         return snap.get("style_id"), profile.get("label"), profile.get("self") or ""
 
     async def _appraise(self, robot_id, client, chat_id, turn_seq, turn_index,
-                        user_text, reply_text, who, sync_signals=None):
+                        user_text, reply_text, who, sync_signals=None, mood=None):
         ask = getattr(client, "ask_decision", None)
+        if mood is not None:
+            # A mood lasts longer than what caused it: “委屈” three replies in a row is one hurt.
+            felt, before = MOOD_APPRAISAL.get(mood), self.last_felt[robot_id]
+            self.last_felt[robot_id] = felt
+
+            async def ask(_state, _questions):
+                return {"mood": {"choice": felt if felt != before else "neutral",
+                                 "confidence": 1.0}}, "her own thought"
         style_id, style_label, style_self = self._client_style(client)
         choice = None
         feeling_scope = self._feeling_scope(chat_id, who)
@@ -900,7 +936,7 @@ class InnerLifeService:
                         motions.on_feeling(robot_id, tone, reason)
 
         # Alice gated background inner monologue (0ms impact on real-time voice hot path).
-        if (self.started and self.alice_chat is not None
+        if (self.started and self.alice_chat is not None and mood is None
                 and should_generate_thought(
                     appraisal_choice=choice, turn_index=turn_index,
                     user_text=user_text, reply_text=reply_text,

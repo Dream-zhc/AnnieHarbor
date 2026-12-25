@@ -38,6 +38,12 @@ sensor_rearm_gap_ms = 3000
 enabled = true
 quiet_seconds = 120
 
+[speaking]
+# 她说的话由 config/providers.toml [llm.speaking] 的文本模型写，先在心里想一句再开口；心情词直接给脸和语气用。
+# 对方话音刚落就开始想，云端判定说完时多半已经想好。文本模型超时或出错，自动用实时模型自己写的那句。
+# 关掉就回到实时模型自己说。.env 的 ANNIE_SPEAKING_MODEL_ENABLED=0/1 覆盖本项。
+enabled = true
+
 [inner_life]
 # 小安妮自己的心情、精力和“今天的真实经历”（2026-10-26 第一版，见 docs/开发记录/2026-10-26/）。
 # 只由真实事件改变：触摸、认出熟人、每轮对话（后台问一次决策模型）、时间和久无人理。

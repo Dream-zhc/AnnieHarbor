@@ -152,9 +152,10 @@ VOICE_OUTPUT = (
 
 
 TONE_KEYS = ("instruction", "rate", "pitch", "volume")
-PROFILE_KEYS = {"label", "style", "opener", "quirks", "self", "tts"}
+PROFILE_KEYS = {"label", "style", "opener", "quirks", "self", "brain", "tts"}
 QUIRKS_LIMIT = 240
 SELF_LIMIT = 240
+BRAIN_LIMIT = 320
 SELF_NOTES_LIMIT = 300
 
 
@@ -205,6 +206,11 @@ def load_personas(path: Path) -> dict[str, dict]:
             raise ValueError(f"invalid persona self: {persona_id}")
         if own.strip():
             profiles[persona_id]["self"] = own.strip()
+        brain = value.get("brain", "")
+        if not isinstance(brain, str) or len(brain.strip()) > BRAIN_LIMIT:
+            raise ValueError(f"invalid persona brain: {persona_id}")
+        if brain.strip():
+            profiles[persona_id]["brain"] = brain.strip()
         if "tts" in value:
             profiles[persona_id]["tts"] = _tts_settings(persona_id, value["tts"])
     return profiles
@@ -263,6 +269,18 @@ def social_instruction_hint(social: dict, *, now_ms: int | None = None) -> str:
         return ""
     return ("当前用户请求优先；以下只是可随当前话题调整的交谈提示，不是用户事实或新任务："
             + "".join(hints))
+
+
+_ASKING = {"active": "对方喜欢你多问多聊，可以主动接着问。", "low": "对方不喜欢被追问，少问。",
+           "none": "对方说过别追问，不用问句续话。"}
+
+
+def ask_and_length_hint(social: dict) -> str:
+    """The two chat settings the user makes himself, in a line for the text model."""
+    row = social.get("question_pressure") or {}
+    asking = _ASKING.get(row.get("value"), "") if row.get("source") == "user_setting" else ""
+    length = REPLY_LENGTH_HINTS.get(chat_preference(social, "reply_length"), "")
+    return f"\n【对方的喜好】{asking}{length}" if asking or length else ""
 
 
 def persona_style_override(social: dict):

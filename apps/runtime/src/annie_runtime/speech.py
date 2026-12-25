@@ -52,6 +52,11 @@ CANCEL_CLEANUP_SECONDS = 1.0
 # and must prove itself (task-started) before any text depends on it.
 WARM_SOCKET_MAX_IDLE_SECONDS = 25.0
 WARM_CONFIRM_SECONDS = 1.5
+# Prewarming happens when the user starts talking, a sentence before the connection is needed: one
+# this old would expire under it and the reply would pay for a new handshake (12-25: 0.9 s).
+WARM_RENEW_SECONDS = 8.0
+REHEARSAL_SECONDS = 6.0  # an opening nobody took up by then is let go
+REHEARSAL_MATCH_SECONDS = .15  # for the reply's own first words to arrive and prove it is the one
 
 
 def _coalesce(queue, pcm):
@@ -65,6 +70,30 @@ def _coalesce(queue, pcm):
             return pcm, item
         pcm += item
     return pcm, _NOTHING
+
+
+class Rehearsal:
+    """The opening of a reply, synthesized before it is certain that it will be said (12-25).
+
+    Her first sentence is written while the provider still decides whether the user has finished,
+    and its synthesis (0.56 s on site, median) need not wait for that. Nothing is published from
+    here: a turn that begins with exactly these words, in this voice and style, takes over the
+    running provider task; any other lets it go.
+    """
+
+    def __init__(self, text, style, voice):
+        self.text, self.style, self.voice = text, style, voice
+        self.task = task_id()
+        self.socket = self.runner = self.expiry = None
+        self.ready = asyncio.Event()  # the provider took the task, or it failed
+        self.failed = False
+        self.items = asyncio.Queue()
+
+    async def recv(self):
+        item = await self.items.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
 
 
 def _tts_failure(exc):
@@ -223,8 +252,11 @@ class SpeechOutput:
         self._warm_task = None
         self._close_tasks = set()
         self._closing = False
-        self.connect_stats = {"fresh": 0, "prewarmed": 0, "reused": 0,
-                              "stale_dropped": 0, "reuse_failed": 0, "prewarm_failed": 0}
+        self.rehearsal = None  # an opening being synthesized before her turn is certain
+        self.raw_text = ""
+        self.connect_stats = {"fresh": 0, "prewarmed": 0, "reused": 0, "rehearsed": 0,
+                              "stale_dropped": 0, "reuse_failed": 0, "prewarm_failed": 0,
+                              "rehearsal_dropped": 0}
         self.last_connect = None
 
         self._mixed_reset()
@@ -323,14 +355,15 @@ class SpeechOutput:
         if self._warm_task is not None and not self._warm_task.done():
             return
         if (self._warm_socket is not None
-                and time.monotonic() - self._warm_at < WARM_SOCKET_MAX_IDLE_SECONDS):
+                and time.monotonic() - self._warm_at < WARM_RENEW_SECONDS):
             return
         self._warm_task = asyncio.create_task(
             self._open_warm(), name=f"tts-prewarm:{self.robot.config.robot_id}")
 
     async def _open_warm(self):
-        stale, self._warm_socket = self._warm_socket, None
-        if stale is not None:
+        if (self._warm_socket is not None
+                and time.monotonic() - self._warm_at >= WARM_SOCKET_MAX_IDLE_SECONDS):
+            stale, self._warm_socket = self._warm_socket, None
             self.connect_stats["stale_dropped"] += 1
             await self._close_idle(stale)
         socket = self.socket_factory(self.url, self.key)
@@ -370,10 +403,106 @@ class SpeechOutput:
         task = asyncio.create_task(socket.close(), name="tts-idle-close")
         await self._abandon_tasks((task,), time.monotonic() + CANCEL_CLEANUP_SECONDS)
 
+    def rehearse(self, text, style, voice):
+        """Begin synthesizing an opening she may be about to say. See Rehearsal."""
+        if self._closing or self.mixed_enabled or not text.strip() or not voice:
+            return
+        current = self.rehearsal
+        if current is not None:
+            if (current.text, current.style, current.voice) == (text, style, voice):
+                return
+            self.let_go()
+        rehearsal = self.rehearsal = Rehearsal(text, style, voice)
+        rehearsal.runner = asyncio.create_task(
+            self._rehearse(rehearsal), name=f"tts-rehearsal:{self.robot.config.robot_id}")
+        rehearsal.expiry = asyncio.get_running_loop().call_later(
+            REHEARSAL_SECONDS, self.let_go, rehearsal)
+
+    async def _rehearse(self, rehearsal):
+        try:
+            warm = (self._warm_socket is not None
+                    and time.monotonic() - self._warm_at <= WARM_SOCKET_MAX_IDLE_SECONDS)
+            if warm:
+                rehearsal.socket, self._warm_socket = self._warm_socket, None
+                self.prewarm()  # if this opening is dropped, the real one still finds a connection
+            else:
+                rehearsal.socket = self.socket_factory(self.url, self.key)
+                async with asyncio.timeout(8):
+                    await rehearsal.socket.open()
+            await rehearsal.socket.send(command(
+                "run-task", rehearsal.task, voice=rehearsal.voice, style=rehearsal.style,
+                model=self.model))
+            while True:
+                item = await rehearsal.socket.recv()
+                event = (item.get("header") or {}).get("event") if isinstance(item, dict) else None
+                if event == "task-started":
+                    await rehearsal.socket.send(
+                        command("continue-task", rehearsal.task, text=rehearsal.text))
+                elif event in {"task-failed", "error"} and not rehearsal.ready.is_set():
+                    raise ConnectionError(f"rehearsal refused: {event}")
+                rehearsal.items.put_nowait(item)
+                if event == "task-started":
+                    rehearsal.ready.set()
+                if event in {"task-finished", "task-failed", "error"}:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            rehearsal.failed = not rehearsal.ready.is_set()
+            rehearsal.items.put_nowait(exc)
+            rehearsal.ready.set()
+
+    def let_go(self, rehearsal=None):
+        """Drop an opening that will not be said; its connection is mid-task and cannot be reused."""
+        if rehearsal is not None and rehearsal is not self.rehearsal:
+            return
+        rehearsal, self.rehearsal = self.rehearsal, None
+        if rehearsal is None:
+            return
+        self.connect_stats["rehearsal_dropped"] += 1
+        rehearsal.expiry.cancel()
+        rehearsal.runner.cancel()
+        if rehearsal.socket is not None:
+            self._close_detached(rehearsal.socket)
+
+    async def _take_rehearsal(self, style, voice):
+        """The running opening, if this turn's own first words, style and voice are the same."""
+        rehearsal = self.rehearsal
+        if rehearsal is None:
+            return None
+        until = time.monotonic() + REHEARSAL_MATCH_SECONDS
+        # Where a style came from is a label; how it sounds is not.
+        same = rehearsal.voice == voice and (
+            rehearsal.style == style if style is None or rehearsal.style is None
+            else replace(rehearsal.style, source=style.source) == style)
+        while same:
+            said = sounds_as_tags(self.raw_text)
+            if said.startswith(rehearsal.text):
+                break
+            same = (rehearsal.text.startswith(said) and not self.finished
+                    and time.monotonic() < until)
+            await asyncio.sleep(.01)
+        if same and not rehearsal.ready.is_set():
+            try:
+                await asyncio.wait_for(rehearsal.ready.wait(), WARM_CONFIRM_SECONDS)
+            except TimeoutError:
+                same = False
+        if not same or rehearsal.failed or self.rehearsal is not rehearsal:
+            logger.info("tts_rehearsal_unused robot=%s failed=%s ready=%s rehearsed=%r said=%r",
+                        self.robot.config.robot_id, rehearsal.failed, rehearsal.ready.is_set(),
+                        rehearsal.text[:20], sounds_as_tags(self.raw_text)[:20])
+            self.let_go(rehearsal)
+            return None
+        self.rehearsal = None
+        rehearsal.expiry.cancel()
+        return rehearsal
+
     async def _acquire_socket(self, turn_id, identity):
         """Return (socket, origin, connect_ms); origin is prewarmed/reused/fresh."""
         task = self._warm_task
-        if task is not None and not task.done():
+        usable = (self._warm_socket is not None
+                  and time.monotonic() - self._warm_at <= WARM_SOCKET_MAX_IDLE_SECONDS)
+        if task is not None and not task.done() and not usable:
             await asyncio.wait({task}, timeout=8)  # shared opener; never cancel it here
         socket, self._warm_socket = self._warm_socket, None
         if socket is not None:
@@ -432,6 +561,7 @@ class SpeechOutput:
         self.submitted_text = ""
         self.locked_voice = None
         self.generated_text = ""
+        self.raw_text = ""  # as received, sound marks included
         self.last_published_segment = None
         self.started_at = time.perf_counter()
         self.next_pcm_at = None
@@ -584,6 +714,7 @@ class SpeechOutput:
         self.received_chars += len(delta)
         visible = without_sounds(delta)
         self.generated_text += visible
+        self.raw_text += delta
         if self.mixed_enabled:
             self._mixed_feed(visible)
             if self.pending and not self.flush_timer:
@@ -782,6 +913,7 @@ class SpeechOutput:
 
     async def close(self):
         self._closing = True
+        self.let_go()
         await self.cancel("runtime_stop")
         warm_task, self._warm_task = self._warm_task, None
         if warm_task is not None:
@@ -1124,10 +1256,19 @@ class SpeechOutput:
         segment_id = f"{turn_id}-1"  # one acoustic/text segment per provider task
         task_started = asyncio.Event()
         audio = asyncio.Queue(maxsize=48)  # bounded ~960ms ahead of Room publication
-        socket = None
+        socket = rehearsal = None
         clean = False  # task-finished received: the connection may serve the next task
         try:
-            socket, origin, connect_ms = await self._acquire_socket(turn_id, identity)
+            if self.rehearsal is not None and not first_only and self.style_provider:
+                override = self.voice_override
+                rehearsal = await self._take_rehearsal(
+                    self.style_provider(turn_id, dict(identity)),
+                    None if override and override[0] == turn_id
+                    else self.voice_provider(dict(identity)) if self.voice_provider else self.voice)
+            if rehearsal is not None:
+                socket, origin, connect_ms, task = rehearsal.socket, "rehearsed", 0.0, rehearsal.task
+            else:
+                socket, origin, connect_ms = await self._acquire_socket(turn_id, identity)
             if socket is None:
                 return
             self.socket = socket
@@ -1161,7 +1302,7 @@ class SpeechOutput:
             run_command = command("run-task", task, voice=selected_voice, style=style, model=self.model)
             if origin == "fresh":
                 await socket.send(run_command)
-            else:
+            elif rehearsal is None:
                 # An idle connection may have been closed by the provider. Prove
                 # it with task-started before any text is queued on it; on
                 # failure nothing was submitted, so one fresh retry is safe.
@@ -1199,7 +1340,10 @@ class SpeechOutput:
                                    if k != "voice"},
                        speech_style=asdict(style) if style else None)
 
+            unsent = rehearsal.text if rehearsal is not None else ""  # the provider has it already
+
             async def submit():
+                nonlocal unsent
                 async with asyncio.timeout(10):
                     await task_started.wait()
                 def is_finished():
@@ -1221,8 +1365,11 @@ class SpeechOutput:
                                 # Keep sound tags attached across the segment's PCM packets (submit runs ahead of receive).
                                 merged = tuple(dict.fromkeys((*self.active_sound_tags, *snd_tags)))[-3:]
                                 self.active_sound_tags = merged
-                            await socket.send(command("continue-task", task,
-                                                      text=sounds_as_tags(text)))
+                            wire = sounds_as_tags(text)
+                            known = min(len(wire), len(unsent))
+                            wire, unsent = wire[known:], unsent[known:]
+                            if wire:
+                                await socket.send(command("continue-task", task, text=wire))
                             text = without_sounds(text)
                             start_char = len(self.submitted_text)
                             self.submitted_text += text
@@ -1243,8 +1390,9 @@ class SpeechOutput:
                 nonlocal clean
                 tail = bytearray()
                 first = True
+                hear = rehearsal.recv if rehearsal is not None else socket.recv
                 while self._current(turn_id, identity):
-                    item = await asyncio.wait_for(socket.recv(), timeout=30)
+                    item = await asyncio.wait_for(hear(), timeout=30)
                     if isinstance(item, bytes):
                         if not item:
                             continue
@@ -1308,6 +1456,8 @@ class SpeechOutput:
             clean = False
             raise
         finally:
+            if rehearsal is not None:
+                rehearsal.runner.cancel()
             if self.socket is socket:
                 self.socket = None
             if socket is not None:

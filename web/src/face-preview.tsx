@@ -5,7 +5,7 @@ import {useEffect,useRef,useState} from 'react';
 import {api,robotPath} from './api';
 import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,decodeFaceFrames,decodeFaceStop,emotionText,FaceTimeline,
   PlaybackClock,semanticEmotionText,streamKey,TTS_RATE} from './face-frames';
-import {type Decision,type GroupId,type MomentKind} from './face-director';
+import {type Decision,feltMood,type GroupId,type MomentKind} from './face-director';
 import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,type Demeanor,DEMEANOR_MOUTH,DEMEANORS,
   EMOTION_ONSET_CLIPS,ExpressionLayer,FACE_COMMANDS,restrainMouth,restrainSpeechSmile,saveDemeanor,savedDemeanor,SOUND_ONSET_CLIPS,
   type SpeechCue,type TriggerSource} from './face-rig';
@@ -100,15 +100,18 @@ export function healthText(health:Health|null,now:number){
 type FaceConfig={idle_patrol?:boolean;perception_alive?:boolean;semantic_emotion?:boolean};
 
 const NO_RELATION={hurt:false,bond:0,scar:0};
+export type Thought={mood:string;text:string;early:boolean};
 export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,maaiStatus,cloudEmotion=null,d3Ready,listeningSeq,
-  robotId,generation,statusRevision,energyPct,personaId=null,valence=null,askingTurn=null,relation=NO_RELATION,heard=null}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
+  robotId,generation,statusRevision,energyPct,personaId=null,valence=null,askingTurn=null,relation=NO_RELATION,heard=null,thought=null}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
   selection:{current:Selection};faceConfig?:FaceConfig;maaiStatus?:MaaiStatus;cloudEmotion?:string|null;
   d3Ready:boolean;listeningSeq:number|null;
   robotId:string;generation?:number;statusRevision:number;energyPct:number|null;
   /** 当前性格的 id、心情（−1～1）、最近一段以问句收尾的回复是哪一轮。 */
   personaId?:string|null;valence?:number|null;askingTurn?:string|null;
   /** 内核记在眼前这个人身上的；刚听清的这句话伤到她了（哪一轮）。 */
-  relation?:{hurt:boolean;bond:number;scar:number};heard?:string|null}){
+  relation?:{hurt:boolean;bond:number;scar:number};heard?:string|null;
+  /** 她心里刚闪过的那句，开口之前就有。 */
+  thought?:Thought|null}){
   const {snapshot}=usePodReadout(robotId,generation,statusRevision);
   // File handles stay in the current workbench tab only. Never send the folder to the server.
   const [saved,setLocal]=useState(selection.current);
@@ -195,7 +198,9 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const edited=useRef({patrol:false,perception:false,semantic:false});
   const [view,setView]=useState<View|null>(null);
   const previewYaw=personAngle===null?null:personAngle*Math.PI/180;
-  const currentSettings={gain,demeanor,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion,previewYaw,previewMood,energyPct,
+  // 有心里话就用这一句的心情；网页轮询来的 TTS 语气要晚两三秒，会把上一句的情绪挂在脸上。
+  const spokenMood=thought?feltMood(thought.mood):cloudEmotion;
+  const currentSettings={gain,demeanor,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion:spokenMood,previewYaw,previewMood,energyPct,
     personaId,valence,askingTurn,relation};
   const settings=useRef(currentSettings);
   settings.current=currentSettings;
@@ -231,6 +236,11 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   useEffect(()=>{
     if(heard&&settings.current.perceptionOn)core.current!.alive.director.notice('scold',performance.now()/1000);
   },[heard]);
+
+  // 心里先有反应，脸先动，声音随后才到。
+  useEffect(()=>{
+    if(thought&&settings.current.perceptionOn)core.current!.alive.director.feel(thought.mood,performance.now()/1000);
+  },[thought]);
 
   useEffect(()=>{
     core.current!.layer.setDemeanor(demeanor);
@@ -767,6 +777,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       <span className={'face-pill tone-'+(mode==='speaking'||mode==='cloud'||mode==='reflex'?'good':mode==='social_gaze'||mode==='patrol'?'warn':'neutral')}
         title="当前脖子与眼神的控制权来源（手动 > 云端 > 说话 > 感知反射 > 社交注视 > 待机巡视）">
         控制：{CONTROL_MODE_LABELS[mode]}</span>
+      {thought&&<span className="face-pill tone-good" role="status" title="她开口前先在心里想的一句，不会说出来；心情词决定这一下的表情和语气">
+        心里 {thought.mood}{thought.text&&' · '+thought.text}</span>}
       {view?.poolLabel&&<span className="face-pill tone-good" title="当前由 Reachy Mini 动作池驱动的随机头动">
         头动 · {view.poolLabel}</span>}
       {view&&view.frames>0&&<span className="face-pill" title="这一句收到的表情帧；晚到 = 到达时这几帧的声音已经播过">

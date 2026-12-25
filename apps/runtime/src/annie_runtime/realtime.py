@@ -10,7 +10,7 @@ import math
 import re
 import time
 import wave
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
@@ -72,6 +72,7 @@ from annie_brain.persona import (
     PREFERENCE_REQUEST,
     UnclearPersonaRequest,
     active_style_id,
+    ask_and_length_hint,
     chat_preference,
     persona_opener,
     persona_tone,
@@ -83,9 +84,11 @@ from annie_brain.persona import (
     style_named,
 )
 from annie_brain.recap import recap_hint
+from annie_brain.saying import instructions as saying_instructions
+from annie_brain.saying import portrait, same_words
 from annie_brain.topics import BLAND_NOTE, is_bland
 from annie_core import RobotUnavailableError
-from annie_core.speech_style import apply_persona_tone
+from annie_core.speech_style import apply_persona_tone, with_mood
 
 from annie_runtime.display import DISPLAY_NOTIFY_KINDS
 from annie_runtime.faces import FORGET_CONFIRM_SECONDS, face_name, heard_name, same_person
@@ -102,6 +105,7 @@ from annie_runtime.language import (
     unplaced_language_mention,
 )
 from annie_runtime.model_failover import RealtimeModelFailover
+from annie_runtime.mouth import Mouth
 from annie_runtime.name_guard import PAST_PERSON, NameGuard
 from annie_runtime.presence import DialoguePresence, canonical_wake_call
 from annie_runtime.repeat_guard import RepeatGuard, asked_again
@@ -113,6 +117,7 @@ from annie_runtime.speech_expression import (
     LeakedThinking,
     SoundMarks,
     StageDirections,
+    sounds_as_tags,
     without_sounds,
     without_thinking,
 )
@@ -142,6 +147,13 @@ VOICE_REQUEST = re.compile(r"换|切|改成|改用|恢复|(?:用|来|试试?|听
 VOICE_VERB = re.compile(r"用|来|试|听|要|换|切")
 OVERHEARD_WINDOW_SECONDS = 180  # memory only; never persisted or memorised
 OVERHEARD_CONTEXT_SECONDS = 90
+ASKS_WEATHER = re.compile(r"天气|气温|温度|几度|多少度|下雨|下雪|冷不冷|热不热")
+ASKS_FAVOUR = re.compile(r"查|搜|提醒|叫我|记住|记得我|认识我|忘了我|忘掉|换个|换成|换一|声音|性格|音量|大声|小声")
+ASKS_MOTION = re.compile(r"动作|表情|做个|做一个|来个|表演|跳|点头|摇头|眨眼|转头|看看[左右上下]")
+ASKS_OVERHEARD = re.compile(r"听见|听到|偷听|(?:我们|我[跟和]|他|她).{0,8}(?:说|聊)[了的些]*(?:什么|啥)")
+ASKS_TO_SEE = re.compile(r"看|见|认得|认识|我是谁|穿|长得|手里|拿的|面前|眼前")
+CROWDED_SECONDS = 120  # two lines not meant for her within this: people around her are talking
+UNKNOWN_COMPANY = object()  # restored talk whose company this run did not see
 CJK_WORD = re.compile(r"[\u4e00-\u9fff]{2}")
 ECHO_TAIL_SECONDS = 1.5  # room reverb and receipt lag after her last sample
 ECHO_LINES_SECONDS = 20  # 12-08: echo may span an interrupted reply and the next one
@@ -153,6 +165,10 @@ INVALID_RECOVERY_SECONDS = 5
 RECOVERY_SETTLE_SECONDS = 0.6
 _TRAILING_STOP = re.compile(r"[。.!！?？…~～\s]+$")
 AUTO_EXPRESSION_COOLDOWN_SECONDS = 20
+# The mood she wrote down herself picks the robot's face script; asking the decision model after
+# every reply was used 61 times in 1,329 (logs 10-20 to 12-23).
+MOOD_SCRIPTS = {"惊讶": "surprise", "得意": "proud", "害羞": "shy", "嫌弃": "skeptical", "开心": "smirk"}
+SPEECH_START_LAG_SECONDS = 2  # speech_started arrives about a second after the first word
 VOICE_LOOKBACK_SECONDS = 30
 # Published events also written to the runtime log (11-20: barge-in timing, what she
 # was heard saying, dropped speech, sensor decisions, motions and TTS style were missing).
@@ -604,6 +620,11 @@ class RealtimeRobot:
         self._persona_offer = None  # styles the robot just asked the user to pick from
         self._voice_offer = None  # voice names she just asked the user to pick from
         self.inner_life = None  # InnerLifeService: her mood and her own day (optional)
+        self.writer = None  # ChatStream: a text model writes what she says (12-25); see “her words”
+        self._thought = None  # (turn_id, Thought) behind the reply she is giving
+        self._early_judge = None  # (draft, task): whether it is for her, asked before she has it all
+        self._turn_company = OrderedDict()  # turn_id -> who was there, for the talk restored later
+        self._restored_company = None
         self._asked_quiet_at = None  # monotonic time of the last “退下/闭嘴”
         self.motions = None  # InteractionMotions: listening / speaking / reaction motions
         # Decision model: addressee gate and automatic expressions (optional).
@@ -614,7 +635,7 @@ class RealtimeRobot:
         self.auto_expression_enabled = False
         self.expression_threshold = .55
         self.ambient = None  # post-conversation listening while the wake gate sleeps
-        self._overheard = deque(maxlen=20)  # (monotonic, text): not said to the robot
+        self._overheard = deque(maxlen=20)  # (monotonic, text, judged): not said to the robot
         self._addressee_cleared = None
         self._auto_expression_turn = None
         self._last_auto_expression_t = 0.0
@@ -1207,6 +1228,7 @@ class RealtimeRobot:
             "restore_char_budget": self.restore_char_budget,
             "response_id": self.response_id,
             "speech_active": self.speech_active,
+            "speaking_model": self._mouth.snapshot() if self._mouth is not None else None,
             "wakeword": (self.wake.snapshot() if self.wake else {"enabled": False}),
             "speaker": (self.speakers.public() if self.speakers is not None
                         else {"status": "unavailable", "name": None, "score": None}),
@@ -1247,8 +1269,12 @@ class RealtimeRobot:
     def turn_speech_style(self, turn_id, identity):
         if identity != self.robot.session_state():
             return None
-        style = self.language.style_for(turn_id)
         self.language.locked_turns.add(turn_id)
+        return self._speech_style(turn_id, self._thought[1] if self._thought is not None
+                                  and self._thought[0] == turn_id else None)
+
+    def _speech_style(self, turn_id, thought):
+        style = self.language.style_for(turn_id)
         if style is not None:
             style = apply_persona_tone(style, persona_tone(self.active_persona_profile()))
         rate = SPEECH_RATE.get(chat_preference(self.social_state, "speech_rate"))
@@ -1256,6 +1282,8 @@ class RealtimeRobot:
         if style is not None and style.source != "explicit_user" and (rate or volume):
             # A chat-level preference; a same-turn explicit request still wins.
             style = replace(style, rate=rate or style.rate, volume=volume or style.volume)
+        if thought is not None:
+            style = with_mood(style, thought.mood)
         # Default contextual delivery is independent of the acoustic sidecar switch.
         return style
 
@@ -1547,6 +1575,8 @@ class RealtimeRobot:
             "dialogue_policy": self.dialogue_snapshot(),
             "provider_session_id": self.session,
             "prompt_snapshot": self.prompt_snapshot,
+            "speaking_model": ({**self._mouth.snapshot(), "messages": self._mouth.last_messages}
+                               if self._mouth is not None else None),
             "latency_percentiles": self._timeline_percentiles(),
             "latency_window": self._latency_window(),
             "prompt_history": list(self.prompt_history),
@@ -1643,11 +1673,14 @@ class RealtimeRobot:
         fresh = self._fresh_view()
         return "" if fresh is None else fresh_view_hint(fresh["text"], fresh["script"])
 
-    def _overheard_recent(self, seconds):
+    def _overheard_recent(self, seconds, *, every=False):
+        """What was judged not to be for her. `every` adds what the provider filed as background:
+        now and then that is the user's own half sentence, so it is no evidence of side talk."""
         now = time.monotonic()
         while self._overheard and now - self._overheard[0][0] > OVERHEARD_WINDOW_SECONDS:
             self._overheard.popleft()
-        return [text for at, text in self._overheard if now - at <= seconds]
+        return [text for at, text, judged in self._overheard
+                if now - at <= seconds and (judged or every)]
 
     def _wake_call(self, text):
         return canonical_wake_call(
@@ -2804,8 +2837,13 @@ class RealtimeRobot:
 
     def _remember_overheard(self, text, *, source="asleep"):
         """Side talk kept for recall_overheard; source asleep = heard while she slept."""
-        self._overheard.append((time.monotonic(), text[:200]))
+        self._overheard.append((time.monotonic(), text[:200], True))
         self.publish("ambient.heard", chars=len(text), source=source, text=text[:80])
+
+    def _remember_background(self, text):
+        """The provider answers it with nothing: kept for “what did we just say?” only."""
+        if self._overhearing() and DialoguePresence.is_substantive(text) and not self._is_self_echo(text):
+            self._overheard.append((time.monotonic(), text[:200], False))
 
     def _forget_overheard(self, reason):
         self._overheard.clear()
@@ -3089,7 +3127,7 @@ class RealtimeRobot:
             raise
 
     def _addressee_judge(self):
-        """(judge, model name) for "is this for her?": d3, else qwen-flash, else DashScope."""
+        """(judge, model name) for "is this for her?": d3, else [llm.addressee], else DashScope."""
         kind, _client, model = self._decision_model()
         if kind != "d3" and self.addressee_judge is not None:
             return "llm", getattr(self.addressee_judge, "model", "llm")
@@ -3308,7 +3346,7 @@ class RealtimeRobot:
                 lines.append("小安妮：" + str(turn["assistant_context_text"])[:100])
         lines += ["旁人：" + line for line in self._overheard_recent(OVERHEARD_CONTEXT_SECONDS)]
         speaker = self.speakers.public() if self.speakers is not None else {}
-        since = (time.monotonic() - self._last_reply_t) if self._last_reply_t else None
+        since = self._silent_since_reply()
         return addressee_state(
             utterance=text, recent_lines=lines,
             speaker=speaker.get("name") if speaker.get("status") in {"matched", "carried"} else None,
@@ -3330,22 +3368,40 @@ class RealtimeRobot:
         self.decision_stats["declined"] += 1
         await self._decline_utterance(item_id, text)
 
+    def _silent_since_reply(self):
+        """Seconds between her last word being heard and this utterance (or now); None: no reply yet.
+
+        Counted from the speaker, not from the finished text (12-25): after a long answer the 15 s
+        were over before the user could say a word, and “我们家猫又把沙发挠了” was side talk."""
+        if self._last_reply_t is None:
+            return None
+        ended = max(self._last_reply_t, getattr(self.speech, "_last_receipt_t", None) or 0)
+        now = time.monotonic()
+        started = self._last_provider_speech_started_t if self.pending_audio_item_id else None
+        return max(0.0, min(started or now, now) - ended)
+
+    def _awaits_answer(self):
+        """She just answered and waits, or is still answering: the follow-up
+        wording (87% on d3, 10-21) fits both."""
+        if self.wake is not None:
+            return self.wake.state in {"FOLLOWUP", "ACTIVE"}
+        since = self._silent_since_reply()
+        return since is not None and since <= RECENT_REPLY_SECONDS
+
     async def _decide_addressee(self, text, item_id):
         """robot / not_robot for one utterance, logged. An outage never silences her."""
         started = time.perf_counter()
         answer, error = None, None
         self.decision_stats["addressee_checks"] += 1
         state = self._addressee_state_for(text)
-        # She just answered and waits, or is still answering: the follow-up
-        # wording (87% on d3, 10-21) fits both.
-        waiting = (self.wake is not None and self.wake.state in {"FOLLOWUP", "ACTIVE"}) or (
-            self.wake is None and self._last_reply_t is not None
-            and time.monotonic() - self._last_reply_t <= RECENT_REPLY_SECONDS)
+        waiting = self._awaits_answer()
         judge, model = self._addressee_judge()
         if judge == "llm":
+            early, self._early_judge = self._early_judge, None
             try:
-                to, confidence = await self.addressee_judge.judge(
-                    *addressee_prompt(state, followup=waiting))
+                to, confidence = await (
+                    early[1] if early is not None and same_words(early[0], text)
+                    else self.addressee_judge.judge(*addressee_prompt(state, followup=waiting)))
                 answer = {"choice": to, "confidence": confidence}
                 verdict = "robot" if to == "robot" else "not_robot"
             except asyncio.CancelledError:
@@ -3483,6 +3539,155 @@ class RealtimeRobot:
         self._remember_overheard(text, source="not_addressed")
         self.publish("transcript.ambient", text=text, item_id=item_id, reason="not_addressed")
 
+    # ---- her words: a text model writes them (12-25, annie_runtime.mouth) ---------------------
+    @property
+    def _mouth(self):
+        return self.socket if isinstance(self.socket, Mouth) else None
+
+    def saying_prompt(self, crowded, words=""):
+        """The text model's whole prompt: who she is, what is true right now, how to answer."""
+        profile = self.active_persona_profile() or {}
+        name = self._persona_display_name
+        who = portrait(name if name and name != self.robot.persona_id else None,
+                       profile.get("brain") or profile.get("style") or "")
+        return saying_instructions(who, self._facts_of_the_moment(crowded, words), crowded=crowded)
+
+    def _facts_of_the_moment(self, crowded, words):
+        now = time.time_ns() // 1_000_000
+        robot_id = self.robot.config.robot_id
+        social = {key: value for key, value in self.social_state.items()
+                  if value.get("generation", self.robot.generation) == self.robot.generation}
+        scene, fresh = self._fresh_visual(), self._fresh_view_hint()
+        return "".join((
+            SOUNDS_HINT if self.sounds_enabled and self.speech is not None else "",
+            self._clock_text,
+            f"\n【你的样子和东西】{self.self_notes}" if self.self_notes else "",
+            self._memory_bootstrap, self._memory_recall, self._recap_hint(),
+            self.inner_life.hint(robot_id, brief=True) if self.inner_life is not None else "",
+            self.dialogue.instruction_hint(), social_instruction_hint(social, now_ms=now),
+            ask_and_length_hint(social), self.language.spoken_hint(),
+            self.speakers.instruction_hint() if self.speakers is not None else "",
+            self._abilities_hint(words),
+            self._overheard_fact(crowded, words),
+            "\n【眼前】" + scene.split("】", 1)[-1] if scene else
+            "\n【眼前】现在没有画面，看不见面前是谁、什么样。" if ASKS_TO_SEE.search(words) else "",
+            fresh, *(note for note, _turn in self._once_notes.values()),
+        ))
+
+    def _overheard_fact(self, crowded, words):
+        """Side talk reaches her while people talk around her, or when someone asks about it."""
+        asked = bool(ASKS_OVERHEARD.search(words))
+        if not (crowded or asked):
+            return ""
+        lines = self._overheard_recent(OVERHEARD_WINDOW_SECONDS if asked else OVERHEARD_CONTEXT_SECONDS,
+                                       every=asked)[-4:]
+        if not lines:
+            return "\n【刚听到旁边的人在说】没听清。" if asked else ""
+        return "\n【刚听到旁边的人在说】" + "／".join(lines)
+
+    def _abilities_hint(self, words):
+        """Only about what the user just brought up: always on, the list made her sound like a
+        service desk again (12-25: 30 to 42 against the same prompt without it).
+
+        She has no tools of her own: the listening model calls them, she hears the result."""
+        hints = []
+        if ASKS_WEATHER.search(words) and self.weather is None:
+            hints.append("实时天气现在查不了，直说。")
+        if ASKS_FAVOUR.search(words):
+            hints.append("查东西、设提醒、记人、换声音换性格这些，你的身体会自己去办，结果会写进对话；"
+                         "还没看到结果，就别说办好了，也别编。")
+        if (self.actions is not None and self.actions.enabled and self.speech is not None
+                and (self._asked_motion(words) or ASKS_MOTION.search(words))):
+            names = "、".join(dict.fromkeys(
+                re.sub(r"（.*?）", "", self.actions.catalog[script]["name"])
+                for script in self.actions.allowlist if script in self.actions.catalog))
+            hints.append(f"你能做的动作和表情只有：{names}。对方要的在里面，你就已经在做了，顺嘴接一句，"
+                         "别描述动作；不在里面就直说做不了。")
+        return "\n【这件事】" + "".join(hints) if hints else ""
+
+    def is_crowded(self):
+        """People around her have just been talking to each other, more than once."""
+        return len(self._overheard_recent(CROWDED_SECONDS)) >= 2
+
+    def company(self):
+        if self._restored_company is not None:
+            return None if self._restored_company is UNKNOWN_COMPANY else self._restored_company
+        return (self.inner_life.company(self.robot.config.robot_id)
+                if self.inner_life is not None and self.inner_life.started else None)
+
+    def same_company(self, tag):
+        return (self.inner_life is None or not self.inner_life.started
+                or self.inner_life.same_company(self.robot.config.robot_id, tag))
+
+    def clean_words(self, text):
+        return self._wake_call(text)[0]
+
+    def quiet_for(self):
+        since = self._last_provider_speech_started_t
+        return None if since is None else self.voice_timing.quiet_for(since - SPEECH_START_LAG_SECONDS)
+
+    def on_draft(self, text, item_id):
+        """She is already thinking; whether the words are for her is asked now too."""
+        self._early_judge = None
+        if (self.addressee_judge is None or self._addressee_judge()[0] != "llm"
+                or not self._addressee_check_needed({"transcript": text, "item_id": item_id})):
+            return
+        prompt = addressee_prompt(self._addressee_state_for(text), followup=self._awaits_answer())
+        task = self._background(self.addressee_judge.judge(*prompt), "early-judge")
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        self._early_judge = (text, task)
+
+    def on_early_thought(self, thought, item_id):
+        """She has a reaction before the other person has quite finished: her face may show it."""
+        self.publish("thought", item_id=item_id, mood=thought.mood, text=thought.text, early=True)
+
+    def on_opening(self, text, thought):
+        """Her first sentence is ready before her turn is: her voice starts on it in private."""
+        speech = self.speech
+        if (speech is None or self.expression_enabled or self._external_text_only
+                or not hasattr(speech, "rehearse")):
+            return
+        if not text:
+            speech.let_go()
+            return
+        if self.sounds_enabled:
+            marks = SoundMarks(serious=self.language.serious_context)
+            text = marks.feed(text) + marks.finish()
+        stage = StageDirections()
+        text = stage.feed(text) + stage.finish()
+        voice = speech.voice_provider(self.robot.session_state()) if speech.voice_provider else speech.voice
+        speech.rehearse(sounds_as_tags(text), self._speech_style(None, thought), voice)
+
+    def _thinks(self, thought):
+        """What she thought before this reply: her voice, face and mood go by it."""
+        self._thought = (self.turn_id, thought)
+        if self.inner_life is not None:
+            self.inner_life.thought(self.robot.config.robot_id, f"{thought.mood}：{thought.text}", self)
+        self.publish("thought", turn_id=self.turn_id, mood=thought.mood, text=thought.text, early=False)
+        logger.info("thought robot=%s turn=%s mood=%s text=%r", self.robot.config.robot_id,
+                    self.turn_id, thought.mood, thought.text[:LOGGED_TEXT_CHARS])
+
+    def _heard_of_reply(self):
+        """How much of the reply being cut off the speaker had really played."""
+        speech = self.speech
+        samples = getattr(speech, "samples", 0) if speech is not None and speech.turn_id else 0
+        if not samples:
+            return ""
+        text = without_sounds(getattr(speech, "published_text", "") or "")
+        return text[:round(len(text) * min(1, getattr(speech, "played_samples", 0) / samples))]
+
+    async def _leave_to_others(self):
+        """She understood the words were not for her: silence, as when the judge says so."""
+        turn_id, text = self.turn_id, self.transcript
+        item_id = next((item for item, turn in reversed(self.audio_item_turns.items())
+                        if turn == turn_id), None)
+        self._finish("cancelled", cancel_source="not_addressed")
+        self.language.response_finished()
+        self.decision_stats["declined"] += 1
+        if self.wake:  # admitted, but nothing will be played: listen on as after a reply
+            self.wake.presence.speaker_drained(verified=True)
+        await self._decline_utterance(item_id, text)
+
     # ---- Decision model: spontaneous facial expressions ---------------------------
     def _maybe_auto_expression(self, *, final=False):
         if (not self.auto_expression_enabled or self.actions is None
@@ -3499,7 +3704,9 @@ class RealtimeRobot:
         # "做个动作"/"展示一下" lets the model pick among enabled actions (or safe fallback if model is down).
         asked = self._asked_motion(user_text)
         generic = asked is None and bool(GENERIC_MOTION.search(user_text))
-        if asked is None and not generic and not self._has_decision():
+        mood = (self._thought[1].mood if self._thought is not None and self._thought[0] == self.turn_id
+                and asked is None and not generic else None)
+        if asked is None and not generic and mood is None and not self._has_decision():
             return
         end = next((i for i, char in enumerate(text) if char in "。！？!?；;\n～~…"), None)
         if not (asked or generic or final) and end is None and len(text) < 14:
@@ -3518,19 +3725,23 @@ class RealtimeRobot:
             return
         if generic:
             allowed = list(self.actions.allowlist)
+        if mood is not None and MOOD_SCRIPTS.get(mood) not in allowed:
+            return
         task = asyncio.create_task(self._auto_expression(
             self.turn_id, dict(self.turn_identity), self.robot.generation,
-            user_text, first, allowed, asked, generic=generic),
+            user_text, first, allowed, asked, generic=generic, felt=MOOD_SCRIPTS.get(mood)),
             name=f"auto-expression:{robot_id}")
         self._decision_tasks.add(task)
         task.add_done_callback(self._decision_tasks.discard)
 
     async def _auto_expression(self, turn_id, identity, generation, user_text, first, allowed,
-                               asked=None, *, generic=False):
+                               asked=None, *, generic=False, felt=None):
         started = time.perf_counter()
         model = None
         if asked is not None:
             answer, script = {"choice": asked, "confidence": None, "source": "explicit"}, asked
+        elif felt is not None:
+            answer, script = {"choice": felt, "confidence": None, "source": "her_mood"}, felt
         else:
             kind, client, model = self._decision_model()
             fallback_script = None
@@ -3594,7 +3805,8 @@ class RealtimeRobot:
                 or (robot_id, turn_id) in self.actions.pending):
             return
         spoken = getattr(self.speech, "generated_text", "") or first
-        start = 0 if asked is not None or generic else (
+        # Her own mood was there before the words: the face goes with the first of them.
+        start = 0 if asked is not None or generic or felt is not None else (
             len(first) if len(spoken) > len(first) + 2 else len(first) // 2)
         anchor, occurrence = pick_anchor(spoken, start)
         if anchor is None and script in EXPRESSION_SCRIPTS:
@@ -4289,6 +4501,7 @@ class RealtimeRobot:
         # Snapshot ownership before cancelling TTS (which clears its turn_id).
         interrupted_turn = (self.speech.turn_id if self.speech and self.speech.turn_id
                             else self.turn_id)
+        heard = self._heard_of_reply()
         unheard = (self._unheard_output_ids.pop(self.speech.turn_id, set())
                    if self.speech and self.speech.turn_id else set())
         # A response with no admitted turn belongs to the utterance being
@@ -4316,8 +4529,11 @@ class RealtimeRobot:
                 self.robot.config.robot_id,
                 interrupted_turn,
             )
+        said = unheard | self._response_output_ids.get(response_id, set())
         if response_id:
             await self._request_response_cancel(expected_id=response_id)
+        if self._mouth is not None and said:
+            self._mouth.cut_off(said, heard)
         if speech_cancel:
             await speech_cancel
         if unheard and self.socket and self.ready:
@@ -4354,6 +4570,9 @@ class RealtimeRobot:
                 self.model = self.failover.active_model
                 self.url = self.failover.active_url
                 self.socket = self.socket_factory(self.url, self.key)
+                if self.writer is not None:
+                    self.socket = Mouth(self.socket, self.writer, self,
+                                        robot_id=self.robot.config.robot_id)
                 open_started = time.perf_counter()
                 self._opening = True
                 self._open_done.clear()
@@ -4882,6 +5101,7 @@ class RealtimeRobot:
                 turn["provider_delivery"] = "instructions_history_only"
                 continue
             turn["provider_delivery"] = "conversation_pair"
+            self._restored_company = self._turn_company.get(turn.get("turn_id"), UNKNOWN_COMPANY)
             await self.socket.send({
                 "type": "conversation.item.create",
                 "item": {"type": "message", "role": "user",
@@ -4893,6 +5113,7 @@ class RealtimeRobot:
                 "item": {"type": "message", "role": "assistant",
                          "content": [{"type": "output_text", "text": turn["assistant_text"]}]},
             })
+        self._restored_company = None
         self.publish(
             "context.restored", provider_session_id=self.session,
             paired_turn_ids=[turn["turn_id"] for turn in packet["turns"]
@@ -5080,6 +5301,9 @@ class RealtimeRobot:
             "cancel_source": None,
         })
         self.turn_id = turn_id
+        self._turn_company[turn_id] = self.company()
+        while len(self._turn_company) > 64:
+            self._turn_company.popitem(last=False)
         self._stage = StageDirections()
         self._thinking = LeakedThinking()
         self.sounds = (SoundMarks(serious=self.language.serious_context)
@@ -5168,7 +5392,9 @@ class RealtimeRobot:
                 self.inner_life.on_turn(
                     self.robot.config.robot_id, chat_id=self.turn_identity.get("chat_id"),
                     user_text=turn.get("user_text") or "", reply_text=self.text,
-                    input_mode=turn.get("input_mode"), client=self)
+                    input_mode=turn.get("input_mode"), client=self,
+                    **({"mood": self._thought[1].mood}
+                       if self._thought is not None and self._thought[0] == self.turn_id else {}))
             if self.speech is None or turn.get("input_mode") == "text" or self._external_text_only:
                 changed = self.dialogue.observe_delivered(self.turn_id, self.text)
                 if changed or self._dialogue_sent_hint != self.dialogue.instruction_hint():
@@ -6003,6 +6229,7 @@ class RealtimeRobot:
                     self.wake.speech_stopped(item_id, invalid=True)  # as before 10-28
             elif vision_carry is not None:
                 await self._resume_carried_vision(vision_carry, generation)
+            self._remember_background(final_text)
             self.publish("transcript.ambient", text=final_text, reason="ambient_audio")
             if (self.wake and self.wake.state != "SLEEP"
                     and DialoguePresence.is_sleep_command(final_text)):
@@ -6096,6 +6323,14 @@ class RealtimeRobot:
                 if self.turn_id or self.response_id or (self.speech and self.speech.turn_id):
                     await self._interrupt_active_turn("recovered_call")
                 self.audio_turn_id = None
+            elif not self.wake and heard and event.get("item_id") in self._dropped_audio_items:
+                # The provider answers no item it dropped, and without a wake word it is right: on site
+                # 194 such lines, side talk even in the 21 just after her answer (12-25). A turn opened
+                # here waited for a reply that never came: 19 of 42 hung for a minute.
+                self._remember_background(heard)
+                self.publish("transcript.ambient", text=heard, item_id=event.get("item_id"),
+                             reason="turn_invalid")
+                return
             elif self._addressee_check_needed(event):
                 self._begin_addressee_check(event, generation, background_tools)
                 return
@@ -6256,6 +6491,8 @@ class RealtimeRobot:
         elif kind == "response.output_item.added":
             item = event.get("item") or {}
             response_id = event.get("response_id") or self.response_id
+            if event.get("thought") is not None and response_id not in self._cancelled_response_ids:
+                self._thinks(event["thought"])
             if (response_id and item.get("id") and item.get("type") == "message"
                     and item.get("role") == "assistant"):
                 self._response_output_ids.setdefault(response_id, set()).add(item["id"])
@@ -6366,6 +6603,9 @@ class RealtimeRobot:
             response = event.get("response") or {}
             status = response.get("status", "failed")
             self.response_id = None
+            if event.get("aside") and self.turn_id and not self.text:
+                await self._leave_to_others()
+                return
             if self._vision_ack_finished(response, status):
                 return
             if self.followup_needed and status == "completed":
@@ -6694,7 +6934,7 @@ class RealtimeRobot:
             elif name == "recall_overheard" and self._overhearing():
                 if args:
                     raise ValueError("expected no arguments")
-                lines = self._overheard_recent(OVERHEARD_WINDOW_SECONDS)
+                lines = self._overheard_recent(OVERHEARD_WINDOW_SECONDS, every=True)
                 result = {"status": "ok" if lines else "empty", "lines": lines[-6:]}
             elif name == "recall_my_day" and self.inner_life is not None:
                 if args:

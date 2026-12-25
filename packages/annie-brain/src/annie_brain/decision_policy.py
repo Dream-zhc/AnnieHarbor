@@ -124,10 +124,16 @@ _ADDRESSEE_OTHER = (
 _ADDRESSEE_ROBOT = (
     "对机器人提问、提要求、下简短指令（调到50、大点声）；评价或调侃机器人（你还挺幽默、你长得丑）；"
     "问它看到了什么、面前是谁、自己穿什么、手里拿什么；接着它刚说的追问或回应")
+# 12-25: “我们家猫又把沙发挠了”, “行了，我去忙了” were taken for side talk, and one mistake bred the next
+# (the refused line becomes a bystander's): with this line 1 of 66 instead of 2, and 2 instead of 8 after
+# a mistake; bystanders' lines are told apart as before.
+_ADDRESSEE_CHATTING = (
+    "“最近对话”里如果是有人在跟机器人闲聊，这个人接着讲自己的事、抱怨别人、说吃了什么、说要走了，都是在跟机器人说，选robot，"
+    "哪怕话里出现“他、她、老板、我妈”。\n")
 ADDRESSEE_SYSTEM_FOLLOWUP = (
     "你判断房间里刚听到的一句话是不是说给机器人“小安妮”听的。场景：展厅或办公室，常有测试人员、访客互相交谈；"
     "机器人刚回答完上一句，正在等对方接话，所以默认是在接着跟机器人说。语音识别可能有错字、半截话。\n"
-    + _ADDRESSEE_OTHER + "其余都选robot，包括：" + _ADDRESSEE_ROBOT + "；拿不准的。\n"
+    + _ADDRESSEE_OTHER + _ADDRESSEE_CHATTING + "其余都选robot，包括：" + _ADDRESSEE_ROBOT + "；拿不准的。\n"
     + "只输出JSON：{\"to\":\"robot\"或\"other\"}")
 # Not replayed: used only without the wake gate, when she is not waiting.
 ADDRESSEE_SYSTEM_IDLE = (

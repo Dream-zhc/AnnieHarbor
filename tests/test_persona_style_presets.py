@@ -44,7 +44,8 @@ def test_presets_keep_stable_ids_two_character_labels_schema_and_budget():
     profiles = load_personas(CONFIG)
     assert set(profiles) == set(STYLE_MARKERS)
     for style_id, profile in profiles.items():
-        assert set(profile) == {"label", "style", "opener", "quirks", "self", "tts"}
+        assert set(profile) == {"label", "style", "opener", "quirks", "self", "brain", "tts"}
+        assert 1 <= len(profile["brain"]) <= 320
         assert 1 <= len(profile["self"]) <= 240
         assert 1 <= len(profile["opener"]) <= 200
         assert 1 <= len(profile["quirks"]) <= 240

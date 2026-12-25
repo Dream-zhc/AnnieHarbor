@@ -162,6 +162,29 @@ class PersonaTone:
         validate_tts_number("volume", self.volume, 40, 60, integer=True)
 
 
+# Her own mood, as the word she opened her thought with (annie_brain.saying): the nearest emotion
+# the rest of the program knows, and a small shift of pace and pitch. 平静 changes nothing.
+_MOODS = {
+    "开心": ("playful", 1.03, 1.01), "得意": ("playful", 1.02, 1.01), "害羞": ("warm", .97, 1.0),
+    "好奇": ("curious", 1.0, 1.01), "惊讶": ("excited", 1.04, 1.02), "无奈": ("sarcastic", .97, .99),
+    "嫌弃": ("sarcastic", 1.0, .99), "委屈": ("sad", .95, .98), "生气": ("sarcastic", 1.03, .99),
+    "担心": ("warm", .97, 1.0), "心疼": ("warm", .95, .99), "难过": ("sad", .94, .98),
+    "不舍": ("warm", .96, 1.0),
+}
+
+
+def with_mood(style, mood):
+    """The same voice, feeling that. What the user asked for and a serious talk come first."""
+    if (mood not in _MOODS or style is None or style.emotion != "neutral"
+            or style.source == "explicit_user"):
+        return style
+    emotion, rate, pitch = _MOODS[mood]
+    felt = f"说这一句时心里是{mood}的，让声音里自然带出来，不夸张。"
+    return replace(style, emotion=emotion, instruction=(style.instruction + felt)[:512],
+                   rate=_shifted(style.rate, rate, .90, 1.12),
+                   pitch=_shifted(style.pitch, pitch, .95, 1.05))
+
+
 def _shifted(base, turn_value, lower, upper):
     return round(min(upper, max(lower, base + turn_value - 1.0)), 3)
 

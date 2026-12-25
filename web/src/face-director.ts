@@ -33,6 +33,7 @@ export const MOMENTS={
   good_news:{label:'听到好消息',point:[0.60,0.70,0.55],aim:['you'],rank:4,ttl:2.5},
   praise:{label:'被夸',point:[0.28,0.60,0.42],aim:['praise'],rank:4,ttl:2.5},
   scold:{label:'被怼',point:[0.30,-0.45,0.40],aim:['me'],rank:4,ttl:2.5},
+  felt:{label:'心里',point:[0.30,0,0.40],aim:['me','you'],rank:5,ttl:2.5},
 } as const satisfies Record<string,MomentDef>;
 export type MomentKind=keyof typeof MOMENTS;
 
@@ -55,6 +56,32 @@ export const GROUPS={
 } as const satisfies Record<string,GroupDef>;
 export type GroupId=keyof typeof GROUPS;
 const GROUP_IDS=Object.keys(GROUPS) as GroupId[];
+
+/** 她开口前写在心里话最前面的心情词（annie_brain.saying.MOODS）→ 最像的几组，前面的优先；喜欢、轻重直接给。
+ * 这个词是看过整段对话才写的，比传感器知道得多：不再按现场修正，只管次数。平静不做表情。 */
+type Felt={groups:readonly GroupId[];like:number;force:number;
+  /** 给模型脸红、特效的语气名；不写就用那一组自己的。 */
+  mood?:string};
+export const FELT:Record<string,Felt|null>={
+  平静:null,
+  开心:{groups:['soft_smile','laugh'],like:0.55,force:0.40},
+  得意:{groups:['proud','soft_smile'],like:0.55,force:0.45},
+  害羞:{groups:['bashful','soft_smile'],like:0.50,force:0.45},
+  好奇:{groups:['curious','puzzled'],like:0.10,force:0.35},
+  惊讶:{groups:['startle','curious'],like:0,force:0.50},
+  无奈:{groups:['helpless','puzzled'],like:-0.20,force:0.40},
+  嫌弃:{groups:['disgust','helpless'],like:-0.45,force:0.45},
+  // 眉心往上、嘴角往下：替别人难过和自己委屈，脸上是同一副样子。
+  委屈:{groups:['care','helpless'],like:-0.55,force:0.50,mood:'sad'},
+  生气:{groups:['disgust','helpless'],like:-0.65,force:0.60,mood:'angry'},
+  担心:{groups:['care','puzzled'],like:-0.15,force:0.35},
+  心疼:{groups:['care','helpless'],like:-0.15,force:0.45},
+  难过:{groups:['care','helpless'],like:-0.45,force:0.50,mood:'sad'},
+  不舍:{groups:['care','soft_smile'],like:0.05,force:0.40},
+};
+
+/** 说这一句时脸上带着的语气名；平静或不认识的词没有。 */
+export const feltMood=(mood:string)=>{const felt=FELT[mood];return felt?felt.mood??GROUPS[felt.groups[0]].mood:null;};
 
 /** 性格只改两样：偏爱哪几组、整体幅度。键是 config/personas.toml 里的风格 id。 */
 export const PERSONA_ACTING:Record<string,{favour:readonly GroupId[];amp:number}>={
@@ -81,6 +108,8 @@ export type Performance={
   id:number;group:GroupId;level:Level;variant:number;moment:MomentKind;
   /** 性格幅度。 */
   gain:number;
+  /** 给模型脸红、特效的语气名。 */
+  mood:string;
 };
 /** 演出日志的一行：做了、没做都记，只有固定词和数字，没有对话内容。 */
 export type Decision={
@@ -104,6 +133,7 @@ const HELD_S=1.6;         // 板端按住约每秒重报一次：这不算又碰
 const HELD_MAX_S=8;       // 一直按着，过了这么久也会烦
 const AGAIN_S=60;
 const SAME_GROUP_S=12;
+const FELT_AGAIN_S=5;     // 对方话音刚落想了一次，开口前又确认一次：同一个心情只演一次
 const NEAR_ENOUGH=0.18;   // 换成次接近的一组时，最多差这么多
 const FEELING_HALF_S=20;
 /** 两次情绪表情之间：同档或更强的那次过去多久才能再来。 */
@@ -156,7 +186,7 @@ export function rankGroups(kind:MomentKind,score:readonly number[],scene:Pick<Sc
   }).sort((a,b)=>a.distance-b.distance);
 }
 
-type Pending={kind:MomentKind;at:number;seen:boolean|null;repeats:number;hint?:GroupId|null;force?:number;demo?:boolean};
+type Pending={kind:MomentKind;at:number;seen:boolean|null;repeats:number;hint?:GroupId|null;force?:number;demo?:boolean;felt?:string};
 type Played={group:GroupId;level:Level;at:number;rank:number;kind:MomentKind;id:number};
 
 export class Director{
@@ -168,6 +198,7 @@ export class Director{
   private feelingValue=0;
   private feelingAt=0;
   private played:Played[]=[];
+  private felt:{mood:string;at:number}|null=null;
   private used=new Map<string,number>();
   private nextId=1;
   private rows:Decision[]=[];
@@ -199,8 +230,21 @@ export class Director{
     const seen=opt.seen??(approached?true:null);
     this.pending.push({kind,at:now,seen,repeats,hint:opt.hint,force:opt.force,demo:opt.demo});
     const [surprise,,force]=appraise(kind,{seen,repeats,force:opt.force});
+    this.turnTo(surprise,force,now);
+  }
+
+  private turnTo(surprise:number,force:number,now:number){
     const orient=surprise<0.2?0:clamp(surprise*(0.5+0.7*force),0,1);
     if(orient>0&&(now-this.orientAt>0.5||orient>this.orientLevel)){this.orientAt=now;this.orientLevel=orient;}
+  }
+
+  /** 她自己的反应：开口前那句心里话的心情词。 */
+  feel(mood:string,now:number){
+    const felt=FELT[mood];
+    if(!felt||this.felt?.mood===mood&&now-this.felt.at<FELT_AGAIN_S)return;
+    this.felt={mood,at:now};
+    this.pending.push({kind:'felt',at:now,seen:null,repeats:0,felt:mood});
+    this.turnTo(GROUPS[felt.groups[0]].point[0],felt.force,now);
   }
 
   feeling(now:number){
@@ -227,23 +271,24 @@ export class Director{
   private decide(batch:Pending[],now:number,scene:Scene):Performance|null{
     const top=batch.reduce((best,item)=>MOMENTS[item.kind].rank>=MOMENTS[best.kind].rank?item:best);
     const def:MomentDef=MOMENTS[top.kind];
-    const score=appraise(top.kind,{seen:top.seen,repeats:top.repeats,force:top.force,known:scene.known,
+    const felt=top.felt?FELT[top.felt]:null;
+    const score:[number,number,number]=felt?[GROUPS[felt.groups[0]].point[0],felt.like,felt.force*(scene.tired?0.75:1)]:appraise(top.kind,{seen:top.seen,repeats:top.repeats,force:top.force,known:scene.known,
       feeling:this.feeling(now),valence:scene.valence,tired:scene.tired,hurt:scene.hurt,bond:scene.bond,scar:scene.scar});
-    const facts:string[]=batch.map(item=>MOMENTS[item.kind].label);
+    const facts:string[]=batch.map(item=>MOMENTS[item.kind].label+(item.felt??''));
     if(top.seen!==null)facts.push(top.seen?'看见了':'没看见');
     if(top.repeats)facts.push('一分钟内第 '+(top.repeats+1)+' 次');
-    const row:Decision={at:now,moment:def.label,phase:scene.phase,facts:[...new Set(facts)],
+    const row:Decision={at:now,moment:def.label+(top.felt??''),phase:scene.phase,facts:[...new Set(facts)],
       score:score.map(v=>Math.round(v*100)/100) as Decision['score'],pick:null,runner_up:null,skip:null};
     // 高兴或不快先记在心里，演不演都算数。
     this.feelingValue=clamp(this.feeling(now)+2.4*score[1]*(0.5+score[2]),-1,1);
     this.feelingAt=now;
     if(scene.busy)return this.close(row,SKIPPED[scene.busy]);
 
-    const ranked=rankGroups(top.kind,score,scene,top.hint);
+    const ranked=felt?felt.groups.map((id,index)=>({id,distance:0.15*index})):rankGroups(top.kind,score,scene,top.hint);
     row.runner_up=ranked[1]?GROUPS[ranked[1].id].label:null;
     const previous=this.played.at(-1);
     // 同一件事里更具体的信息可以换掉刚才的判断：由愣转笑，或者凑近之后真的碰到了。
-    const upgrade=!!previous&&now-previous.at<EPISODE_S&&def.rank>previous.rank;
+    const upgrade=!!previous&&now-previous.at<EPISODE_S&&(def.rank>previous.rank||!!felt&&previous.kind==='felt');
     const recent=(id:GroupId)=>this.played.some(item=>item.group===id&&now-item.at<SAME_GROUP_S);
     let choice=ranked[0];
     if(choice&&recent(choice.id)&&!top.demo){
@@ -268,7 +313,8 @@ export class Director{
     if(this.played.length>24)this.played.shift();
     row.pick=GROUPS[choice.id].label+'.'+LEVEL_LABELS[level]+'.'+String(variant+1).padStart(2,'0');
     this.last=row;this.open.set(id,row);
-    return {id,group:choice.id,level,variant,moment:top.kind,gain:(PERSONA_ACTING[scene.persona??'']??PLAIN).amp};
+    return {id,group:choice.id,level,variant,moment:top.kind,gain:(PERSONA_ACTING[scene.persona??'']??PLAIN).amp,
+      mood:felt?.mood??GROUPS[choice.id].mood};
   }
 
   private levelFree(level:Level,now:number){
@@ -318,7 +364,7 @@ export class Director{
 
   clear(){
     this.pending=[];this.past=[];this.held=null;this.orientAt=-Infinity;this.orientLevel=0;
-    this.feelingValue=0;this.played=[];
+    this.feelingValue=0;this.played=[];this.felt=null;
   }
 }
 

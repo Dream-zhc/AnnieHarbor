@@ -31,6 +31,8 @@ export type RealtimeEvent={
   turn_source?:'user'|'external';
   /** 这句话伤到她了（只在 turn.started 上）。 */
   heard?:'hurt'|null;
+  /** 她开口前的心里话（kind=thought）：心情词和一句想法；early 是对方话音刚落时的第一反应。 */
+  mood?:string;early?:boolean;
   error?:string;result?:unknown;name?:string;arguments?:string;first_text_ms?:number;
   call_id?:string;valid?:boolean;duration_ms?:number;evidence_count?:number|null;
   provider_session_id?:string|null;

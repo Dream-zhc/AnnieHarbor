@@ -289,6 +289,7 @@ export function Workbench(){
   const [liveTurn,setLiveTurn]=useState<{turnId:string;userText:string;source:'user'|'external'}|null>(null);
   const [liveText,setLiveText]=useState('');
   const [heardTurn,setHeardTurn]=useState<string|null>(null); // 刚听清、伤到她的那一轮：脸先有反应，再开口
+  const [thought,setThought]=useState<{mood:string;text:string;early:boolean;turnId:string|null}|null>(null); // 她开口前的心里话
   const [askingTurn,setAskingTurn]=useState<string|null>(null); // 以问句收尾的那一轮：3D 预览说完等对方接话
   const [previewTranscript,setPreviewTranscript]=useState('');
   const [pendingAsr,setPendingAsr]=useState('');
@@ -676,6 +677,9 @@ export function Workbench(){
             }
             if(item.kind==='text.delta'||item.kind==='text.done')setLiveText(item.text??'');
             if(item.kind==='turn.started'&&item.turn_id&&item.heard==='hurt')setHeardTurn(item.turn_id);
+            // 这一轮由实时模型自己说时没有心里话：别把上一句的留在脸上。
+            if(item.kind==='turn.started')setThought(prev=>prev?.early?prev:null);
+            if(item.kind==='thought'&&item.mood)setThought({mood:item.mood,text:item.text??'',early:!!item.early,turnId:item.turn_id??null});
             if(item.kind==='text.done'&&item.turn_id)setAskingTurn(asksBack(item.text??'')?item.turn_id:null);
             if(item.kind==='session.error')notify('Realtime：'+(item.error??'发生错误'),'error');
             if(item.kind==='session.ready'){
@@ -967,7 +971,7 @@ export function Workbench(){
           listeningSeq={asrStage==='speech'?listeningSeq:null}
           energyPct={innerLife.energyPct} valence={innerLife.valencePct===null?null:innerLife.valencePct/50-1}
           personaId={savedStyle} askingTurn={askingTurn}
-          relation={innerLife.relation} heard={heardTurn}
+          relation={innerLife.relation} heard={heardTurn} thought={thought}
           cloudEmotion={speech?.mixed_last_run?.tag??(speech?.speech_style?.emotion&&speech.speech_style.emotion!=='neutral'?speech.speech_style.emotion:null)}
           robotId={robotId} generation={session?.generation} statusRevision={podStatusRevision}
           onInterrupt={()=>void cancelCurrent()} onClose={()=>setFaceOpen(false)}/></Suspense>
@@ -1270,6 +1274,7 @@ export function Workbench(){
               {liveTurn&&!history?.turns.some(turn=>turn.turn_id===liveTurn.turnId)&&<div className="exchange" aria-live="polite">
                 {liveTurn.source!=='external'&&<div className="message-row me"><div className="message-content"><span className="message-author">你</span><div className="bubble me-bubble">{finalTranscript?.turnId===liveTurn.turnId?finalTranscript.text:previewTranscript||liveTurn.userText||'语音转写中…'}</div></div></div>}
                 {(liveText||liveVision?.state==='looking')&&<div className="message-row agent"><span className="agent-avatar">A</span><div className="message-content">
+                  {thought?.text&&thought.turnId===liveTurn.turnId&&<span className="message-author" title="开口前先在心里想的一句，不会说出来">心里：{thought.mood} · {thought.text}</span>}
                   <span className="message-author">
                     小安妮
                     {getTurnActions(liveTurn.turnId,actionRequests,realtimeEvents,diagnostics).map(act=>{

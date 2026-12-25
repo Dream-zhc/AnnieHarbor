@@ -24,7 +24,8 @@ class AddresseeJudge:
         # only adds latency to a check that sits in front of her reply.
         self.client = client or httpx.AsyncClient(
             timeout=timeout_ms / 1000, trust_env=False, proxy=cloud_proxy(),
-            limits=httpx.Limits(max_connections=2, max_keepalive_connections=2))
+            # 12-25: also asked while the user is still finishing, so several may overlap.
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4, keepalive_expiry=60))
         self.owns_client = client is None
 
     async def judge(self, system: str, user: str) -> tuple[str, float | None]:
@@ -36,7 +37,7 @@ class AddresseeJudge:
                 "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]}
-        if self.model.startswith("qwen3"):
+        if self.model.startswith(("qwen3", "deepseek")):
             body["enable_thinking"] = False
         response = await self.client.post(self.url, json=body,
                                           headers={"Authorization": f"Bearer {self.key}"})

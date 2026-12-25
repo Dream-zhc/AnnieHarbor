@@ -3,7 +3,7 @@
 // 这里只管事实和现场：谁在、对话到哪、看向哪。要不要做表情、做哪个，交给判断层（face-director）。
 // 说话、云端指令与手动按钮始终优先。
 import {anniePodPhase,stalePlayback,type AnniePodPhase,type AnniePodReadout} from './annie-pod-state.ts';
-import {type Decision,Director,type DirectorCue,GROUPS,type MomentKind,type Phase} from './face-director.ts';
+import {type Decision,Director,type DirectorCue,type MomentKind,type Phase} from './face-director.ts';
 
 export type AliveLayer='manual'|'cloud'|'speaking'|'reflex'|'social_gaze'|'patrol'|'idle';
 export const ATTENTION_LABELS={
@@ -604,7 +604,7 @@ export class AliveEngine{
     this.cue=this.director.step(nowSec,{phase,face:faceFresh,known:faceFresh&&this.faceKnown,valence:this.valence,tired,
       persona:this.persona,...this.relation,busy:!options.perceptionEnabled?'off':options.hasManual?'manual':options.hasCloud?'cloud':null});
     this.facing=faceFresh;
-    if(this.cue.play){this.reactUntil=nowSec+REACT_S;this.reactMood=GROUPS[this.cue.play.group].mood;}
+    if(this.cue.play){this.reactUntil=nowSec+REACT_S;this.reactMood=this.cue.play.mood;}
     if(this.lastLayer!=='patrol'&&nowSec>=this.nextSpontaneousAt-2){
       this.nextSpontaneousAt=nowSec+SPONTANEOUS_MIN_S+this.random()*(SPONTANEOUS_MAX_S-SPONTANEOUS_MIN_S);
     }

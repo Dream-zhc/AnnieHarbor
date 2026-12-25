@@ -153,3 +153,60 @@ test('what the kernel remembers of the person in front shows on her face',()=>{
   assert.ok(calm.step(1,{phase:'rest',face:true,known:true}).warmth===0);
   assert.ok(sore.step(1,{phase:'rest',face:true,known:true,hurt:true}).warmth<-0.4,'and it stays on her face between events');
 });
+
+// 文本模型开口前写的心情词，直接定这一下演什么。
+import {FELT,feltMood} from '../src/face-director.ts';
+import {readFileSync} from 'node:fs';
+
+test('心情词表和后端是同一张，每个词都有去处',()=>{
+  const source=readFileSync(new URL('../../packages/annie-brain/src/annie_brain/saying.py',import.meta.url),'utf8');
+  const words=/MOODS = \(([^)]*)\)/.exec(source)[1].match(/[\u4e00-\u9fff]+/g);
+  assert.deepEqual(Object.keys(FELT).sort(),[...words].sort());
+  for(const [mood,felt] of Object.entries(FELT))if(felt)for(const id of felt.groups)assert.ok(GROUPS[id],mood+' '+id);
+});
+
+test('心里什么感觉，脸上就是什么；同一句只演一次',()=>{
+  const run=(moods,scene={...REST,phase:'gap'})=>{
+    const director=new Director(),picks=[];
+    for(const [mood,at] of moods){
+      director.feel(mood,at);
+      const cue=director.step(at+0.3,scene);
+      picks.push(cue.play?label(cue.play.group):null);
+    }
+    return {picks,director};
+  };
+  assert.deepEqual(run([['得意',0]]).picks,['得意']);
+  assert.deepEqual(run([['委屈',0]]).picks,['关切']);
+  assert.deepEqual(run([['平静',0]]).picks,[null]);
+  assert.deepEqual(run([['没听过的词',0]]).picks,[null]);
+  // 话音刚落时想了一次，开口前确认一次：不重演。改了主意：马上换。
+  assert.deepEqual(run([['得意',0],['得意',1.5]]).picks,['得意',null]);
+  assert.deepEqual(run([['好奇',0],['心疼',1.2]]).picks,['好奇','关切']);
+  // 连着几句都得意：换一组近的，不会每句都摆同一张脸。
+  assert.deepEqual(run([['得意',0],['得意',9]]).picks,['得意','浅笑']);
+});
+
+test('心情词比规则猜的更准：刚按“被怼”皱了眉，她心里其实觉得好笑，就换过来',()=>{
+  const director=new Director(),scene={...REST,phase:'gap'};
+  director.notice('scold',0);
+  assert.ok(director.step(0.3,scene).play);
+  director.feel('开心',0.8);
+  const cue=director.step(1.1,scene);
+  assert.equal(label(cue.play.group),'浅笑');
+  assert.equal(director.last.moment,'心里开心');
+  assert.match(director.last.moment,/^[\w .·（）()\u4e00-\u9fff-]{1,24}$/);  // 服务端日志只收固定词
+  assert.ok(director.feeling(1.1)>0);
+});
+
+test('说这一句时的语气跟着心情走',()=>{
+  assert.equal(feltMood('委屈'),'sad');
+  assert.equal(feltMood('得意'),GROUPS.proud.mood);
+  assert.equal(feltMood('平静'),null);
+  assert.equal(feltMood('没听过的词'),null);
+});
+
+test('委屈之后脸会沉一阵，高兴之后会暖一阵',()=>{
+  const warmth=mood=>{const director=new Director();director.feel(mood,0);director.step(0.3,REST);return director.step(5,REST).warmth;};
+  assert.ok(warmth('委屈')<-0.3);
+  assert.ok(warmth('开心')>0.3);
+});

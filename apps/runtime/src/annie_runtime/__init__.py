@@ -955,6 +955,7 @@ class HarborRuntime:
         speaker_margin: float = 0.08,
         decision_url: str | None = None,
         addressee_model: str | None = None,
+        speaking_model=None,
         addressee_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
         addressee_timeout_ms: int = 1200,
         decision_client=None,
@@ -1204,6 +1205,7 @@ class HarborRuntime:
                                gateway=True),
                 model=d3_model, expression_threshold=d3_expression_threshold)
             self._owns_d3 = True
+        self.speaking_model = speaking_model  # writes what she says; None: the realtime model does
         self.addressee_judge = None
         if addressee_enabled and addressee_model and realtime_key and self.realtime:
             from annie_adapters.addressee import AddresseeJudge
@@ -1217,6 +1219,7 @@ class HarborRuntime:
             client.decision = self.decision
             client.d3 = self.d3
             client.addressee_judge = self.addressee_judge
+            client.writer = speaking_model
             client.addressee_enabled = bool(addressee_enabled and (
                 self.decision or self.addressee_judge or self.d3))
             client.auto_expression_enabled = bool(auto_expression_enabled
@@ -2247,6 +2250,8 @@ class HarborRuntime:
                 await self.d3.close()
             if self.addressee_judge is not None:
                 await self.addressee_judge.close()
+            if self.speaking_model is not None:
+                await self.speaking_model.close()
             if self.memory:
                 await self.memory.close()
             for connections in self.playback_listeners.values():

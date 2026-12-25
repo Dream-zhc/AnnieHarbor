@@ -120,6 +120,8 @@ def build_display_message(kind, event, robot_id, room_id):
         reason = event.get("reason") or event.get("source") or "ambient_audio"
         if kind == "ambient.heard" and reason != "asleep":
             return None  # a declined sentence is already sent as transcript.ambient
+        if kind == "transcript.ambient" and reason == "turn_invalid":
+            return None  # and a dropped one as transcript.dropped: one line on the screen, not two
         if not event.get("text"):
             return None
         kind, extra = "speech.ignored", {

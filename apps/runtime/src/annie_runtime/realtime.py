@@ -419,6 +419,13 @@ def _join_call(prefix, text):
     return _TRAILING_STOP.sub("", prefix) + text if prefix else text
 
 
+def _same_words(draft, final):
+    """Whom the draft was said to is whom the final was: punctuation, or a last 呀 or 了 not yet
+    transcribed (11 of 41 drafts, 12-25), change nothing about that."""
+    a, b = (re.sub(r"[\W_]+", "", text or "") for text in (draft, final))
+    return bool(a) and (a == b or len(a) >= 6 and b.startswith(a) and len(b) - len(a) <= 2)
+
+
 class RealtimeRobot:
     """One provider Session, one current Chat/Persona, bounded events and PCM."""
 
@@ -606,6 +613,7 @@ class RealtimeRobot:
         self.decision = None  # DashScope decision model: the fallback when d3 is down
         self.d3 = None  # D3Route: self-hosted d3 answers first while it is up
         self.addressee_judge = None  # LLM judge for "is this for her?"; decision model if None
+        self._early_judge = None  # (item_id, draft, task): asked before the final transcript is in
         self.addressee_enabled = False
         self.auto_expression_enabled = False
         self.expression_threshold = .55
@@ -654,7 +662,7 @@ class RealtimeRobot:
         self._lifecycle = asyncio.Lock()
         self.last_provider_stopped_ms = None
         self._last_provider_stopped_t = None
-        self._asr_draft = ""  # latest text+stash, only for the turn_invalid log
+        self._asr_draft = ""  # latest text+stash: the turn_invalid log and the early judge
         self._last_conversation_activity_t = time.monotonic()
         self._last_user_turn_at = None  # monotonic, not a wall clock or last external event
         self._last_user_turn_identity = None
@@ -3028,7 +3036,7 @@ class RealtimeRobot:
             raise
 
     def _addressee_judge(self):
-        """(judge, model name) for "is this for her?": d3, else qwen-flash, else DashScope."""
+        """(judge, model name) for "is this for her?": d3, else [llm.addressee], else DashScope."""
         kind, _client, model = self._decision_model()
         if kind != "d3" and self.addressee_judge is not None:
             return "llm", getattr(self.addressee_judge, "model", "llm")
@@ -3247,7 +3255,7 @@ class RealtimeRobot:
                 lines.append("小安妮：" + str(turn["assistant_context_text"])[:100])
         lines += ["旁人：" + line for line in self._overheard_recent(OVERHEARD_CONTEXT_SECONDS)]
         speaker = self.speakers.public() if self.speakers is not None else {}
-        since = (time.monotonic() - self._last_reply_t) if self._last_reply_t else None
+        since = self._silent_since_reply()
         return addressee_state(
             utterance=text, recent_lines=lines,
             speaker=speaker.get("name") if speaker.get("status") in {"matched", "carried"} else None,
@@ -3269,22 +3277,53 @@ class RealtimeRobot:
         self.decision_stats["declined"] += 1
         await self._decline_utterance(item_id, text)
 
+    def _silent_since_reply(self):
+        """Seconds between her last word being heard and this utterance (or now); None: no reply yet.
+
+        Counted from the speaker, not from the finished text (12-25): after a long answer the 15 s
+        were over before the user could say a word, and “我们家猫又把沙发挠了” was side talk."""
+        if self._last_reply_t is None:
+            return None
+        ended = max(self._last_reply_t, getattr(self.speech, "_last_receipt_t", None) or 0)
+        now = time.monotonic()
+        started = self._last_provider_speech_started_t if self.pending_audio_item_id else None
+        return max(0.0, min(started or now, now) - ended)
+
+    def _awaits_answer(self):
+        """She just answered and waits, or is still answering: the follow-up
+        wording (87% on d3, 10-21) fits both."""
+        if self.wake is not None:
+            return self.wake.state in {"FOLLOWUP", "ACTIVE"}
+        since = self._silent_since_reply()
+        return since is not None and since <= RECENT_REPLY_SECONDS
+
+    def _judge_early(self, text, item_id):
+        """The turn has ended, its final transcript is still ~0.2 s away: ask on the draft now, so
+        that the better but slower judge (12-25) does not make her wait."""
+        self._early_judge = None
+        if (self.addressee_judge is None or self._addressee_judge()[0] != "llm"
+                or not self._addressee_check_needed({"transcript": text, "item_id": item_id})):
+            return
+        prompt = addressee_prompt(self._addressee_state_for(text), followup=self._awaits_answer())
+        task = self._background(self.addressee_judge.judge(*prompt), "early-judge")
+        if task is not None:
+            task.add_done_callback(lambda done: done.cancelled() or done.exception())
+            self._early_judge = (item_id, text, task)
+
     async def _decide_addressee(self, text, item_id):
         """robot / not_robot for one utterance, logged. An outage never silences her."""
         started = time.perf_counter()
         answer, error = None, None
         self.decision_stats["addressee_checks"] += 1
         state = self._addressee_state_for(text)
-        # She just answered and waits, or is still answering: the follow-up
-        # wording (87% on d3, 10-21) fits both.
-        waiting = (self.wake is not None and self.wake.state in {"FOLLOWUP", "ACTIVE"}) or (
-            self.wake is None and self._last_reply_t is not None
-            and time.monotonic() - self._last_reply_t <= RECENT_REPLY_SECONDS)
+        waiting = self._awaits_answer()
         judge, model = self._addressee_judge()
         if judge == "llm":
+            early, self._early_judge = self._early_judge, None
             try:
-                to, confidence = await self.addressee_judge.judge(
-                    *addressee_prompt(state, followup=waiting))
+                to, confidence = await (
+                    early[2] if early is not None and early[0] == item_id and _same_words(early[1], text)
+                    else self.addressee_judge.judge(*addressee_prompt(state, followup=waiting)))
                 answer = {"choice": to, "confidence": confidence}
                 verdict = "robot" if to == "robot" else "not_robot"
             except asyncio.CancelledError:
@@ -3314,8 +3353,8 @@ class RealtimeRobot:
                     self.d3.failed(error)  # the next utterance goes to DashScope
                 verdict = "robot"  # an outage must not silence the robot
             # Unclear counts as an answer only right after the robot asked something.
-            answering = (self._last_reply_t is not None
-                         and time.monotonic() - self._last_reply_t <= RECENT_REPLY_SECONDS
+            since = self._silent_since_reply()
+            answering = (since is not None and since <= RECENT_REPLY_SECONDS
                          and self._last_reply_text.rstrip().endswith(("？", "?")))
             final = verdict if verdict != "unclear" else ("robot" if answering else "not_robot")
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -5848,6 +5887,7 @@ class RealtimeRobot:
             else:
                 self.last_provider_stopped_ms = time.time_ns() // 1_000_000
                 self._last_provider_stopped_t = time.monotonic()
+                self._judge_early(self._asr_draft, event.get("item_id"))
             self.publish("speech.stopped", invalid=invalid, item_id=event.get("item_id"))
             if self.motions is not None and not invalid:
                 self.motions.on_speech_stopped(self.robot.config.robot_id, self)
@@ -6011,6 +6051,14 @@ class RealtimeRobot:
                 if self.turn_id or self.response_id or (self.speech and self.speech.turn_id):
                     await self._interrupt_active_turn("recovered_call")
                 self.audio_turn_id = None
+            elif not self.wake and heard and event.get("item_id") in self._dropped_audio_items:
+                # The provider answers no item it dropped, and without a wake word it is right: on site
+                # 194 such lines, side talk even in the 21 just after her answer (12-25). A turn opened
+                # here waited for a reply that never came: 19 of 42 hung for a minute.
+                self.transcript, self.pending_audio_item_id = "", None
+                self.publish("transcript.ambient", text=heard, item_id=event.get("item_id"),
+                             reason="turn_invalid")
+                return
             elif self._addressee_check_needed(event):
                 self._begin_addressee_check(event, generation, background_tools)
                 return

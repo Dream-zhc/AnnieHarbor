@@ -1210,8 +1210,8 @@ class HarborRuntime:
         if addressee_enabled and addressee_model and realtime_key and self.realtime:
             from annie_adapters.addressee import AddresseeJudge
 
-            # qwen-flash decides "is this for her?" (user decision 2026-10-21);
-            # the decision model keeps facial expressions.
+            # A general LLM decides "is this for her?" (user decision 2026-10-21, deepseek
+            # since 2026-12-25); the decision model keeps facial expressions.
             self.addressee_judge = AddresseeJudge(
                 realtime_key, model=addressee_model, base_url=addressee_base_url,
                 timeout_ms=addressee_timeout_ms)

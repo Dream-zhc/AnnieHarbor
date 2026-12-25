@@ -24,7 +24,7 @@ class AddresseeJudge:
         # only adds latency to a check that sits in front of her reply.
         self.client = client or httpx.AsyncClient(
             timeout=timeout_ms / 1000, trust_env=False, proxy=cloud_proxy(),
-            # 12-25: also asked while the user is still finishing, so several may overlap.
+            # 12-25: also asked before the final transcript is in, so several may overlap.
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=4, keepalive_expiry=60))
         self.owns_client = client is None
 

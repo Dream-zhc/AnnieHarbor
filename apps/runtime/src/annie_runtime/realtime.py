@@ -622,7 +622,6 @@ class RealtimeRobot:
         self.inner_life = None  # InnerLifeService: her mood and her own day (optional)
         self.writer = None  # ChatStream: a text model writes what she says (12-25); see “her words”
         self._thought = None  # (turn_id, Thought) behind the reply she is giving
-        self._early_judge = None  # (draft, task): whether it is for her, asked before she has it all
         self._turn_company = OrderedDict()  # turn_id -> who was there, for the talk restored later
         self._restored_company = None
         self._asked_quiet_at = None  # monotonic time of the last “退下/闭嘴”
@@ -631,6 +630,7 @@ class RealtimeRobot:
         self.decision = None  # DashScope decision model: the fallback when d3 is down
         self.d3 = None  # D3Route: self-hosted d3 answers first while it is up
         self.addressee_judge = None  # LLM judge for "is this for her?"; decision model if None
+        self._early_judge = None  # (item_id, draft, task): asked before the final transcript is in
         self.addressee_enabled = False
         self.auto_expression_enabled = False
         self.expression_threshold = .55
@@ -679,7 +679,7 @@ class RealtimeRobot:
         self._lifecycle = asyncio.Lock()
         self.last_provider_stopped_ms = None
         self._last_provider_stopped_t = None
-        self._asr_draft = ""  # latest text+stash, only for the turn_invalid log
+        self._asr_draft = ""  # latest text+stash: the turn_invalid log and the early judge
         self._last_conversation_activity_t = time.monotonic()
         self._last_user_turn_at = None  # monotonic, not a wall clock or last external event
         self._last_user_turn_identity = None
@@ -3388,6 +3388,22 @@ class RealtimeRobot:
         since = self._silent_since_reply()
         return since is not None and since <= RECENT_REPLY_SECONDS
 
+    def _judge_early(self, text, item_id):
+        """Asked on the draft, before the final transcript is in, so that the better but slower judge
+        (12-25) does not make her wait: as she starts to think, or at the latest as the turn ends."""
+        early = self._early_judge
+        if early is not None and early[0] == item_id and same_words(early[1], text):
+            return
+        self._early_judge = None
+        if (self.addressee_judge is None or self._addressee_judge()[0] != "llm"
+                or not self._addressee_check_needed({"transcript": text, "item_id": item_id})):
+            return
+        prompt = addressee_prompt(self._addressee_state_for(text), followup=self._awaits_answer())
+        task = self._background(self.addressee_judge.judge(*prompt), "early-judge")
+        if task is not None:
+            task.add_done_callback(lambda done: done.cancelled() or done.exception())
+            self._early_judge = (item_id, text, task)
+
     async def _decide_addressee(self, text, item_id):
         """robot / not_robot for one utterance, logged. An outage never silences her."""
         started = time.perf_counter()
@@ -3400,7 +3416,7 @@ class RealtimeRobot:
             early, self._early_judge = self._early_judge, None
             try:
                 to, confidence = await (
-                    early[1] if early is not None and same_words(early[0], text)
+                    early[2] if early is not None and early[0] == item_id and same_words(early[1], text)
                     else self.addressee_judge.judge(*addressee_prompt(state, followup=waiting)))
                 answer = {"choice": to, "confidence": confidence}
                 verdict = "robot" if to == "robot" else "not_robot"
@@ -3431,8 +3447,8 @@ class RealtimeRobot:
                     self.d3.failed(error)  # the next utterance goes to DashScope
                 verdict = "robot"  # an outage must not silence the robot
             # Unclear counts as an answer only right after the robot asked something.
-            answering = (self._last_reply_t is not None
-                         and time.monotonic() - self._last_reply_t <= RECENT_REPLY_SECONDS
+            since = self._silent_since_reply()
+            answering = (since is not None and since <= RECENT_REPLY_SECONDS
                          and self._last_reply_text.rstrip().endswith(("？", "?")))
             final = verdict if verdict != "unclear" else ("robot" if answering else "not_robot")
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
@@ -3628,14 +3644,7 @@ class RealtimeRobot:
 
     def on_draft(self, text, item_id):
         """She is already thinking; whether the words are for her is asked now too."""
-        self._early_judge = None
-        if (self.addressee_judge is None or self._addressee_judge()[0] != "llm"
-                or not self._addressee_check_needed({"transcript": text, "item_id": item_id})):
-            return
-        prompt = addressee_prompt(self._addressee_state_for(text), followup=self._awaits_answer())
-        task = self._background(self.addressee_judge.judge(*prompt), "early-judge")
-        task.add_done_callback(lambda done: done.cancelled() or done.exception())
-        self._early_judge = (text, task)
+        self._judge_early(text, item_id)
 
     def on_early_thought(self, thought, item_id):
         """She has a reaction before the other person has quite finished: her face may show it."""
@@ -6159,6 +6168,7 @@ class RealtimeRobot:
             else:
                 self.last_provider_stopped_ms = time.time_ns() // 1_000_000
                 self._last_provider_stopped_t = time.monotonic()
+                self._judge_early(self._asr_draft, event.get("item_id"))
             self.publish("speech.stopped", invalid=invalid, item_id=event.get("item_id"))
             if self.motions is not None and not invalid:
                 self.motions.on_speech_stopped(self.robot.config.robot_id, self)
@@ -6327,6 +6337,7 @@ class RealtimeRobot:
                 # The provider answers no item it dropped, and without a wake word it is right: on site
                 # 194 such lines, side talk even in the 21 just after her answer (12-25). A turn opened
                 # here waited for a reply that never came: 19 of 42 hung for a minute.
+                self.transcript, self.pending_audio_item_id = "", None
                 self._remember_background(heard)
                 self.publish("transcript.ambient", text=heard, item_id=event.get("item_id"),
                              reason="turn_invalid")

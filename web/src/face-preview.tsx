@@ -19,6 +19,7 @@ import {headPoseToProtocolDeg} from './actuator-protocol';
 import {createWorkbenchServoPublisher,servoMonitorUrl} from './servo-bridge';
 import {subscribeRoom,type RoomState} from './face-room';
 import {CoExpression,parseFaceUser,parseVisionFace,type CoExpressionReadout} from './face-coexpression';
+import {boxText,CoordMeter,parseFaceBox} from './face-coord';
 import {auditionCursor,AuditionJaw,liveAudition} from './audition-cursor';
 import {readHeadMotion,type HeadMotion} from './face-motion';
 import {CURATED_MOTIONS,getPoolMotion,MOTION_POOL_LABELS,type MotionPoolKey,
@@ -33,12 +34,12 @@ const INTERRUPT_RELEASE_S=0.045;
 // 语音的开口、闭唇、元音与视线保持原值，夸张程度只调情绪和姿态。
 const KEEP_GAIN=new Set(ARKIT_NAMES.map((name,i)=>/^(eyeBlink|eyeLook|jaw|mouth(?!Smile|Frown|Dimple))/.test(name)?i:-1));
 const CORE_CHANNELS=['sam','voice','main'] as const;
-const SUB_CHANNELS=['sam','voice','main','visualdata','visualllm'] as const;
+const SUB_CHANNELS=['sam','voice','main','visualdata','visualllm','facecoord'] as const;
 const CAMERA_PRESETS:{id:CameraPreset;label:string}[]=[
   {id:'closeup',label:'特写'},{id:'half',label:'半身'},{id:'full',label:'全身'},
 ];
 const CHANNEL_LABELS:Record<string,string>={
-  sam:'表情帧',voice:'播放进度',main:'动作',visualdata:'感知传感',visualllm:'视觉观察',
+  sam:'表情帧',voice:'播放进度',main:'动作',visualdata:'感知传感',visualllm:'视觉观察',facecoord:'人脸坐标',
 };
 const SIM_PERCEPTION_BUTTONS:{id:SimPerceptionEvent;label:string}[]=[
   {id:'wave',label:'挥手打招呼'},{id:'touch_head',label:'轻摸头'},{id:'radar_close',label:'有人凑近'},
@@ -54,7 +55,8 @@ type View={speaking:boolean;source:string|null;frames:number;late:number;latency
   mode:ControlMode;servos:number[];activeModel:string[];alive:PerceptionSnapshot;
   previewLabel:string|null;previewKind:ExpressionLayer['previewKind'];poolLabel:string|null;
   top:{name:string;value:number}[];command:{label:string;from:string;at:number}|null;
-  emotion:Record<string,number>|null;semanticMood:string|null;semanticSounds:string[];social:CoExpressionReadout};
+  emotion:Record<string,number>|null;semanticMood:string|null;semanticSounds:string[];social:CoExpressionReadout;
+  coord:ReturnType<CoordMeter['read']>};
 type ActionTab='general'|ModelActionGroup;
 
 /** 视觉旁路看到的对方表情和她的回应，例：对方笑 42%（预判 60%）· 一起笑 · 0.8 米。 */
@@ -177,7 +179,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     servoFrame:Float32Array;neckDeg:{yawDeg:number;pitchDeg:number;rollDeg:number};
     activeMood:string|null;activeSounds:string[];
     lastMoodBeatKey:string|null;lastMoodBeatAt:number;speaking:boolean;source:string|null;
-    social:CoExpression;inhaledKey:string|null}|null>(null);
+    social:CoExpression;coord:CoordMeter;inhaledKey:string|null}|null>(null);
   if(!core.current){
     const startSec=performance.now()/1000;
     core.current={timeline:new FaceTimeline(),clock:new PlaybackClock(),
@@ -185,7 +187,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       alive:new AliveEngine(startSec),rooms:{},health:null,command:null,shown:new Float32Array(ARKIT_COUNT),
       servoFrame:new Float32Array(SERVO_COUNT),neckDeg:{yawDeg:0,pitchDeg:0,rollDeg:0},
       activeMood:null,activeSounds:[],lastMoodBeatKey:null,lastMoodBeatAt:-Infinity,speaking:false,source:null,
-      social:new CoExpression(),inhaledKey:null};
+      social:new CoExpression(),coord:new CoordMeter(),inhaledKey:null};
   }
 
   useEffect(()=>{
@@ -431,6 +433,10 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
             if(clip)trigger(clip,'对话动作 '+script,'cloud');
           }
         }
+        if(channel==='facecoord'){
+          const box=parseFaceBox(message);
+          if(box!==undefined)state.coord.note(box,message,now);
+        }
         if(channel==='visualdata'){
           // 视觉端直接给出人脸表情字段时（和 face_user 同名），共情回应直接用，不必再开旁路。
           const face=parseVisionFace(message,now/1000);
@@ -442,7 +448,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         state.rooms={...state.rooms,[channel]:roomState};
       }));
     return ()=>{for(const subscription of subscriptions)subscription.close();};
-  },[roomId,robotId,urls?.sam,urls?.voice,urls?.main,urls?.visualdata,urls?.visualllm]);
+  },[roomId,robotId,urls?.sam,urls?.voice,urls?.main,urls?.visualdata,urls?.visualllm,urls?.facecoord]);
 
   useEffect(()=>{
     const timer=window.setInterval(()=>{
@@ -460,7 +466,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         }),
         top,command:state.command,emotion:state.speaking&&state.source!=='audition_jaw'?state.timeline.emotion:null,
         semanticMood:state.activeMood,semanticSounds:state.activeSounds,
-        social:state.social.readout(performance.now()/1000)});
+        social:state.social.readout(performance.now()/1000),coord:state.coord.read(performance.now())});
     },200);
     return ()=>window.clearInterval(timer);
   },[]);
@@ -476,6 +482,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     fx:modelActions.filter(item=>item.group==='fx'),
   };
   const credit=modelCredit(local.model);
+  const coord=view?.coord;
   const servos=view?.servos??[];
   const mode=view?.mode??(idlePatrol?'patrol':'idle');
   const attention=view?.alive.attention??'rest';
@@ -646,6 +653,13 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
             onClick={()=>trigger('look_center','感知模拟')}>回正 3 秒</button>
         </div>
       </div>
+      {coord&&<div className="face-coord">
+        <svg viewBox={`0 0 100 ${100*(coord.box?.ratio??0.5625)}`} role="img" aria-label="收到的人脸框，左右按你面对屏幕时看到的画">
+          {coord.box&&<rect x={100*(1-coord.box.x-coord.box.w/2)} y={100*coord.box.ratio*(coord.box.y-coord.box.h/2)}
+            width={100*coord.box.w} height={100*coord.box.ratio*coord.box.h} rx="1.5"/>}
+        </svg>
+        <span>收到的人脸框<br/>{coord.box?boxText(coord.box):'没看见脸'}</span>
+      </div>}
       <div className="face-focus-title face-bc">
         <label><input type="checkbox" checked={maai} disabled={!perceptionOn}
           onChange={event=>setMaai(event.target.checked)}/>MaAI 中文倾听</label>
@@ -683,6 +697,10 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       <span className={'face-pill tone-'+(mode==='speaking'||mode==='cloud'||mode==='reflex'?'good':mode==='social_gaze'||mode==='patrol'?'warn':'neutral')}
         title="当前脖子与眼神的控制权来源（手动 > 云端 > 说话 > 感知反射 > 社交注视 > 待机巡视）">
         控制：{CONTROL_MODE_LABELS[mode]}</span>
+      {coord&&<span className={'face-pill tone-'+(coord.box?'good':'warn')} role="status"
+        title={`${urls?.facecoord?.split('/').pop()}：每秒收到 ${coord.fps} 次`+
+          (coord.delayMs===null?'':`，从拍到到收到 ${coord.delayMs} 毫秒`)}>
+        人脸坐标 {coord.box?boxText(coord.box):'没看见脸'} · 每秒 {coord.fps} 次</span>}
       {view?.poolLabel&&<span className="face-pill tone-good" title="当前由 Reachy Mini 动作池驱动的随机头动">
         头动 · {view.poolLabel}</span>}
       {view&&view.frames>0&&<span className="face-pill" title="这一句收到的表情帧；晚到 = 到达时这几帧的声音已经播过">

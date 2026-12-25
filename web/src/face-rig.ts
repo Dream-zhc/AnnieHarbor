@@ -26,6 +26,7 @@ export type ExternalAliveDirective={
   wakeAge?:number;
   idleMood?:AliveDirective['idleMood'];
   response?:AliveDirective['response'];
+  distance?:number|null;
   reducedMotion?:boolean;
 };
 /** 神态风格。写实克制学首形 Origin F1：嘴型收一点、句间换气垂眸、句尾留一点笑意、头动小而慢。 */
@@ -421,7 +422,8 @@ export class ExpressionLayer{
   private attention=new FaceAttention();
   private breath=0;
   get breathLift(){return this.breath;}
-  private seen={yaw:0,pitch:0};
+  private seen={yaw:0,pitch:0};           // 眼睛此刻认准的方向
+  private aim={yaw:0,pitch:0,vYaw:0,vPitch:0};  // 目标上一帧在哪、正以多快在移动
   private returningUntil=0;
   private relaxedLid=0;
   private patrolStart=0;
@@ -734,11 +736,20 @@ export class ExpressionLayer{
       this.gaze.tx=this.gaze.ty=0;
     }
     if(directedTarget){
-      // 人脸检测框每次会抖一两个像素（约 ±1°）：眼睛不跟着抖。目标变化超过约 3° 才跳过去（眼跳），
-      // 小的漂移慢慢跟上（平滑追随）；真走动时是「慢慢跟 + 偶尔补一跳」，和人看移动的人一样。
-      const driftYaw=directedTarget.yaw-this.seen.yaw,driftPitch=directedTarget.pitch-this.seen.pitch;
-      if(!this.attention.tracking||Math.hypot(driftYaw,driftPitch)>0.05){this.seen.yaw=directedTarget.yaw;this.seen.pitch=directedTarget.pitch;}
-      else{const follow=1-Math.exp(-dt/0.6);this.seen.yaw+=driftYaw*follow;this.seen.pitch+=driftPitch*follow;}
+      // 人脸检测框每次会抖一两个像素（约 ±1°）：对方没动时眼睛不跟着抖，慢慢修正。对方在走动就跟紧（平滑追随），
+      // 不然是一格一格地追，还慢半拍。一下变了超过约 3° 才跳过去（眼跳）。
+      const {yaw,pitch}=directedTarget,aim=this.aim;
+      const stepYaw=yaw-aim.yaw,stepPitch=pitch-aim.pitch;
+      const moving=this.attention.tracking&&dt>0&&Math.hypot(stepYaw,stepPitch)<=0.05?1/dt:0;
+      const settle=1-Math.exp(-dt/0.15);
+      aim.vYaw+=(stepYaw*moving-aim.vYaw)*settle;aim.vPitch+=(stepPitch*moving-aim.vPitch)*settle;
+      aim.yaw=yaw;aim.pitch=pitch;
+      const driftYaw=yaw-this.seen.yaw,driftPitch=pitch-this.seen.pitch;
+      if(!this.attention.tracking||Math.hypot(driftYaw,driftPitch)>0.05){this.seen.yaw=yaw;this.seen.pitch=pitch;}
+      else{
+        const follow=1-Math.exp(-dt/0.6*(1+Math.hypot(aim.vYaw,aim.vPitch)/0.02));
+        this.seen.yaw+=driftYaw*follow;this.seen.pitch+=driftPitch*follow;
+      }
       baseYaw=this.seen.yaw;
       basePitch=this.seen.pitch-(attentive?waking*0.16*posture:0);
       baseRoll=directedTarget.roll*posture;
@@ -891,7 +902,7 @@ export class ExpressionLayer{
     const eyeY=this.gaze.y*motion+stabilize*this.vor.pitch.pos;
     addGaze(out,eyeX,eyeY);
     // 两眼会聚：看着近处的人时两眼略向内（0.5 米约 0.09，1 米约 0.045），没人时近乎平行。
-    const near=social?.distance??(directedTarget||speaking?0.9:null);
+    const near=social?.distance??directive?.distance??(directedTarget||speaking?0.9:null);
     const vergeGoal=near?Math.min(0.1,0.045/Math.max(0.3,near)):0.012;
     this.verge+=(vergeGoal-this.verge)*(1-Math.exp(-dt/0.35));
     out[ARKIT_INDEX.eyeLookInLeft]+=this.verge*motion;

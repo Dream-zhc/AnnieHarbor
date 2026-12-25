@@ -2,6 +2,7 @@
 // 感知（Room 视觉/听觉/触摸/靠近/气味） -> 共享状态（带 TTL 衰减） -> 优先级仲裁 -> 动作/注视目标。
 // 感知层只向状态写入事实，不直接操作骨骼或舵机；说话、云端指令与手动按钮始终优先。
 import {anniePodPhase,stalePlayback,type AnniePodPhase,type AnniePodReadout} from './annie-pod-state.ts';
+import {atEdge,boxDirection,boxDistance,knownName,parseFaceBox} from './face-coord.ts';
 
 export type AliveLayer='manual'|'cloud'|'speaking'|'reflex'|'social_gaze'|'patrol'|'idle';
 export const ATTENTION_LABELS={
@@ -15,7 +16,9 @@ export type SimPerceptionEvent=
   |'person_left'|'person_center'|'person_right'|'passer'|'sound'|'wave'|'touch_head'|'radar_close'|'gas'|'wake'|'user_speaking'|'clear';
 
 export type PerceptionFact=
-  |{kind:'vision';people:number;label:string;known:boolean;yaw:number;pitch:number;expression?:string;wave?:boolean;subject?:string;hasDirection?:boolean}
+  |{kind:'vision';people:number;label:string;known:boolean;yaw:number;pitch:number;expression?:string;wave?:boolean;subject?:string;hasDirection?:boolean;
+    /** 只有逐帧的人脸坐标带：对方多远、是不是贴着画面边；null 是这一帧没看见脸。 */
+    coord?:{distance:number;edge:boolean}|null}
   |{kind:'wave'}
   |{kind:'touch';level:number;part?:string}
   |{kind:'radar';close:boolean}
@@ -69,11 +72,17 @@ export type AliveDirective={
   moodHint:string|null;
   energy:number;
   summary:string;
+  /** 逐帧坐标估出的距离（米），两眼按它会聚；没有就是 null。 */
+  distance?:number|null;
 };
 
 const FACE_HOLD_S=10.0;        // reachy_alive: hold social gaze for 10 s in silence
 const FACE_SPEAK_HOLD_S=16.0;  // extended while user is speaking
 const LOST_FACE_GRACE_S=0.55; // 躲开一帧、转脸或遮挡时，先守住原视线
+const EXACT_FRESH_S=1.5;      // 逐帧坐标还新鲜时，方位只听它的
+const EXACT_GAP_S=0.6;        // 逐帧坐标断了这么久就是没看见脸：有的设备没脸时干脆不发
+// 从画面边上不见的是走了；在画面中间不见，多半是转过脸、低头或挡了一下，多等一会儿再收回目光。
+const EXACT_LOST_S={edge:0.6,rest:2.5,engaged:5};
 const SETTLE_S=0.9;
 const READOUT_TTL_S=3.5;
 const REFLEX_COOLDOWN_S=3.0;
@@ -158,6 +167,11 @@ export function parseRoomPerception(channel:string,message:unknown,previousSubje
     }
   }
   if(subKind==='face'){
+    const box=parseFaceBox(m);
+    if(box)return {kind:'vision',people:1,label:box.name||'面前的朋友',known:Boolean(box.name),
+      ...boxDirection(box),coord:{distance:boxDistance(box),edge:atEdge(box)}};
+    if(box===null)return {kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0,coord:null};
+    if(typeof m.detected==='boolean')return null;  // 是坐标消息，但数值不对：跳过这一帧，不当成人走了
     const tracks=Array.isArray(m.tracks)?m.tracks.filter(t=>t&&typeof t==='object') as Record<string,unknown>[]:
       (m.face&&typeof m.face==='object'?[m.face as Record<string,unknown>]:[]);
     if(!tracks.length)return {kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0};
@@ -166,9 +180,9 @@ export function parseRoomPerception(channel:string,message:unknown,previousSubje
     const cy=typeof first.y==='number'?first.y:typeof first.cy==='number'?first.cy:0.5;
     const yaw=clamp((0.5-cx)*0.68,-0.38,0.38);
     const pitch=clamp((cy-0.5)*0.34,-0.16,0.16);
-    const name=typeof first.name==='string'&&first.name.trim()?first.name.trim():'面前的朋友';
+    const name=knownName(first.name);
     return {
-      kind:'vision',people:tracks.length,label:name,known:name!=='unknown'&&name!=='面前的朋友',
+      kind:'vision',people:tracks.length,label:name||'面前的朋友',known:Boolean(name),
       yaw,pitch,expression:typeof first.expression==='string'?first.expression:undefined,
     };
   }
@@ -201,6 +215,11 @@ export class AliveEngine{
   private faceSeenAt=-Infinity;
   private faceUntil=-Infinity;
   private faceLostAt=-Infinity;
+  private exact=false;      // 现在看着的方位来自逐帧坐标
+  private exactAt=-Infinity;
+  private exactEdge=false;
+  private distance=0;
+  private near:number|null=null;
   private faceExpression:string|undefined=undefined;
   private userSpeaking=false;
   private roomSpeechUntil=-Infinity;
@@ -331,7 +350,9 @@ export class AliveEngine{
   }
 
   private hasFace(now:number){
-    return now<=this.faceUntil&&(this.peopleCount>0||now-this.faceLostAt<LOST_FACE_GRACE_S);
+    const grace=!this.exact?LOST_FACE_GRACE_S:this.exactEdge?EXACT_LOST_S.edge:
+      this.attention==='rest'?EXACT_LOST_S.rest:EXACT_LOST_S.engaged;
+    return now<=this.faceUntil&&(this.peopleCount>0||now-this.faceLostAt<grace);
   }
 
   // 模型只提供倾听回应的时机。过期、串房、乱序、跨轮的候选都不补做。
@@ -373,6 +394,18 @@ export class AliveEngine{
   observe(fact:PerceptionFact,nowSec:number){
     if(fact.kind==='wave'){this.wave(nowSec);return;}
     if(fact.kind==='vision'){
+      const live=this.exact&&nowSec-this.exactAt<EXACT_FRESH_S;
+      if(fact.coord){
+        const near=fact.coord.distance;
+        this.distance=live?this.distance+(near-this.distance)*(1-Math.exp((this.exactAt-nowSec)/0.4)):near;
+        this.exact=true;this.exactAt=nowSec;this.exactEdge=fact.coord.edge;
+        // 坐标只知道有张脸；别的来源认出过是谁，就还是那个人。
+        if(!fact.known&&this.faceKnown&&this.hasFace(nowSec))fact={...fact,label:this.faceLabel,known:true};
+      }else if(fact.coord===undefined&&live){
+        // 文字方位（「偏左」）一秒才来一次，还慢一拍，混着用眼睛会来回跳：坐标新鲜时只借它认出的名字。
+        if(!fact.people)return;
+        fact={...fact,yaw:this.faceYaw,pitch:this.facePitch,hasDirection:true};
+      }else if(fact.coord===undefined&&fact.people)this.exact=false;
       const arrived=!this.hasFace(nowSec)||Boolean(this.subject&&fact.subject&&this.subject!==fact.subject);
       if(this.peopleCount>0&&fact.people===0)this.faceLostAt=nowSec;
       this.peopleCount=fact.people;
@@ -459,7 +492,7 @@ export class AliveEngine{
       this.simulatedSpeech=false;this.simulatedWakeUntil=-Infinity;this.roomSpeechUntil=-Infinity;
       this.lastEngagedAt=-Infinity;this.wakeAt=-Infinity;
       this.userSpeaking=false;this.reflex=null;this.wasWaving=false;this.lastTouchAt=-Infinity;this.radarCloseAt=-Infinity;
-      this.lastGasAt=-Infinity;this.lastReflexAt=-Infinity;
+      this.lastGasAt=-Infinity;this.lastReflexAt=-Infinity;this.exact=false;this.exactAt=-Infinity;
       return;
     }
     if(event==='passer'){this.passerAt=nowSec;return;}
@@ -501,6 +534,7 @@ export class AliveEngine{
     // 消耗一次。哪怕这一帧被触摸、指令、打断或播放占用，也不能稍后再做。
     const candidate=this.bcCue;
     this.bcCue=null;
+    if(this.exact&&this.peopleCount>0&&nowSec-this.exactAt>EXACT_GAP_S){this.peopleCount=0;this.faceLostAt=this.exactAt;}
     const focus=this.attention;
     const engaged=focus!=='rest';
     if(!engaged)this.faceUntil=this.faceSeenAt+FACE_HOLD_S;
@@ -510,6 +544,7 @@ export class AliveEngine{
     if(preview===null&&this.previewYaw!==null)this.lastInteractionAt=nowSec;
     this.previewYaw=preview;
     const faceFresh=options.perceptionEnabled&&(preview!==null||this.hasFace(nowSec));
+    this.near=faceFresh&&preview===null&&this.exact?this.distance:null;
     const yaw=preview??(nowSec-this.lastDirectionAt<=(engaged?FACE_SPEAK_HOLD_S:FACE_HOLD_S)?this.faceYaw:0);
     const pitch=preview===null?this.facePitch:0;
     const age=nowSec-this.attentionAt;
@@ -674,7 +709,7 @@ export class AliveEngine{
     this.lastSummary=summary;
     const r=layer==='reflex'?this.reflex:null;
     const response=r?{kind:r.kind,age:this.lastStepAt-r.startedAt}:this.response;
-    return {layer,gazeTarget,triggerClip,moodHint,energy:this.energy,summary,idleMood:this.idleMood,response,
+    return {layer,gazeTarget,triggerClip,moodHint,energy:this.energy,summary,idleMood:this.idleMood,response,distance:this.near,
       attention:this.attention,attentionAge:this.lastStepAt-this.attentionAt,wakeAge:this.lastStepAt-this.wakeAt};
   }
 }

@@ -261,6 +261,15 @@
   color: #8ce7d5;
 }
 :root[data-theme="light"] .face-alive :is(.face-focus-angle, .face-sim-btn[aria-pressed="true"]) { color: #006154; }
+.face-coord { display: flex; align-items: center; gap: 10px; color: var(--text-sub); }
+.face-coord svg {
+  flex: 0 0 96px;
+  width: 96px;
+  border: 1px solid var(--border-card);
+  border-radius: 6px;
+  background: rgba(127, 140, 160, 0.12);
+}
+.face-coord rect { fill: none; stroke: var(--accent-good); stroke-width: 1.6; }
 .face-alive-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

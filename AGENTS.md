@@ -15,6 +15,7 @@
 - 语种/方言识别用独立Windows旁路`sidecars/annie-dialect-lid`（FireRedLID，start_win.bat一键安装启动）：听各Room `reb_mic`，结果`language_id`/`language_id_health`发同Room `reb_sam`；主脑只订阅显示（工作台“语种”）和记日志，暂不驱动方言跟随。
 - 表情预览（实验分支`test/audio2face`）用独立Windows旁路`sidecars/annie-face`（默认NVIDIA Audio2Face-3D Claire v2.3.1 + Audio2Emotion v2.2，经`a2f-bridge.exe`；LAM-A2E备选；start_win.bat一键安装启动，部署在`D:\python\zhc\annie-face`）：只读`reb_tts`，`face_frames`/`face_stop`/`face_health`发同Room `reb_sam`；工作台“表情预览”只读订阅`reb_sam`/`reb_voice`/`reb_main`驱动白模或本机选择文件夹读取的MMD模型（不入库不上传），真机嘴型仍归tts_viseme。
 - 对方表情旁路`sidecars/annie-user-face`（可选，MediaPipe Face Landmarker；`start.sh --robot <id>`）：只读同Room `reb_vision`画面，`face_user`（对方脸框、微笑/眉/头姿）发同Room `reb_sam`；工作台表情预览据此做共情回应与眼睛会聚，不存图不上传、不控硬件；视觉端在`vision.perception`人脸track里带同名字段时工作台直接用，旁路可停。
+- 人脸坐标：嵌入式逐帧发到各Room `reb_anniefacecoord_v1`（`config/rooms.toml` 的 `facecoord`），只有网页表情预览订阅，`web/src/face-coord.ts`换算成朝向；坐标新鲜时方位只听它的，丢脸规则在`face-perception.ts`。协议与待确认项见`docs/规范/人脸坐标协议.md`；没有嵌入式时用`uv run scripts/模拟人脸坐标.py`拿本机摄像头顶替。
 - 用户已确认：一机器人一独立Room，一个Room只归属一个机器人；A→roomv2、B→roomv3；各Room完整保留`main/tts/mic/visualdata/vision/sam`六通道且只有一路连续PCM输入。本期不做同房间多机器人/多音源分流；Phase 2只启用mic也不得删除其它五通道。不猜from/conversation_id为设备目标。
 - 旧`tests/html/`临时验收页、后端挂载和网页旧入口已按用户确认清理，不重建。用户后续统一测试只在现有`web/` React工作台进行，失败/待验状态如实记录；不新增独立验收前端。
 - 当前回归：`uv run --locked pytest -q`、`npm --prefix web test`、`uv lock --check`、`uv run --locked ruff check apps packages tests`；启动验收必须额外真实执行`sh start.sh`/空闲端口HTTP。

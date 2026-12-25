@@ -170,3 +170,14 @@ semantic_emotion = true
 # maai/<日期>/<机器人>-used.jsonl（每个时机她点了头、抬了眉，还是没做、为什么）。只有数字，没有声音和文字。
 # 已手动运行 sidecars/annie-maai/start.sh 时不会重复启动。.env 的 ANNIE_MAAI_ENABLED=0/1 覆盖本项。
 enabled = true
+
+[lookup]
+# 展厅知识卡本地检索（0ms，不调云端）+ 联网双速后台查证（快窗口 1.2s 内直答，超时先应一句后台查完主动回报）。
+# .env 的 ANNIE_LOOKUP_ENABLED / ANNIE_WEB_SEARCH_ENABLED（0/1）可覆盖。
+enabled = true
+web_search_enabled = true
+fast_window_ms = 1200
+max_steps = 2
+max_seconds = 18.0
+max_running = 2
+result_ttl_ms = 60000

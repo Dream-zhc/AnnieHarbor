@@ -59,6 +59,7 @@ def session_update(instructions: str, history_turns: int = 20, *,
                    speaker_volume: bool = False,
                    look: bool = False,
                    my_day: bool = False,
+                   lookup: bool = False,
                    persona_labels: tuple[str, ...] = (),
                    action_descriptions: dict[str, str] | None = None,
                    hotwords: dict[str, int] | None = None) -> dict:
@@ -266,6 +267,43 @@ def session_update(instructions: str, history_turns: int = 20, *,
                         "type": "string", "enum": ["喜", "怒", "哀", "乐", "中"],
                     }},
                     "required": ["expression"],
+                },
+            },
+        })
+    if lookup:
+        session["tools"].append({
+            "type": "function",
+            "function": {
+                "name": "look_up",
+                "description": (
+                    "Look up exhibition booth knowledge cards (instant, local) or live web facts "
+                    "(latest news, scores, stocks, releases, public facts you are not sure about). "
+                    "Use ONLY when the CURRENT user asks about booth exhibits/rules/features or "
+                    "up-to-date/external facts; keep weather on get_weather and personal memories on "
+                    "recall_memory. Never put user private details in query. If it returns "
+                    "status=found, answer naturally in character without reading URLs and optionally "
+                    "ask one short natural follow-up question. If it returns "
+                    "status=searching_in_background, briefly tell the user you are looking it up "
+                    "and will let them know as soon as it comes back, then keep chatting normally "
+                    "without guessing the answer."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 120,
+                            "description": "Concise search query or booth topic, no private user info",
+                        },
+                        "intent": {
+                            "type": "string",
+                            "enum": ["auto", "exhibition", "realtime_web"],
+                            "description": "exhibition for booth/robot cards, realtime_web for live news/web facts, else auto",
+                        },
+                    },
+                    "required": ["query"],
+                    "additionalProperties": False,
                 },
             },
         })

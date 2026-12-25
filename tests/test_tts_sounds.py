@@ -32,7 +32,7 @@ def test_documented_sound_tags_become_marks_even_split_across_deltas():
 def test_theatrical_tags_are_dropped_other_brackets_stay_and_caps_hold():
     text, used = marked("[like dracula]好呀[不是标签]，[sighing][gasp][snorts][laughing]走吧[sneezes]")
     assert used == ["sighing", "gasp", "snorts"]  # the fourth sound is over the limit
-    assert without_sounds(text) == "好呀[不是标签]，走吧[sneezes]"  # undocumented: plain text
+    assert without_sounds(text) == "好呀[不是标签]，走吧"  # undocumented: plain text  # an unknown tag may swallow the sentence
     text, used = marked("[curious]你拿的啥？[excited]快给我看！[sad]不给就算了。")
     assert used == ["curious", "excited"]  # at most two emotion tags a reply
     assert sounds_as_tags(text) == "[curious]你拿的啥？[excited]快给我看！不给就算了。"

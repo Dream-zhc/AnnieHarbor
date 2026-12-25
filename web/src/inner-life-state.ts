@@ -23,6 +23,16 @@ export type InnerLife={
     last_appraisal:InnerLifeAppraisal|null};
   motions?:{actions_enabled?:boolean;listening:boolean;speaking:boolean;reactions:boolean;per_reply:number;
     recent:InnerLifeMotion[];stats:{listen:number;speech:number;inner:number;skipped:number;decision_failures:number}}|null;
+  alice?:{
+    active:boolean;model:string|null;affect_valence:number;
+    thoughts:Array<{text:string;at_ms:number;spent:boolean;about?:string|null}>;
+    daily_mind:{day_key:string;ongoing:string[];curiosities:Array<{topic:string;hook:string;spent:boolean}>}|null;
+    echo:{repeated_starters:Array<[string,number]>;recent_count:number};
+    attachment:{person:string;bond:number;scar:number;proactive_missed:number;fact:string|null}|null;
+    tracked_people:number;unanswered_proactive:number;
+    stats:{thoughts_generated:number;thought_failures:number;stale_thoughts_dropped:number;
+      daily_mind_runs:number;daily_mind_failures:number;last_nsv:{key:string;nsv:number;ts_ms:number}|null};
+  }|null;
 };
 
 const KIND_ICON:Record<string,string>={touch:'🤲',smell:'👃',close:'👀',arrival:'👋',met:'🤝',chat:'💬'};
@@ -49,6 +59,12 @@ export type InnerLifeView={
   conversation:string;appraisal:string;summarizer:string;session:string;failures:string;
   partner:string;threads:string[];impression:string;lately:string;thought:string;
   motions:string;motionLines:string[];
+  aliceThoughts:Array<{time:string;text:string}>;
+  aliceOngoing:string[];
+  aliceCuriosities:Array<{topic:string;hook:string;spent:boolean}>;
+  aliceEcho:string;
+  aliceAttachment:string;
+  aliceMeta:string;
 };
 
 function thoughtLabel(status:string){
@@ -61,7 +77,8 @@ export function innerLifeView(data:InnerLife|null,status:string):InnerLifeView{
     energyPct:null,valencePct:null,valenceText:'—',partnerName:'',talk:'—',latelyText:'—',latelyDay:'',
     day:[],conversation:'—',appraisal:'—',
     summarizer:'—',session:'—',failures:'',partner:'—',threads:[],impression:'—',lately:'—',
-    thought:'—',motions:'—',motionLines:[]};
+    thought:'—',motions:'—',motionLines:[],
+    aliceThoughts:[],aliceOngoing:[],aliceCuriosities:[],aliceEcho:'',aliceAttachment:'',aliceMeta:'—'};
   if(!data)return {...empty,badge:status,ready:false};
   const motionsOff=!data.motions;
   const motions=motionsOff?'未启用：config/runtime_defaults.toml [motions] 或 ANNIE_INTERACTION_MOTIONS_ENABLED':
@@ -86,6 +103,23 @@ export function innerLifeView(data:InnerLife|null,status:string):InnerLifeView{
     stats?.write_failures?`写库失败 ${stats.write_failures} 次`:'',
   ].filter(Boolean).join('；');
   const thought=data.thought;
+  const alice=data.alice;
+  const aliceThoughts=(alice?.thoughts??[]).map(item=>({time:beijingTime(item.at_ms),text:item.text}));
+  const aliceOngoing=alice?.daily_mind?.ongoing??[];
+  const aliceCuriosities=alice?.daily_mind?.curiosities??[];
+  const repeated=alice?.echo?.repeated_starters??[];
+  const aliceEcho=repeated.length
+    ?`重复起手提醒：${repeated.map(([s,n])=>`「${s}」${n}次`).join('、')}`
+    :'';
+  const att=alice?.attachment;
+  const aliceAttachment=att
+    ?`${att.person}：亲近 ${Math.round(att.bond*100)}% · 芥蒂 ${Math.round(att.scar*100)}%${att.fact?`（${att.fact}）`:''}`
+    :'';
+  const lastNsv=alice?.stats?.last_nsv;
+  const aliceMeta=alice
+    ?`独白 ${alice.stats.thoughts_generated} 条 · 每日念头 ${alice.stats.daily_mind_runs} 次 · 已沉淀熟人 ${alice.tracked_people} 位`+
+      (lastNsv?` · NSV ${lastNsv.nsv.toFixed(2)}`:'')
+    :'未启用';
   return {
     badge:mood?.label??'—',ready:!!data.started,
     mood:mood?.text??'—',
@@ -120,5 +154,6 @@ export function innerLifeView(data:InnerLife|null,status:string):InnerLifeView{
     thought:thought?thoughtLabel(thought.status)+(thought.intent?`：${thought.intent}`:'')+
       (typeof data.proactive_last_hour==='number'?` · 这一小时已主动说 ${data.proactive_last_hour} 次`:''):'—',
     motions,motionLines,
+    aliceThoughts,aliceOngoing,aliceCuriosities,aliceEcho,aliceAttachment,aliceMeta,
   };
 }

@@ -217,6 +217,27 @@ class MemoryRestore(BaseModel):
     version: int = Field(ge=1)
 
 
+class KnowledgeCardCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    card_id: str | None = Field(default=None, min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=60)
+    category: str = Field(default="问答", min_length=1, max_length=24)
+    keywords: list[str] | str = Field(default_factory=list)
+    facts: str = Field(min_length=1, max_length=400)
+    follow_up: str = Field(default="", max_length=80)
+    enabled: bool = True
+
+
+class KnowledgeCardPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, min_length=1, max_length=60)
+    category: str | None = Field(default=None, min_length=1, max_length=24)
+    keywords: list[str] | str | None = None
+    facts: str | None = Field(default=None, min_length=1, max_length=400)
+    follow_up: str | None = Field(default=None, max_length=80)
+    enabled: bool | None = None
+
+
 def create_app(runtime, dashboard_dir: Path) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app):
@@ -246,6 +267,48 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
     async def health():
         data = runtime.health()
         return JSONResponse(data, status_code=200 if data["ready"] else 503)
+
+    @app.get("/api/preflight")
+    async def preflight():
+        return runtime.demo_preflight()
+
+    @app.get("/api/knowledge-cards")
+    async def knowledge_cards(q: str | None = None):
+        return runtime.knowledge_cards_snapshot(q)
+
+    @app.post("/api/knowledge-cards", status_code=201)
+    async def create_knowledge_card(body: KnowledgeCardCreate):
+        try:
+            return await runtime.create_knowledge_card(body.model_dump(exclude_none=True))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.patch("/api/knowledge-cards/{card_id}")
+    async def update_knowledge_card(card_id: str, body: KnowledgeCardPatch):
+        patch = body.model_dump(exclude_unset=True)
+        if not patch:
+            raise HTTPException(422, "empty knowledge card patch")
+        try:
+            return await runtime.update_knowledge_card(card_id, patch)
+        except KeyError as exc:
+            raise HTTPException(404, "unknown knowledge card") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.delete("/api/knowledge-cards/{card_id}")
+    async def delete_knowledge_card(card_id: str):
+        try:
+            await runtime.delete_knowledge_card(card_id)
+        except KeyError as exc:
+            raise HTTPException(404, "unknown knowledge card") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"deleted": True, "card_id": card_id}
+
+    @app.get("/api/robots/{robot_id}/lookups")
+    async def robot_lookups(robot_id: str):
+        require_robot(robot_id)
+        return runtime.lookup_snapshot(robot_id)
 
     @app.get("/api/robots")
     async def robots():

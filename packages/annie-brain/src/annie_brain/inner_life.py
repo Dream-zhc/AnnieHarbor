@@ -125,6 +125,14 @@ def feel(mood, now_ms, *, valence=0.0, energy=0.0, tone=None, reason=None,
     return replace(mood, **changes)
 
 
+def _reason_fits(mood):
+    """The latest cause explains the mood only when both point the same way. After an insult a
+    friend's arrival read “有点低落（原因：李四来了）”, and she told him so (12-25)."""
+    if mood.tone in {"happy", "moved"}:
+        return mood.valence >= -0.1
+    return mood.tone == "neutral" or mood.valence < 0.28
+
+
 def mood_label(mood, now_ms):
     value = mood.valence
     tone = mood.tone if _fresh(mood, now_ms) else "neutral"
@@ -170,21 +178,21 @@ def mood_text(mood, now_ms, *, with_reason=True):
     mood = settle(mood, now_ms)
     label = mood_label(mood, now_ms)
     cause = ""
-    if with_reason and label != "平静" and _fresh(mood, now_ms) and mood.reason:
+    if with_reason and label != "平静" and _fresh(mood, now_ms) and mood.reason and _reason_fits(mood):
         cause = ("（原因：" + mood.reason + ("" if mood.reason == LONELY_REASON
                                            else "，" + _ago(now_ms, mood.reason_ms)) + "）")
     prefix = "" if label.startswith("心") else "心情"  # “心情不错”, not “心情心情不错”
     return f"{prefix}{label}{cause}；{energy_label(mood.energy)}"
 
 
-# One line per feeling, only while she has it: a generic rule in every prompt
-# cost reply quality (replay 2026-10-27), a specific one only when it applies.
+# Alice minimal-fact style: no scripted "always forgive at once" or acting tutorials.
+# State the feeling plainly; let the active personality decide how to show it.
 TONE_HINTS = {
-    "hurt": "对方道歉或再提这事时，先带点小委屈说出来，再大方原谅，不记仇。",
-    "moved": "心里暖，可以带出来，回应对方的好意。",
+    "hurt": "委屈或芥蒂是真的，不必假装没事或立刻翻篇，按你此刻的脾气自然表现。",
+    "moved": "心里暖，可以自然带出来。",
     "happy": "开心可以带进语气里。",
-    "worried": "你惦记着对方的事，话题合适时关心一句。",
-    "startled": "刚才吓了一跳，可以带点小惊讶，很快恢复。",
+    "worried": "惦记着对方的事，合适时自然流露。",
+    "startled": "刚才吓了一跳，可以带点小惊讶。",
 }
 
 
@@ -197,7 +205,7 @@ def mood_hint(mood, now_ms):
     mood = settle(mood, now_ms)
     label = mood_label(mood, now_ms)
     tired = mood.energy < 0.45
-    tone = mood.tone if _fresh(mood, now_ms) and label != "平静" else None
+    tone = mood.tone if _fresh(mood, now_ms) and label != "平静" and _reason_fits(mood) else None
     if tone == "bored" or mood.reason == LONELY_REASON:
         # Boredom stays inside (the card, her wish to greet someone after a long
         # wait): in the prompt it made replies flat or a stock “今天过得怎么样”
@@ -277,6 +285,21 @@ APPRAISAL_EFFECTS = {
     "bored": (-0.05, "bored", "刚才聊的有点无聊"),
 }
 APPRAISAL_THRESHOLD = 0.4
+
+
+def appraisal_question(style_label: str | None = None) -> dict:
+    """Style-aware mood appraisal question so savage banter is not misread as real hurt."""
+    if not style_label:
+        return APPRAISAL_QUESTION
+    extra = (
+        "注意：当前小安妮正处于「毒舌」互怼风格，对方配合玩梗回怼算开心(happy)或普通(neutral)，"
+        "只有对方真的不耐烦、恶意辱骂、叫她闭嘴滚开或敷衍嫌弃才算hurt。"
+        if style_label == "毒舌" else f"当前小安妮处于「{style_label}」性格。"
+    )
+    return {
+        **APPRAISAL_QUESTION,
+        "instructions": APPRAISAL_QUESTION["instructions"] + extra,
+    }
 
 
 def appraisal_feeling(answer, who=None, *, threshold=APPRAISAL_THRESHOLD):
@@ -519,12 +542,11 @@ def parse_reflection(content, names):
 
 
 def reflection_hint(reflection, who):
-    """Only her impression of the person in front of her; her own line is for her day."""
+    """Only her impression of the person in front of her (Alice objective fact card)."""
     impression = ((reflection or {}).get("people") or {}).get(who) if who else None
     if not impression:
         return ""
-    return (f"\n【你对{who}的印象】{impression}（可能已过时，以对方现在说的为准）。"
-            "TA说起心情或烦心事时，可以问问是不是和这有关。")
+    return f"\n【你对{who}的印象】{impression}（以对方此刻说的为准）。"
 
 
 def my_day(rows, now_ms, who=None, reflection=None):

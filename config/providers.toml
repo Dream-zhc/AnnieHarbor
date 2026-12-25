@@ -11,9 +11,10 @@ chat_completions_url = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/c
 # 只允许同一 wire 协议族：qwen-audio-3.0-realtime-flash / 3.0-realtime-plus / 3.1-realtime-flash / 3.1-realtime-plus。
 # 2026-10-13 实测 3.1-plus：语音首响与 3.0-flash 持平，上下文与工具使用更好；证据见 docs/开发记录/2026-10-13/。
 # 2026-11-20 3.1-plus 额度用完时临时换过 3.1-flash（完整会话与工具调用实测正常），额度恢复后按用户决定改回 plus；
-# 再遇到 Allocated quota exceeded，把下面改成 qwen-audio-3.1-realtime-flash 即可。
+# 2026-12-25 用户决定改用 3.1-flash：同样的指令和对话，三家模型盲评 flash 对 plus 52 比 19，真实对话 35 比 11；
+# 说完到首字 1.63 对 1.64 秒，30 句工具测试都全对。额度用完或连不上时自动换 plus，空闲再试回来。
 [realtime]
-model = "qwen-audio-3.1-realtime-plus"
+model = "qwen-audio-3.1-realtime-flash"
 
 # 即时热词（2026-11-19）：只让输入转写更容易认对这些词（唤醒判断、退下/方言/性格等规则吃的是转写），
 # 不改变实时模型自己听到的内容。普通热词权重 1–5，50 为超级热词（最多 50 个）；人名可按需加。
@@ -48,13 +49,14 @@ model = "qwen-audio-3.1-realtime-plus"
 
 # 决策模型（TypeSafe System One）：判断“是不是对机器人说的”、自发表情。
 # prefer = "d3"：自建 d3-NVFP4 能答就用它（对话对象 + 表情）；未配置、云机未开、预热中或出错时
-#   自动回退阿里：对话对象走 [llm.addressee] qwen-flash，表情走下面的 decision-model-preview。
+#   自动回退阿里：对话对象走 [llm.addressee] qwen-flash，表情走下面的 decision-model。
 # prefer = "dashscope"：只用阿里，不连 d3。
 # 阿里地址含业务空间，只放 .env 的 ANNIE_DECISION_URL；d3 地址与 token 只放 .env 的
 # ANNIE_D3_URL / ANNIE_D3_TOKEN。两者都未配置时对话对象只走 qwen-flash，自发表情不启用。
 [decision]
 prefer = "d3"
-model = "decision-model-preview"
+# 2026-12-25：原名 decision-model-preview 已下线（404 模型不存在），D3 离线时的保底一直没生效。
+model = "decision-model"
 timeout_ms = 1500
 expression_threshold = 0.55
 
@@ -96,6 +98,13 @@ max_concurrent = 1
 [llm.dialogue_state]
 model = "qwen3.8-flash"
 timeout_sec = 4.0
+
+# 联网后台查证（2026-12-12）：复用 DASHSCOPE_API_KEY 的原生联网搜索（enable_search）。
+# 主模型 qwen-flash 实测约 1.9 秒，异常时自动回退 qwen-plus；只在 look_up 本地知识卡未命中时调用。
+[llm.search]
+model = "qwen-flash"
+fallback_model = "qwen-plus"
+timeout_ms = 12000
 
 # 一段对话结束后，把它写成小安妮“今天的经历”里的一句摘要，同时记下/了结待续话题；每晚反思也用它。
 # 不在回复链路上。2026-10-26 实测：qwen-flash 常把“还在准备”误判为已了结（6 次错 5 次），

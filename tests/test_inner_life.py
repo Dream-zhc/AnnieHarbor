@@ -59,7 +59,8 @@ def test_a_gentle_touch_lifts_her_mood_with_the_real_reason_and_then_it_fades():
     assert mood_text(Mood(updated_ms=MORNING), MORNING) == "心情平静；精神很好"
     assert "别编" in hint and "开心可以带进语气里" in hint
     hurt = feel(Mood(updated_ms=MORNING), MORNING, valence=-0.5, tone="hurt", reason="对方说了几句重话")
-    assert "先带点小委屈说出来，再大方原谅" in mood_hint(hurt, MORNING)
+    assert "委屈或芥蒂是真的" in mood_hint(hurt, MORNING)
+    assert "大方原谅" not in mood_hint(hurt, MORNING)
     # Nothing going on: no state block at all (replay 2026-10-27).
     assert mood_hint(Mood(updated_ms=MORNING), MORNING) == ""
     tired = feel(Mood(updated_ms=MORNING), MORNING, energy=-0.5)

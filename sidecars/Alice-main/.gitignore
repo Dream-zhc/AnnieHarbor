@@ -1,0 +1,62 @@
+# Runtime data
+/data/
+runtime/live/
+runtime/eval-artifacts/
+runtime/scenes/
+
+# Prompt snapshot logs (ALICE_PROMPT_LOG=true)
+runtime/prompt-logs/
+
+# Skill 包管理器运行时数据（store + registry）
+runtime/skills/store/
+runtime/skills/registry.json
+
+# Alice home directory (容器内文件中转，运行时数据)
+runtime/home/
+
+# Script generated output (preview-prompt, eval-dump)
+runtime/scripts/preview-dump-*/
+runtime/scripts/preview-prompt-output.md
+runtime/scripts/blind-review-prompt.md
+runtime/eval-dump-*/
+runtime/eval-ablation-*/
+runtime/.eval-cache.json
+
+# Environment
+.env
+.env.*
+!**/.env.example
+
+# Node
+node_modules/
+dist/
+
+# SQLite & sessions
+*.session*
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+services/tagger/models/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Error logs
+*.log
+
+# Database backups (运行时产物)
+runtime/*.db.bak-*
+
+# OS
+.DS_Store
+Thumbs.db

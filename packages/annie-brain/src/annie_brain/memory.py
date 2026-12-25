@@ -18,6 +18,7 @@ from collections import deque
 from contextlib import contextmanager
 from uuid import uuid4
 
+from annie_brain.alice_aliveness import quoted_in_lines
 from annie_brain.memory_consolidate import KINDS, consolidate_request, parse_ops
 from annie_brain.memory_index import (
     DAY_MS,
@@ -182,6 +183,26 @@ def ground_fondness(ops, said):
 
 def is_conversation_episode(row):
     return row["kind"] == "episodes" and row["fact_key"].startswith(CONVERSATION_KEY + "_")
+
+
+def ground_said(ops, user_lines, *, require_all=False):
+    """Alice reflect-people.ts provenance gate: every op with ``said`` (or all when
+    ``require_all`` is True) must literally quote >=2 real chars from the user's lines."""
+    lines = [line for line in user_lines if isinstance(line, str) and line.strip()]
+    checked = []
+    for op in ops:
+        if op.get("ungrounded"):
+            checked.append(op)
+            continue
+        has_said = "said" in op
+        if not has_said and not require_all:
+            checked.append(op)
+            continue
+        if quoted_in_lines(lines, op.get("said")):
+            checked.append(op)
+        else:
+            checked.append({**op, "ungrounded": True, "ungrounded_reason": "unmatched_said"})
+    return checked
 
 
 def safe_consolidated_scope(kind, text):
@@ -839,14 +860,15 @@ class MemoryService:
     async def _consolidate(self, robot, persona, chat, turns, source):
         started = now_ms()
         entry = await self._index(robot, persona)
-        said = "\n".join(user for _created, user, _reply in turns if user)
+        user_lines = [user for _created, user, _reply in turns if user]
+        said = "\n".join(user_lines)
         related = [hit["row"] for hit in await asyncio.to_thread(
             entry["full"].search, said[-2000:], started,
             limit=RELATED_LIMIT, min_score=RELATED_MIN_SCORE,
         )]
         system, user, aliases = consolidate_request(turns, related, started)
         reply = await self.chat.complete(system, user, max_tokens=CONSOLIDATE_TOKENS)
-        ops = ground_fondness(parse_ops(reply, aliases), said)
+        ops = ground_said(ground_fondness(parse_ops(reply, aliases), said), user_lines)
         async with self._locks[robot]:
             results = await self._canonical_write(
                 robot, self._apply, robot, persona, chat, ops, source,

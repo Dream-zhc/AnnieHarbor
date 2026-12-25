@@ -63,6 +63,27 @@ export function InnerLifePanel({view}:{view:InnerLifeView}){
         <span className="inner-chip" title={view.partner}><em>眼前</em>{view.partnerName||'没认出'}</span>
         <span className="inner-chip" title={view.conversation}><em>对话</em>{view.talk}</span>
       </div>
+      {(view.aliceThoughts.length>0||view.aliceOngoing.length>0||view.aliceCuriosities.length>0||view.aliceAttachment||view.aliceEcho)&&
+      <section className="inner-card" aria-label="Alice 活人感内心状态">
+        <header className="inner-card-head">
+          <span>内心念头与好奇</span><small>Alice 旁路</small>
+        </header>
+        {view.aliceAttachment&&<p className="inner-line"><em>双轨关系</em><span>{view.aliceAttachment}</span></p>}
+        {view.aliceThoughts.length>0&&<ol className="inner-timeline">
+          {view.aliceThoughts.map((row,index)=><li key={index}>
+            <time>{row.time}</time>
+            <span className="inner-timeline-icon" aria-hidden="true">💭</span>
+            <span>{row.text}</span>
+          </li>)}
+        </ol>}
+        {view.aliceOngoing.length>0&&<p className="inner-line"><em>这两天在琢磨</em><span>{view.aliceOngoing.join('；')}</span></p>}
+        {view.aliceCuriosities.length>0&&<ul className="inner-threads">
+          {view.aliceCuriosities.map((item,index)=><li key={index}>
+            {item.topic}：{item.hook}{item.spent?'（已聊过）':''}
+          </li>)}
+        </ul>}
+        {view.aliceEcho&&<p className="inner-line"><em>起手镜子</em><span>{view.aliceEcho}</span></p>}
+      </section>}
       <section className="inner-card" aria-label="今天的真实经历">
         <header className="inner-card-head">
           <span>今天的经历</span><small>北京时间{view.day.length?` · ${view.day.length} 件`:''}</small>
@@ -96,6 +117,7 @@ export function InnerLifePanel({view}:{view:InnerLifeView}){
           <dt>上一轮判断</dt><dd>{view.appraisal}</dd>
           <dt>会话同步</dt><dd>{view.session}</dd>
           <dt>对话摘要</dt><dd>{view.summarizer}</dd>
+          <dt>Alice 旁路</dt><dd>{view.aliceMeta}</dd>
         </dl>
         {view.motionLines.length>0&&<ol className="inner-timeline inner-motions">
           {view.motionLines.map((line,index)=><li key={index}>

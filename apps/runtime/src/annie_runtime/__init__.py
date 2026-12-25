@@ -971,8 +971,18 @@ class HarborRuntime:
         ambient_enabled: bool = False,
         inner_life_enabled: bool = False,
         inner_life_summarizer=None,
+        inner_life_alice_chat=None,
         inner_life_close_seconds: float = 120,
         inner_life_keep_days: int = 7,
+        lookup_enabled: bool = False,
+        lookup_cards_path: Path | None = None,
+        lookup_web_search=None,
+        lookup_web_search_enabled: bool = True,
+        lookup_fast_window_ms: int = 1200,
+        lookup_max_steps: int = 2,
+        lookup_max_seconds: float = 18.0,
+        lookup_max_running: int = 2,
+        lookup_result_ttl_ms: int = 60_000,
         motion_options: dict | None = None,
         vision_intent_enabled: bool = False,
         vision_intent_route: str = "cloud",
@@ -1396,9 +1406,28 @@ class HarborRuntime:
 
             self.inner_life = InnerLifeService(
                 self, summarizer=inner_life_summarizer, topics_chat=inner_life_summarizer,
+                alice_chat=inner_life_alice_chat,
                 close_seconds=inner_life_close_seconds, keep_days=inner_life_keep_days)
             for client in self.realtime.values():
                 client.inner_life = self.inner_life
+        # Exhibition knowledge cards (0ms local BM25) + bounded dual-speed background web lookup.
+        self.lookup = None
+        if lookup_enabled:
+            from annie_runtime.lookup import LookupService
+
+            self.lookup = LookupService(
+                self,
+                cards_path=lookup_cards_path,
+                web_search=lookup_web_search,
+                web_search_enabled=lookup_web_search_enabled,
+                fast_window_ms=lookup_fast_window_ms,
+                max_steps=lookup_max_steps,
+                max_seconds=lookup_max_seconds,
+                max_running=lookup_max_running,
+                result_ttl_ms=lookup_result_ttl_ms,
+            )
+            for client in self.realtime.values():
+                client.lookup = self.lookup
         # Her body while awake and talking; idle motion stays with the embedded player.
         self.motions = None
         if motion_options is not None and self.actions is not None:
@@ -2098,6 +2127,8 @@ class HarborRuntime:
         await self.idle.start()
         if self.inner_life is not None:
             await self.inner_life.start()
+        if self.lookup is not None:
+            await self.lookup.start()
         for realtime in self.realtime.values():
             realtime.start()
         if self.decision is not None and self._owns_decision:
@@ -2186,6 +2217,8 @@ class HarborRuntime:
             await self.events.close()
             if self.inner_life is not None:
                 await self.inner_life.close()
+            if self.lookup is not None:
+                await self.lookup.close()
             if self.motions is not None:
                 await self.motions.close()
             for realtime in self.realtime.values():
@@ -2970,3 +3003,41 @@ class HarborRuntime:
                 "memory": "not_started",
             },
         }
+
+    def demo_preflight(self):
+        from annie_runtime.preflight import build_preflight_report
+
+        return build_preflight_report(self)
+
+    def lookup_snapshot(self, robot_id: str) -> dict:
+        if self.lookup is None:
+            return {"enabled": False, "web_search_enabled": False, "cards_total": 0,
+                    "cards_enabled": 0, "running": [], "recent": []}
+        return self.lookup.snapshot(robot_id)
+
+    def knowledge_cards_snapshot(self, query: str | None = None) -> dict:
+        if self.lookup is None:
+            return {"enabled": False, "cards": [], "search": None}
+        search_res = self.lookup.search_local_cards(query) if (query and query.strip()) else None
+        return {
+            "enabled": self.lookup.started,
+            "web_search_enabled": self.lookup.web_search_enabled,
+            "search_model": getattr(self.lookup.web_search, "model", None),
+            "cards": self.lookup.list_cards(),
+            "search": search_res,
+        }
+
+    async def create_knowledge_card(self, payload: dict) -> dict:
+        if self.lookup is None:
+            raise ValueError("lookup service unavailable")
+        return await self.lookup.create_card(payload)
+
+    async def update_knowledge_card(self, card_id: str, patch: dict) -> dict:
+        if self.lookup is None:
+            raise ValueError("lookup service unavailable")
+        return await self.lookup.update_card(card_id, patch)
+
+    async def delete_knowledge_card(self, card_id: str) -> bool:
+        if self.lookup is None:
+            raise ValueError("lookup service unavailable")
+        return await self.lookup.delete_card(card_id)

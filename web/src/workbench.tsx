@@ -9,6 +9,9 @@ import {LatencyTag} from './latency-hud';
 import {RoleLanguagePreference,SpeechExpressionPanel} from './speech-expression';
 import {InnerLifePanel,useInnerLife} from './inner-life';
 import {asksBack} from './face-turns';
+import {KnowledgePanel} from './knowledge-panel';
+import {PreflightTrigger} from './preflight-panel';
+import {realtimeModelChip} from './preflight-state';
 import {ActionPanel} from './action-panel';
 import {ExternalEventsDialog} from './external-events';
 import {MemoryPanel} from './memory-panel';
@@ -1074,6 +1077,8 @@ export function Workbench(){
                   ]}/>
               </label>
               <RoleLanguagePreference robotId={robotId} session={session}/>
+              {(()=>{const chip=realtimeModelChip(realtime);return chip?<span className={`model-live-chip tone-${chip.tone}`} title={chip.title} role="status">{chip.label}</span>:null;})()}
+              <PreflightTrigger/>
               {!styleApplied&&session&&<span role="status" className="quality-note">性格待生效</span>}
               <button className="quiet-button" type="button" aria-pressed={faceOpen}
                 onClick={()=>setFaceOpen(o=>!o)} title="在白模或本地 MMD 模型上查看实时嘴型和表情">{faceOpen?'收起表情预览':'表情预览'}</button>
@@ -1325,6 +1330,7 @@ export function Workbench(){
               command={playbackCommand} onActive={setAuditionActive}
               available={!!speech&&speech.state!=='not_configured'} voiceMode={voiceMode}/>
           </details>
+          <KnowledgePanel key={'knowledge:'+robotId} robotId={robotId}/>
         </aside>
       </div>
     </main>

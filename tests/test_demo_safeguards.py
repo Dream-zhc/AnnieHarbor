@@ -27,7 +27,8 @@ def test_model_failover_quota_downgrades_immediately_and_probes_back_when_idle()
         clock=lambda: now["t"], wall_clock=lambda: now["ms"],
     )
     assert fo.enabled and fo.fallback_model == "qwen-audio-3.1-realtime-flash"
-    assert default_fallback_model("qwen-audio-3.1-realtime-flash") is None
+    assert default_fallback_model("qwen-audio-3.1-realtime-flash") == primary  # since 12-25 flash is the primary
+    assert default_fallback_model("qwen3-asr-flash-realtime") is None
     assert is_quota_error("ConnectionClosedError: 1007 Allocated quota exceeded")
     assert rewrite_model_url(url, "qwen-audio-3.1-realtime-flash").endswith(
         "model=qwen-audio-3.1-realtime-flash"

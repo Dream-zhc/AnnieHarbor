@@ -1,9 +1,9 @@
-"""Per-robot Realtime model auto-failover (plus -> flash) and idle recovery probe.
+"""Per-robot Realtime model auto-failover (flash <-> plus) and idle recovery probe.
 
 Pure state machine with injectable clock; no network or UI dependency.
-When a robot's primary ``*-realtime-plus`` model is rejected for quota/rate-limit
-or fails to connect consecutively, this robot falls back to its sibling
-``*-realtime-flash`` model, then probes back to the primary model when idle.
+When a robot's primary model is rejected for quota/rate-limit or fails to connect
+consecutively, this robot falls back to its sibling (quota is counted per model),
+then probes back to the primary model when idle.
 """
 
 from __future__ import annotations
@@ -25,9 +25,10 @@ _QUOTA_ERROR_RE = re.compile(
 
 
 def default_fallback_model(primary_model: str) -> str | None:
-    """Derive the sibling flash model for a Qwen-Audio Realtime plus model."""
-    if isinstance(primary_model, str) and primary_model.endswith("-realtime-plus"):
-        return primary_model[:-5] + "-flash"
+    """The sibling of a Qwen-Audio Realtime model: plus for flash, flash for plus."""
+    for size, sibling in (("plus", "flash"), ("flash", "plus")):
+        if isinstance(primary_model, str) and primary_model.endswith(f"-realtime-{size}"):
+            return primary_model.removesuffix(size) + sibling
     return None
 
 

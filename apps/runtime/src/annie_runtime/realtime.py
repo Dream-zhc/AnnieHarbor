@@ -5135,7 +5135,7 @@ class RealtimeRobot:
             # microphone's KWS admission gate. Do not change the wake state:
             # SLEEP must continue to block ambient PCM after this text turn.
             if self.wake.presence.is_sleep_command(text):
-                await self._enter_sleep("text")
+                await self._enter_sleep("text", text=text)
                 return {"status": "sleeping", "turn_id": None,
                         **self.robot.session_state()}
         if self.speech_active or self.turn_id or self.response_id:
@@ -5362,8 +5362,12 @@ class RealtimeRobot:
         )
         return True
 
-    async def _enter_sleep(self, source, *, item_id=None, keep_playback=False):
-        """Close the listen gate. An accepted goodbye keeps playing."""
+    async def _enter_sleep(self, source, *, text=None, item_id=None, keep_playback=False):
+        """Close the listen gate. An accepted goodbye keeps playing.
+
+        `text` is what the user said; by default the words of this turn.
+        """
+        manner = DialoguePresence.sleep_manner(self.transcript if text is None else text)
         # Someone told her to be quiet: her own wish to speak waits a while.
         self._asked_quiet_at = time.monotonic()
         if not self.wake:
@@ -5372,6 +5376,7 @@ class RealtimeRobot:
         self._disarm_sleep_wait()
         try:
             self.wake.reset()
+            self.wake.presence.asleep_by = manner
             self.invalidate_acoustic("sleep", reset_policy=True)
             self._wake_candidate_pending = False
             self.speech_active = False
@@ -5386,7 +5391,7 @@ class RealtimeRobot:
                 if item_id and self.socket and self.ready:
                     await self._delete_unheard_items({item_id})
             self.transcript = ""
-            self.publish("wakeword.sleep_command", source=source)
+            self.publish("wakeword.sleep_command", source=source, manner=manner)
         finally:
             self._sleep_closing = False
 
@@ -5866,7 +5871,7 @@ class RealtimeRobot:
             self.publish("transcript.ambient", text=final_text, reason="ambient_audio")
             if (self.wake and self.wake.state != "SLEEP"
                     and DialoguePresence.is_sleep_command(final_text)):
-                await self._enter_sleep("ambient_asr")
+                await self._enter_sleep("ambient_asr", text=final_text)
         elif kind == "conversation.item.ambient_audio_transcription.delta":
             if self._stale_audio_event(kind, event.get("item_id")):
                 return
@@ -5938,7 +5943,8 @@ class RealtimeRobot:
                 # "退下/闭嘴" is obeyed before the decision model, a dropped
                 # smart_turn or the wake gate's admission can discard it.
                 self._invalid_recovery = None
-                await self._enter_sleep("asr", item_id=event.get("item_id"))
+                await self._enter_sleep("asr", text=event.get("transcript"),
+                                        item_id=event.get("item_id"))
                 return
             recovering = event.get("_recovery_settled") is True
             heard = str(event.get("transcript", "")).strip()
@@ -5974,10 +5980,10 @@ class RealtimeRobot:
             else:
                 admitted = self.wake.transcript_accepted(final_text, item_id)
             if self.wake and admitted and self.wake.presence.is_sleep_command(final_text):
-                await self._enter_sleep("asr", item_id=item_id)
+                await self._enter_sleep("asr", text=final_text, item_id=item_id)
                 return
             if self.wake and admitted and self.wake.presence.tail_sleep_command(final_text):
-                await self._enter_sleep("asr_tail", item_id=item_id)
+                await self._enter_sleep("asr_tail", text=final_text, item_id=item_id)
                 return
             if self.wake and not admitted:
                 if recovering:
@@ -6013,7 +6019,7 @@ class RealtimeRobot:
                     lang_pair=self._pending_language_pair(final_text),
                     check_absent=True, check_serious=True)
                 if pre_batch["sleep"]:
-                    await self._enter_sleep("asr_decision", item_id=item_id)
+                    await self._enter_sleep("asr_decision", text=final_text, item_id=item_id)
                     return
             if (final_text and self._turn_waiting() and self.turn_id
                     and self.audio_turn_id != self.turn_id and not self._candidate_confirmed):

@@ -1,7 +1,7 @@
 // 两个 PMX 版本的形态顺序不同。沿用播放游标插值后的 ARKit 权重，逐帧按日文名映射，
 // 并支持直接驱动模型自带的专属眉眼/嘴颊/特效形态。
 import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,type ArkitName} from './face-frames.ts';
-import {envelope} from './face-rig.ts';
+import {envelope} from './face-curves.ts';
 
 export type ModelActionGroup='eyes'|'mouth'|'fx'|'body';
 export type ModelMorphAction={

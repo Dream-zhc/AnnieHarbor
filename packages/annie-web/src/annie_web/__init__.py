@@ -519,6 +519,30 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
         rows = [{"view": body.view, **row.model_dump(exclude_none=True)} for row in body.rows]
         return {"saved": await asyncio.to_thread(runtime.log_face_performances, robot_id, rows)}
 
+    @app.get("/api/robots/{robot_id}/face-preview/vision")
+    async def face_vision(robot_id: str):
+        """What Vision V3 sees in front of her, passed on to an open 3D preview (SSE)."""
+        require_robot(robot_id)
+        eyes = getattr(runtime, "vision_v3", {}).get(robot_id)
+        if eyes is None:
+            raise HTTPException(404, "Vision V3 is off")
+
+        async def messages():
+            queue = eyes.subscribe()
+            try:
+                while True:
+                    try:
+                        item = await asyncio.wait_for(queue.get(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+            finally:
+                eyes.unsubscribe(queue)
+
+        return StreamingResponse(messages(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
     @app.get("/api/robots/{robot_id}/diagnostics")
     async def realtime_diagnostics(robot_id: str):
         require_robot(robot_id)

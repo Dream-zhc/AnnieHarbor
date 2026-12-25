@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {ARKIT_COUNT,ARKIT_INDEX,decodeFaceFrames,FaceTimeline,streamKey} from '../src/face-frames.ts';
 import {decaySpringDamper,FaceInertializer} from '../src/face-inertialize.ts';
-import {ACTION_CLIPS,blinkCurve,DEMEANOR_MOUTH,envelope,ExpressionLayer,FACE_COMMANDS,restrainMouth,
+import {envelope} from '../src/face-curves.ts';
+import {ACTION_CLIPS,blinkCurve,DEMEANOR_MOUTH,ExpressionLayer,FACE_COMMANDS,restrainMouth,
   sampleBlinkInterval} from '../src/face-rig.ts';
 
 const sequence=values=>{let i=0;return ()=>values[i++%values.length];};

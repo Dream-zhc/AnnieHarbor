@@ -9,7 +9,7 @@ import {bindCanvasCamera,type CameraPreset,FaceCamera} from './face-camera.ts';
 import type {FaceView,ProjectedAnchor} from './face-scene';
 import type {AnchorSite} from './actuator-protocol';
 import {ARKIT_INDEX} from './face-frames.ts';
-import {envelope} from './face-rig.ts';
+import {envelope} from './face-curves.ts';
 import {
   arkitMorphIndex,
   arkitMouthGains,

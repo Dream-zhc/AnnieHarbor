@@ -216,7 +216,7 @@ test('admission, playback, barge-in, followup and timeout share gaze but do not 
     assert.equal(d.triggerClip,null);
   }
   assert.equal(alive.step(6,settings).attention,'rest');
-  assert.equal(alive.step(6,settings).layer,'social_gaze','the person is still there');
+  assert.equal(alive.step(6,settings).facing,true,'the person is still there, even if she has looked away');
   assert.equal(alive.step(11,settings).layer,'patrol');
   alive.syncRealtime(live('ACTIVE',1,{speech_output:{playback_source:'browser_test',playback_state:'drained'}}),12);
   assert.equal(alive.step(12,settings).attention,'rest','browser draining does not open a followup window');

@@ -7,6 +7,8 @@ type PodWakeState = {
   input_dbfs?: number | null;
   deadline_remaining_ms?: number | null;
   candidate_speech?: boolean;
+  /** 休眠是怎么来的：told 让她去睡、hushed 让她闭嘴、timeout 没人接话。 */
+  asleep_by?: string | null;
   error?: string | null;
 };
 

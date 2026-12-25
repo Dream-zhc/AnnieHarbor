@@ -52,6 +52,9 @@ _SLEEP_COMMAND = re.compile(
     r"^(?:小安妮|安妮)?(?:请|现在|先|马上|立刻|赶紧|你)?"
     rf"{_SLEEP_VERB}(?:你?{_SLEEP_VERB})*$"  # "闭嘴，别说话了" is one command said twice
 )
+# “闭嘴”不是“去睡”：都进休眠，神态不同（3D 脸先抿嘴低头，见 docs/规划/睡醒待机与传感器动作绑定.md）。
+_HUSH = re.compile(r"闭嘴|安静|出声|(?:别|不要|不用)再?(?:说|讲|聊)")
+_GO_REST = re.compile(r"退下|睡|休息|歇|休眠")
 _STUTTER = re.compile(r"(.)\1+")  # ASR keeps stutters: "你你闭嘴"
 # Sleep text has no punctuation left, so a misheard call ("小爱你退下") has no
 # pause to anchor on as in canonical_wake_call; it is still the call, not a lead.
@@ -139,6 +142,7 @@ class DialoguePresence:
         self.label = None  # robot id, for the log only
         self.expirations = 0
         self.state = "SLEEP"
+        self.asleep_by = None  # why she sleeps: told | hushed | timeout; None since the start
         self.deadline = None
         self._window_deadline = None
         self._candidate = False
@@ -162,6 +166,8 @@ class DialoguePresence:
     def close(self):
         """Revoke permissions on stop, goodbye, session switch or reconnect."""
         self.epoch += 1
+        if self.state != "SLEEP":
+            self.asleep_by = None  # a reconnect while she sleeps does not change why
         self.state = "SLEEP"
         self.deadline = None
         self._window_deadline = None
@@ -174,12 +180,14 @@ class DialoguePresence:
         if self.deadline is not None and self.clock() >= self.deadline:
             self.expirations += 1
             self.close()
+            self.asleep_by = "timeout"
 
     def wake_detected(self):
         self._expire()
         if self.state != "SLEEP":
             return False  # A second wake hit must not extend the window.
         self.epoch += 1
+        self.asleep_by = None
         self.state = "WAKE_WAIT"
         self._first_wake_transcript = True
         self._listen_since = self.clock()
@@ -260,6 +268,7 @@ class DialoguePresence:
         if self.state == "ACTIVE":
             return False  # already in a conversation
         self.epoch += 1
+        self.asleep_by = None
         self.state = "ACTIVE"
         self._candidate = False
         self._candidate_item_id = None
@@ -284,6 +293,12 @@ class DialoguePresence:
         if "?" in source or "？" in source:
             return False  # A question about leaving is not an explicit command.
         return bool(_SLEEP_COMMAND.fullmatch(_sleep_text(source)))
+
+    @staticmethod
+    def sleep_manner(text):
+        """Told to be quiet ("hushed") or to go and rest ("told")."""
+        text = _STUTTER.sub(r"\1", _PUNCTUATION.sub("", str(text or "")))
+        return "hushed" if _HUSH.search(text) and not _GO_REST.search(text) else "told"
 
     @staticmethod
     def tail_sleep_command(text):
@@ -427,6 +442,7 @@ class DialoguePresence:
         self._expire()
         return {
             "state": self.state,
+            "asleep_by": self.asleep_by,
             "epoch": self.epoch,
             "pcm_to_qwen": self.state != "SLEEP",
             "audio_reply_allowed": self.state == "ACTIVE" and self._reply_admitted,

@@ -148,7 +148,7 @@ export type ActPose={weights:Partial<Record<ArkitName,number>>;head:HeadPose;loo
 export type Act={duration:number;hold:readonly [number,number];openUntil:number;ownsLids:boolean;pose(t:number):ActPose};
 
 /** 单调三次插值：过每个关键点、不过冲，两端速度为 0。 */
-function curve(keys:Keys):(t:number)=>number{
+export function curve(keys:Keys):(t:number)=>number{
   const n=keys.length,slope:number[]=new Array(n).fill(0);
   for(let i=1;i<n-1;i++){
     const a=(keys[i][1]-keys[i-1][1])/(keys[i][0]-keys[i-1][0]),b=(keys[i+1][1]-keys[i][1])/(keys[i+1][0]-keys[i][0]);

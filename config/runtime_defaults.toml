@@ -121,6 +121,13 @@ image = true
 # 阿里回退不设门槛（其置信度未校准，真要看的话常只有 0.3～0.5）。
 d3_min_confidence = 0.6
 
+[vision.v3]
+# 算法视觉 V3（robot_vision_v3）：谁在面前、多远、是不是正对着她、举着什么、什么表情。
+# 目前只给网页「表情预览」的 3D 脸用，只收不发；对话里看图仍走上面的 vision.intent。
+# 还要在 .env 填 ANNIE_VISION_V3_URL（例 ws://<V3主机>:8780）；V3 设了令牌再填 ANNIE_VISION_V3_TOKEN。
+# .env 的 ANNIE_VISION_V3_ENABLED=0/1 覆盖本项。没填地址就是关闭。
+enabled = false
+
 [vision.face]
 # 各机器人自己摄像头的视觉服务（人脸库接口）。配置了的机器人，对话里可以说“记住我，我叫…”和“忘掉我”。
 # 视觉端 192.168.1.13 是 A 机器人（roomv2）的摄像头；B 机器人暂无。
@@ -161,6 +168,9 @@ enabled = false
 idle_patrol = true
 perception_alive = true
 semantic_emotion = true
+# 面前没人、也没动静，过这么久（秒）开始打瞌睡，再约 20 秒睡着；有人在面前就不睡。没有任何视觉来源时加倍。
+# 0 = 不自己打瞌睡。「退下 / 去睡觉」和喊名字叫醒不受影响。.env 的 ANNIE_FACE_DOZE_AFTER_SECONDS 覆盖本项。
+doze_after_seconds = 60
 
 [maai]
 # MaAI 中文倾听（什么时候该点头、抬眉）随主程序自动启动（2026-12-24 用户要求），不用再单独开一个终端。

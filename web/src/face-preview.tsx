@@ -10,7 +10,8 @@ import {ACTION_CLIPS,COMMAND_LABELS,CONTROL_MODE_LABELS,type ControlMode,type De
   EMOTION_ONSET_CLIPS,ExpressionLayer,FACE_COMMANDS,restrainMouth,restrainSpeechSmile,saveDemeanor,savedDemeanor,SOUND_ONSET_CLIPS,
   type SpeechCue,type TriggerSource} from './face-rig';
 import {AliveEngine,ATTENTION_LABELS,type BackchannelUse,IDLE_LABELS,type IdleMood,type MaaiStatus,maaiText,type PerceptionSnapshot,
-  type SimPerceptionEvent} from './face-perception';
+  type SimPerceptionEvent,VIGIL_LABELS} from './face-perception';
+import {VisionV3} from './face-vision-v3';
 import {usePodReadout} from './annie-state-pod';
 import {createFaceView,type FaceView} from './face-scene';
 import {isGlbModel,modelCredit,modelLabel,useAnnaLibrary,type Selection,type Avatar} from './local-avatar';
@@ -46,13 +47,14 @@ const CHANNEL_LABELS:Record<string,string>={
 };
 const SIM_PERCEPTION_BUTTONS:{id:SimPerceptionEvent;label:string}[]=[
   {id:'wave',label:'挥手打招呼'},{id:'touch_head',label:'轻摸头'},{id:'radar_close',label:'有人凑近'},
-  {id:'gas',label:'闻到气味'},{id:'sound',label:'听到动静'},{id:'wake',label:'模拟唤醒'},
+  {id:'gas',label:'闻到气味'},{id:'sound',label:'听到动静'},
+  {id:'sleep',label:'叫她去睡'},{id:'hush',label:'叫她闭嘴'},{id:'doze',label:'没人理她'},{id:'wake',label:'喊小安妮'},
   {id:'user_speaking',label:'模拟倾听'},{id:'clear',label:'清空感知'},
 ];
 const SIM_TALK_BUTTONS:{id:SimPerceptionEvent;label:string}[]=[
   {id:'friend',label:'熟人来了'},{id:'press',label:'用力按'},{id:'touch_nose',label:'碰鼻子'},{id:'pat_shoulder',label:'拍肩膀'},
   {id:'laugh',label:'对方大笑'},{id:'good_news',label:'说好消息'},{id:'sad_news',label:'说难过的事'},
-  {id:'praise',label:'夸她'},{id:'scold',label:'怼她'},{id:'thinking',label:'让她想一想'},{id:'asked',label:'她问完等你'},
+  {id:'look',label:'对方看过来'},{id:'object',label:'举起东西'},{id:'praise',label:'夸她'},{id:'scold',label:'怼她'},{id:'thinking',label:'让她想一想'},{id:'asked',label:'她问完等你'},
 ];
 // 服务端自己安排的动作（不是用户点名的）带固定前缀：倾听歪头、停顿点头、等待时抬眼、被碰、说完后的感受。
 const AUTO_MOTION=/^(listen|keep|think|quiet|nod|inner)-/;
@@ -99,7 +101,9 @@ export function healthText(health:Health|null,now:number){
     title:health.ttsConnected===false?'旁路没连上 reb_tts':'旁路在线，正在听 reb_tts'};
 }
 
-type FaceConfig={idle_patrol?:boolean;perception_alive?:boolean;semantic_emotion?:boolean};
+type FaceConfig={idle_patrol?:boolean;perception_alive?:boolean;semantic_emotion?:boolean;
+  /** 多久没动静开始犯困（秒），0 是不自己打瞌睡；主程序有没有接 Vision V3。 */
+  doze_after_seconds?:number;vision_v3?:boolean};
 
 export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfig,maaiStatus,cloudEmotion=null,d3Ready,listeningSeq,
   robotId,generation,statusRevision,energyPct,personaId=null,valence=null,askingTurn=null}:{roomId?:string;urls?:Record<string,string>;onClose:()=>void;onInterrupt:()=>void;
@@ -195,7 +199,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const [view,setView]=useState<View|null>(null);
   const previewYaw=personAngle===null?null:personAngle*Math.PI/180;
   const currentSettings={gain,demeanor,follow,idlePatrol,perceptionOn,maai,semanticOn,cloudEmotion,previewYaw,previewMood,energyPct,
-    personaId,valence,askingTurn};
+    personaId,valence,askingTurn,dozeAfter:faceConfig?.doze_after_seconds??60};
   const settings=useRef(currentSettings);
   settings.current=currentSettings;
   const core=useRef<{timeline:FaceTimeline;clock:PlaybackClock;layer:ExpressionLayer;alive:AliveEngine;
@@ -340,13 +344,15 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         previewYaw:settings.current.previewYaw,
         previewMood:settings.current.previewMood,
         energyPct:settings.current.energyPct,
+        dozeAfter:settings.current.dozeAfter,
+        demo:state.layer.previewKind!==null||settings.current.previewMood!==null,
       });
       const social=settings.current.perceptionOn?state.social.step(nowSec,dt,speaking):null;
       state.alive.gloomy=(social?.weights.mouthFrownLeft??0)>0.01;
       for(const kind of state.social.takeEvents()){
         // 微笑和发愁由共情层直接跟着对方的脸走；大笑、凑近才另选一条表情。
         if(kind==='smile'||kind==='sad')state.alive.director.mirrored(kind,nowSec,speaking?'speak':'rest');
-        else state.alive.director.notice(kind,nowSec,{seen:true});
+        else state.alive.sense(kind,nowSec,{seen:true});
       }
       const head=state.layer.apply(base,nowSec,speaking,state.shown,amount,{...directive,reducedMotion:motion.matches},
         speech,social);
@@ -485,7 +491,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
             // 只借用两样：服务端听出对方停顿的那一刻，和说完后她这一轮的感受。
             if(settings.current.perceptionOn&&auto&&(auto!=='inner'||felt)){
               if(auto==='nod')state.alive.observePause(now/1000);
-              if(felt)state.alive.director.notice(felt[0],now/1000,{hint:felt[1]});
+              if(felt)state.alive.sense(felt[0],now/1000,{hint:felt[1]});
             }else if(ACTION_CLIPS[script])trigger(ACTION_CLIPS[script],'对话动作 '+script,'cloud');
           }
         }
@@ -505,6 +511,18 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       }));
     return ()=>{for(const subscription of subscriptions)subscription.close();};
   },[roomId,robotId,urls?.sam,urls?.voice,urls?.main,urls?.visualdata,urls?.visualllm,urls?.facecoord]);
+
+  // Vision V3 只连主程序，由主程序转过来：谁在、多远、是不是正对着她、举着什么、什么表情。
+  useEffect(()=>{
+    if(!faceConfig?.vision_v3)return;
+    const eyes=new VisionV3(),source=new EventSource(robotPath(robotId)+'/face-preview/vision');
+    source.onmessage=event=>{
+      const state=core.current!,now=performance.now()/1000;
+      const reading=eyes.read(JSON.parse(event.data),now);
+      if(reading)state.alive.observeV3(reading,now,state.social.readout(now).present);
+    };
+    return ()=>source.close();
+  },[robotId,faceConfig?.vision_v3]);
 
   // MaAI 每个时机最后做没做，交给主程序和分数存在一起，之后调门槛有据可查。
   useEffect(()=>{
@@ -579,7 +597,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         }
         const cue=result.cue;
         nextListenRequest.current=start+(cue==='wait'?1250:2500);
-        if(cue==='joy'||cue==='care')state.alive.director.notice(cue==='joy'?'good_news':'sad',performance.now()/1000);
+        if(cue==='joy'||cue==='care')state.alive.sense(cue==='joy'?'good_news':'sad',performance.now()/1000);
         setListenerLabel((cue==='joy'?'微笑':cue==='care'?'关切':'继续听')+' · '+result.latency_ms+' ms');
       }catch{if(!controller.signal.aborted)setListenerLabel('本次未收到判定');}
     },90);
@@ -593,11 +611,13 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   const simDisabled=!loaded||!perceptionOn;
   const playingDemo=view?.previewKind==='showcase'||view?.previewKind==='motion'||view?.previewKind==='performance';
   const busy=!loaded||attention!=='rest'||mode==='manual'||mode==='cloud'||mode==='reflex'||view?.speaking;
-  const stateLabel=attention==='answer'&&snapshot?.speech_output?.playback_source==='browser_test'?'网页试听中':
+  const vigil=view?.alive.vigil,callHer=view?.alive.closed?' · 喊“小安妮”叫醒':'';
+  const stateLabel=vigil==='asleep'||vigil==='drowsy'?VIGIL_LABELS[vigil]+callHer:attention==='answer'&&snapshot?.speech_output?.playback_source==='browser_test'?'网页试听中':
     view?.alive.simulated?'模拟 · '+ATTENTION_LABELS[attention]:
     view?.alive.localAttention||attention==='rest'&&view?.alive.hearingLabel==='听到动静'?'留意中':
     attention==='rest'&&mode==='social_gaze'?'注视中':
-    attention==='rest'&&mode==='reflex'?'感知回应':ATTENTION_LABELS[attention];
+    attention==='rest'&&mode==='reflex'?'感知回应':
+    attention==='rest'&&view?.alive.closed?VIGIL_LABELS.rest+' · 喊“小安妮”才听':ATTENTION_LABELS[attention];
   const semanticLabel=semanticEmotionText(view?.semanticMood??null,view?.semanticSounds??[]);
   return <section className="face-preview" aria-label="表情预览">
     <header className="face-preview-head">
@@ -630,7 +650,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
             onClick={()=>faceRef.current?.resetView?.()}>复位视角</button>}
       </div>}
       {credit&&<span className="face-credit" title={credit.title}>{credit.text}</span>}
-      <span className={'face-preview-state '+(view?.speaking?'speaking':'')} role="status" data-attention={attention}>
+      <span className={'face-preview-state '+(view?.speaking?'speaking':'')} role="status" data-attention={attention} data-vigil={vigil??undefined}>
         {error??(!loaded?(anna===null?'检查本机模型…':'加载'+modelLabel(local.model)+'…'):view?.speaking?'说话中 · '+(SOURCE_LABELS[view.source??'']??'—'):
           view?.previewLabel?'预览 · '+view.previewLabel:stateLabel)}
       </span>
@@ -689,7 +709,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
     <details className="face-alive">
       <summary>
         <span>感知与待机</span>
-        <span className="face-servo-summary">{personAngle!==null||previewMood?'模拟 · ':''}{mood?IDLE_LABELS[mood]:view?.alive.summary}
+        <span className="face-servo-summary">{personAngle!==null||previewMood?'模拟 · ':''}{mood?IDLE_LABELS[mood]:view?.alive.summary}{vigil&&vigil!=='awake'&&mood?' · '+VIGIL_LABELS[vigil]:''}
           {previewMood&&!mood?' · 待机后生效':!previewMood&&energyPct!=null&&` · 精力 ${energyPct}%`}
           {view?.social.present&&` · ${socialText(view.social)}`}</span>
       </summary>

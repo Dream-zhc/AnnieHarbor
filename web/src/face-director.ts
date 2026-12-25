@@ -2,6 +2,7 @@
 // 传感器、视觉、听觉只报「发生了什么」。这里把每件事换算成同样的几个数，按现场修正，从动作库里选
 // 最接近的一组表情，并管住次数。纯计算：不联网、不读时钟、不碰画面，同一串事实总得到同一串决定。
 
+import {clamp,smooth} from './face-curves.ts';
 import {variantCount} from './face-repertoire.ts';
 
 export type Level='light'|'mid'|'strong';
@@ -27,9 +28,15 @@ export const MOMENTS={
   stranger:{label:'有人来了',point:[0.45,0.18,0.30],aim:['you'],rank:2,ttl:3},
   met:{label:'和来人对上目光',point:[0.10,0.42,0.30],aim:['you'],rank:3,ttl:1},
   wave:{label:'挥手',point:[0.20,0.50,0.35],aim:['you','me'],rank:3,ttl:1.5},
+  look:{label:'对方看过来',point:[0.12,0.40,0.26],aim:['you'],rank:2,ttl:1},
+  object:{label:'举起东西',point:[0.54,0.12,0.32],aim:['it'],rank:3,ttl:1.5},
   smile:{label:'对方笑',point:[0.10,0.50,0.32],aim:['you'],rank:2,ttl:1},
   laugh:{label:'对方大笑',point:[0.20,0.85,0.75],aim:['you'],rank:4,ttl:1.2},
   sad:{label:'对方难过',point:[0.20,-0.60,0.40],aim:['you'],rank:3,ttl:2.5},
+  confused:{label:'对方困惑',point:[0.42,-0.22,0.28],aim:['you'],rank:2,ttl:2.5},
+  weary:{label:'对方累了',point:[0.12,-0.50,0.30],aim:['you'],rank:3,ttl:2.5},
+  upset:{label:'对方不高兴',point:[0.22,-0.55,0.38],aim:['you'],rank:3,ttl:2.5},
+  amazed:{label:'对方惊讶',point:[0.56,0.10,0.34],aim:['you'],rank:2,ttl:2.5},
   good_news:{label:'听到好消息',point:[0.60,0.70,0.55],aim:['you'],rank:4,ttl:2.5},
   praise:{label:'被夸',point:[0.28,0.60,0.42],aim:['praise'],rank:4,ttl:2.5},
   scold:{label:'被怼',point:[0.30,-0.45,0.40],aim:['me'],rank:4,ttl:2.5},
@@ -109,9 +116,8 @@ const LEVEL_GAP_S:Record<Level,number>={light:2.5,mid:6,strong:20};
 const LEVELS:readonly Level[]=['light','mid','strong'];
 /** 没做的原因。只用固定词，服务端按同一条规则校验后才写进日志。 */
 export const SKIPPED={late:'过期',off:'感知已关闭',manual:'按钮指令优先',cloud:'对话动作优先',
-  same:'同一件事正在演',repeat:'刚做过同一组',none:'没有合适的一组',soon:'离上一次太近'} as const;
+  asleep:'睡着了',same:'同一件事正在演',repeat:'刚做过同一组',none:'没有合适的一组',soon:'离上一次太近'} as const;
 
-const clamp=(v:number,lo:number,hi:number)=>Math.min(hi,Math.max(lo,v));
 export const levelOf=(force:number):Level=>force<0.42?'light':force<=0.62?'mid':'strong';
 
 export type Context={seen?:boolean|null;repeats?:number;known?:boolean;feeling?:number;valence?:number|null;tired?:boolean;force?:number};
@@ -299,6 +305,15 @@ export class Director{
     this.last=row;this.rows.push(row);
   }
 
+  /** 她睡着时发生的事：没吵醒，记一行。 */
+  sleepThrough(kind:MomentKind,now:number){this.skip(kind,now,SKIPPED.asleep);}
+
+  /** 不经判断、由别的层定下来的变化（困了、醒来），也写进同一份日志。 */
+  record(moment:string,facts:string[],pick:string,now:number,phase:Phase){
+    const row:Decision={at:now,moment,phase,facts,score:[0,0,0],pick,runner_up:null,skip:null,end:null};
+    this.last=row;this.rows.push(row);
+  }
+
   /** 动作层报告一次演出怎么结束的。 */
   ended(id:number,end:string){
     const row=this.open.get(id);
@@ -314,5 +329,3 @@ export class Director{
     this.feelingValue=0;this.played=[];
   }
 }
-
-function smooth(x:number){const t=clamp(x,0,1);return t*t*(3-2*t);}

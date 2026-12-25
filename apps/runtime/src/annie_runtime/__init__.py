@@ -904,6 +904,8 @@ class HarborRuntime:
         face_idle_patrol_enabled: bool = True,
         face_perception_enabled: bool = True,
         face_semantic_emotion_enabled: bool = True,
+        face_doze_after_seconds: float = 60,
+        vision_v3=None,
         maai=None,
         logs_dir=None,
         recording_keep_days: int = 7,
@@ -1068,6 +1070,9 @@ class HarborRuntime:
         self.face_idle_patrol_enabled = bool(face_idle_patrol_enabled)
         self.face_perception_enabled = bool(face_perception_enabled)
         self.face_semantic_emotion_enabled = bool(face_semantic_emotion_enabled)
+        self.face_doze_after_seconds = max(0, float(face_doze_after_seconds))
+        # robot_id -> annie_adapters.vision_v3.VisionV3Client: who is in front of her, for the 3D face
+        self.vision_v3 = dict(vision_v3 or {})
         self.maai = maai  # annie_runtime.maai.MaaiListener: when to nod while someone talks
         self.logs_dir = logs_dir  # var/logs: the 3D preview's decisions go to face/<day>/
         if recording_dir is not None:
@@ -2114,6 +2119,8 @@ class HarborRuntime:
         self._viseme_probe = asyncio.create_task(self._probe_viseme())
         if self.maai is not None:
             await self.maai.start()
+        for eyes in self.vision_v3.values():
+            eyes.start()
 
     def viseme_status(self):
         """External Windows tts_viseme liveness per Room, from its reb_sam viseme_health."""
@@ -2167,6 +2174,8 @@ class HarborRuntime:
         await self.process_probe.close()
         if self.maai is not None:
             await self.maai.close()
+        for eyes in self.vision_v3.values():
+            await eyes.close()
         for robot in self.robots.values():
             if robot.audio_archive is not None:
                 robot.audio_archive.close()
@@ -2937,7 +2946,10 @@ class HarborRuntime:
                 "idle_patrol": self.face_idle_patrol_enabled,
                 "perception_alive": self.face_perception_enabled,
                 "semantic_emotion": self.face_semantic_emotion_enabled,
+                "doze_after_seconds": self.face_doze_after_seconds,
+                "vision_v3": bool(self.vision_v3),
             },
+            "vision_v3": {robot_id: eyes.snapshot() for robot_id, eyes in self.vision_v3.items()},
             # When to nod while someone talks: a sidecar started with the runtime.
             "maai": self.maai.snapshot() if self.maai is not None else {"state": "off"},
             "capabilities": {

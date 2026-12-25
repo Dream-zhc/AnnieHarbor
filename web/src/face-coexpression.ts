@@ -2,7 +2,8 @@
 // 对方要笑时一起笑（看笑容起势提前判断，不等笑满）、挑眉时跟着挑一点、皱眉难过时露出关切、
 // 点头时回应；再按脸的大小估计对方离多远，眼睛据此会聚。只出叠加量，不碰说话口型。
 import type {MomentKind} from './face-director.ts';
-import {envelope,type SocialCue} from './face-rig.ts';
+import {envelope} from './face-curves.ts';
+import type {SocialCue} from './face-rig.ts';
 
 /** 画面里主要的那张脸（最大的那张），各项 0–1；头姿是弧度，低头为正。 */
 export type UserFace={

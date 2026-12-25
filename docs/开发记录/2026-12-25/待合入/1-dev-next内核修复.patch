@@ -1,0 +1,676 @@
+From 77fed5ceef31ab4fd6b4b32c67cea6e590cc0021 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 02:25:16 +0000
+Subject: [PATCH] =?UTF-8?q?fix(aliveness):=20=E4=B8=8D=E5=86=8D=E6=8A=8A?=
+ =?UTF-8?q?=E5=BE=85=E6=9C=BA=E5=8F=A3=E4=BB=A4=E3=80=81=E8=BD=AC=E8=BF=B0?=
+ =?UTF-8?q?=E5=92=8C=E5=80=BE=E8=AF=89=E5=BD=93=E6=88=90=E8=A2=AB=E5=AB=8C?=
+ =?UTF-8?q?=E5=BC=83=EF=BC=8C=E4=B9=9F=E4=B8=8D=E8=BF=81=E6=80=92=E4=B8=8B?=
+ =?UTF-8?q?=E4=B8=80=E4=BD=8D?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 反思写下的坏心情不再触发委屈锁：对方倾诉难过的事，她不会被要求冷回
+- 语气快判只认明确冲着她说的短句；“没让你退下”“你让他闭嘴，他就待机”不算
+- 委屈按人记，陌生人的只留 5 分钟；平常聊几句会慢慢缓过来，熟人的疤照旧记着
+- 没人接话的次数在换了一拨人后清零，不再整天不主动开口
+- 时间只写到“刚才、不久前、约几小时前”，空闲一小时的指令更新从 86 次降到 6 次
+- 忘记某人时一并清掉因TA而起的心情；心情只写一处
+---
+ apps/runtime/src/annie_runtime/inner_life.py  |  78 +++++---
+ .../src/annie_brain/alice_aliveness.py        |  84 +++++---
+ tests/test_alice_aliveness.py                 |   5 +-
+ tests/test_aliveness_misfires.py              | 189 ++++++++++++++++++
+ 4 files changed, 305 insertions(+), 51 deletions(-)
+ create mode 100644 tests/test_aliveness_misfires.py
+
+diff --git a/apps/runtime/src/annie_runtime/inner_life.py b/apps/runtime/src/annie_runtime/inner_life.py
+index 2c36d24..f1ef432 100644
+--- a/apps/runtime/src/annie_runtime/inner_life.py
++++ b/apps/runtime/src/annie_runtime/inner_life.py
+@@ -120,6 +120,8 @@ from annie_brain.topics import (
+ )
+ from annie_core import NormalizedEvent
+ 
++from annie_runtime.presence import DialoguePresence
++
+ log = logging.getLogger(__name__)
+ TICK_SECONDS = 10
+ DAY_ROWS = 200  # in-memory recent lines per robot; SQLite keeps keep_days
+@@ -137,6 +139,7 @@ MAX_TASKS = 32
+ MAX_THOUGHT_BUFFER = 24
+ MAX_ALICE_NOTES = 40
+ MAX_RECENT_REPLIES = 12
++NEW_AUDIENCE_MS = 60_000  # nobody in view this long: the next face is not the one who ignored her
+ 
+ _TONE_TARGET_VALENCE = {
+     "happy": 0.55,
+@@ -200,6 +203,7 @@ class InnerLifeService:
+         self.daily_mind = dict.fromkeys(robots)
+         self.daily_mind_tried = dict.fromkeys(robots)
+         self.unanswered_proactive = dict.fromkeys(robots, 0)
++        self.alone_since = dict.fromkeys(robots)
+         self.turn_seq = dict.fromkeys(robots, 0)
+         self.alice_stats = {
+             robot_id: {
+@@ -285,7 +289,13 @@ class InnerLifeService:
+     def _current_chat_id(self, robot_id):
+         return getattr(self.runtime.robots.get(robot_id), "chat_id", None) or ""
+ 
+-    def _alice_card(self, robot_id, now, who):
++    @staticmethod
++    def _feeling_scope(chat_id, who):
++        """Whose words a feeling belongs to. One booth Chat is many people: keyed by Chat alone,
++        a stranger's insult was held against the friend who came half an hour later."""
++        return f"@{who}" if who else chat_id
++
++    def _alice_card(self, robot_id, now, who, *, mood_shown=False):
+         chat_id = self._current_chat_id(robot_id)
+         client = self.runtime.realtime.get(robot_id)
+         style_id, _label, _self = self._client_style(client)
+@@ -316,15 +326,18 @@ class InnerLifeService:
+         daily = self.daily_mind[robot_id]
+         if daily is not None and daily.day_key != beijing_day(now).isoformat():
+             daily = None
+-        # Alice affect_card_line with stop-conflict reconciliation.
+-        mood_line = affect_card_line(
+-            self.affect[robot_id], chat_id, now, stop_context=self.last_stop_text[robot_id],
++        # Alice affect_card_line with stop-conflict reconciliation. The mood is said once: not
++        # “很开心” above and “心情不错” here for the same touch.
++        feeling_scope = self._feeling_scope(chat_id, who)
++        mood_line = None if mood_shown else affect_card_line(
++            self.affect[robot_id], feeling_scope, now, stop_context=self.last_stop_text[robot_id],
+         )
+         # Mood-gated authentic register (Alice POOL_AUTHENTIC cadence: always active from turn 0
+         # so Realtime inherits Alice's short, relaxed, un-preachy rhythm immediately).
+         register_line, deep_hurt = authentic_register_hint(
+-            self.palette_mood[robot_id], scope=chat_id, now_ms=now,
++            self.palette_mood[robot_id], scope=feeling_scope, now_ms=now,
+             turn_seq=self.turn_seq[robot_id], style_id=style_id, scar=active_scar,
++            stranger=who is None,
+         )
+         time_gap = (
+             since_last_line(self.last_turn_ms[robot_id], now)
+@@ -361,9 +374,9 @@ class InnerLifeService:
+             return ""
+         now = self.clock()
+         who = self._partner(robot_id)
+-        card, deep_hurt = self._alice_card(robot_id, now, who)
+-        # Suppress stale legacy warm mood block while Alice's deep-hurt lock is active.
+         legacy_mood = mood_hint(self.moods[robot_id], now)
++        card, deep_hurt = self._alice_card(robot_id, now, who, mood_shown=bool(legacy_mood))
++        # Suppress stale legacy warm mood block while Alice's deep-hurt lock is active.
+         if deep_hurt and ("心情不错" in legacy_mood or "很开心" in legacy_mood or "心里暖暖的" in legacy_mood):
+             legacy_mood = ""
+         # Her day is not always in view: an always-on diary made her treat the
+@@ -478,7 +491,9 @@ class InnerLifeService:
+                 "active": True,
+                 "model": getattr(self.alice_chat, "model", None),
+                 "affect_valence": round(affect_valence_at(self.affect[robot_id], now), 3),
+-                "palette_hurt": is_palette_hurt_here(self.palette_mood[robot_id], chat_id, now),
++                "palette_hurt": is_palette_hurt_here(
++                    self.palette_mood[robot_id], self._feeling_scope(chat_id, who), now,
++                    stranger=who is None),
+                 "rejection_level": round(rejection_level(self.rejection[robot_id], now), 3),
+                 "feedback_gain": round(feedback_intrinsic_gain(affect_valence_at(self.affect[robot_id], now)), 3),
+                 "thoughts": [t.to_dict() for t in active_thoughts],
+@@ -513,13 +528,13 @@ class InnerLifeService:
+             self.affect[robot_id] = bid_affect(
+                 self.affect[robot_id], who_name=person, met=prev_att is not None,
+                 last_to_her_ms=prev_att.at_ms if prev_att else None,
+-                scope=chat_id, now_ms=now,
++                scope=self._feeling_scope(chat_id, person), now_ms=now,
+             )
+         elif tone in _TONE_TARGET_VALENCE:
+             self.affect[robot_id] = appraise_affect(
+                 self.affect[robot_id], word=_TONE_WORD[tone],
+-                target_valence=_TONE_TARGET_VALENCE[tone],
+-                why=feeling.get("reason"), scope=chat_id, now_ms=now,
++                target_valence=_TONE_TARGET_VALENCE[tone], why=feeling.get("reason"),
++                scope=self._feeling_scope(chat_id, person or self._partner(robot_id)), now_ms=now,
+             )
+         self._save_mood(robot_id)
+         self._remember(robot_id, feeling["diary_kind"], feeling["diary"],
+@@ -541,7 +556,11 @@ class InnerLifeService:
+         self._save_mood(robot_id)
+ 
+         # Immediate 0ms Alice tone/stop/hush/aloof/let_go detection + sociometer + feedback.
++        # “闭嘴/退下/别说话” is how people put her on standby here: obeyed, not resented.
+         sync_signals = detect_turn_tone_signals(user_text, style_id=style_id)
++        if sync_signals.stop and DialoguePresence.is_sleep_request(user_text):
++            sync_signals = replace(sync_signals, stop=False, tone="neutral")
++        feeling_scope = self._feeling_scope(chat_id, who)
+         view = self._view(robot_id)
+         is_public = bool(view and view.get("count", 1) > 1)
+         person_key = who or f"chat:{chat_id}"
+@@ -549,15 +568,17 @@ class InnerLifeService:
+             self.rejection[robot_id], person_key, now, sync_signals,
+         )
+         self.palette_mood[robot_id] = update_palette_mood(
+-            self.palette_mood[robot_id], chat_id, now, signals=sync_signals,
++            self.palette_mood[robot_id], feeling_scope, now, signals=sync_signals,
+         )
+         if sync_signals.stop or sync_signals.hush or sync_signals.tone == "hostile":
+             self.last_stop_text[robot_id] = user_text.strip()[:60]
+             why = "被对方嫌烦或叫闭嘴" if (sync_signals.stop or sync_signals.hush) else "对方语气很冲"
+             self.affect[robot_id] = appraise_affect(
+                 self.affect[robot_id], word="有点委屈", target_valence=-0.6,
+-                why=why, scope=chat_id, now_ms=now,
++                why=why, scope=feeling_scope, now_ms=now,
+             )
++            # This reason outlives the conversation: it must not read as the next person's doing.
++            why = why.replace("对方", who or "有位访客")
+             self.moods[robot_id] = feel(
+                 self.moods[robot_id], now, valence=-0.45, tone="hurt", reason=why,
+             )
+@@ -567,18 +588,18 @@ class InnerLifeService:
+             )
+         elif sync_signals.let_go:
+             self.last_stop_text[robot_id] = ""
+-            self.affect[robot_id] = mark_affect_let_go(self.affect[robot_id], chat_id)
++            self.affect[robot_id] = mark_affect_let_go(self.affect[robot_id], feeling_scope)
+             self._apply_attachment(
+                 robot_id, who, now, tone="friendly", let_go=True,
+                 is_public=is_public, style_id=style_id,
+             )
+         else:
+-            if not is_palette_hurt_here(self.palette_mood[robot_id], chat_id, now):
++            if not is_palette_hurt_here(self.palette_mood[robot_id], feeling_scope, now):
+                 self.last_stop_text[robot_id] = ""
+             prev_att = self.attachments[robot_id].get(who) if who else None
+             self.affect[robot_id] = bid_affect(
+                 self.affect[robot_id], who_name=who, met=prev_att is not None,
+-                last_to_her_ms=self.last_turn_ms[robot_id], scope=chat_id, now_ms=now,
++                last_to_her_ms=self.last_turn_ms[robot_id], scope=feeling_scope, now_ms=now,
+             )
+             next_fb, lift, fb_why = evaluate_user_uptake(
+                 self.feedback[robot_id], now, sync_signals, who_name=who,
+@@ -588,7 +609,7 @@ class InnerLifeService:
+                 cur_v = affect_valence_at(self.affect[robot_id], now)
+                 self.affect[robot_id] = appraise_affect(
+                     self.affect[robot_id], word="开心", target_valence=min(1.0, cur_v + lift),
+-                    why=fb_why, scope=chat_id, now_ms=now,
++                    why=fb_why, scope=feeling_scope, now_ms=now,
+                 )
+         self.last_turn_ms[robot_id] = now
+ 
+@@ -700,6 +721,8 @@ class InnerLifeService:
+                                   if row["person"] != name and name not in row["text"]]
+         self._drop_topics(robot_id)
+         self.attachments[robot_id].pop(name, None)
++        if self.affect[robot_id].scope == f"@{name}" or name in (self.affect[robot_id].why or ""):
++            self.affect[robot_id] = AliceAffect()
+         self.alice_thoughts[robot_id] = [
+             t for t in self.alice_thoughts[robot_id]
+             if t.about != name and name not in t.text
+@@ -774,6 +797,7 @@ class InnerLifeService:
+         ask = getattr(client, "ask_decision", None)
+         style_id, style_label, style_self = self._client_style(client)
+         choice = None
++        feeling_scope = self._feeling_scope(chat_id, who)
+         if ask is not None:
+             stats = self.stats[robot_id]
+             question = (
+@@ -810,20 +834,20 @@ class InnerLifeService:
+                     valence, tone, reason = effect
+                     # Do not let a casual joke/apology instantly overwrite an active hurt lock
+                     # unless the user actually apologized.
+-                    if not (is_palette_hurt_here(self.palette_mood[robot_id], chat_id, now)
++                    if not (is_palette_hurt_here(self.palette_mood[robot_id], feeling_scope, now)
+                             and tone in {"happy", "moved"} and not already_apology):
+                         self.moods[robot_id] = feel(self.moods[robot_id], now, valence=valence,
+                                                     tone=tone, reason=reason)
+                         self.affect[robot_id] = appraise_affect(
+                             self.affect[robot_id], word=_TONE_WORD.get(tone, tone),
+                             target_valence=_TONE_TARGET_VALENCE.get(tone, valence),
+-                            why=reason, scope=chat_id, now_ms=now,
++                            why=reason, scope=feeling_scope, now_ms=now,
+                         )
+                     refined = detect_turn_tone_signals(
+                         user_text, appraisal_choice=choice, style_id=style_id,
+                     )
+                     self.palette_mood[robot_id] = update_palette_mood(
+-                        self.palette_mood[robot_id], chat_id, now, signals=refined,
++                        self.palette_mood[robot_id], feeling_scope, now, signals=refined,
+                     )
+                     if not already_stung and not already_apology:
+                         view = self._view(robot_id)
+@@ -902,7 +926,7 @@ class InnerLifeService:
+         existing_self = [f.text for f in self.self_facts[robot_id][:6]]
+         system, user = alice_reflect_request(
+             turns, who=who,
+-            mood_desc=affect_card_line(self.affect[robot_id], chat_id, now) or "",
++            mood_desc=affect_card_line(self.affect[robot_id], self._feeling_scope(chat_id, who), now) or "",
+             existing_diary=existing_diary, existing_self=existing_self,
+             style_label=style_label,
+         )
+@@ -930,11 +954,12 @@ class InnerLifeService:
+             weight = reflection_happy_damp(rejected) if v > self.affect[robot_id].home else 1.0
+             self.affect[robot_id] = appraise_affect(
+                 self.affect[robot_id], word=mood["word"], target_valence=v,
+-                why=mood["why"], scope=chat_id, now_ms=now,
++                why=mood["why"], scope=self._feeling_scope(chat_id, who), now_ms=now,
+                 weight=weight, private=mood["private"],
+             )
+             self.palette_mood[robot_id] = update_palette_mood(
+-                self.palette_mood[robot_id], chat_id, now, reflection_valence=v,
++                self.palette_mood[robot_id], self._feeling_scope(chat_id, who), now,
++                reflection_valence=v,
+             )
+         cur_v = affect_valence_at(self.affect[robot_id], now)
+         shock = min(1.0, abs(cur_v - self.affect[robot_id].home) / 0.8)
+@@ -1306,6 +1331,13 @@ class InnerLifeService:
+ 
+     def _consider_thoughts(self, robot_id, now):
+         view = self._view(robot_id)
++        # Three remarks nobody answered used to silence her for the rest of the day.
++        if view and view.get("count", 0) > 0:
++            self.alone_since[robot_id] = None
++        elif self.alone_since[robot_id] is None:
++            self.alone_since[robot_id] = now
++        elif now - self.alone_since[robot_id] >= NEW_AUDIENCE_MS:
++            self.unanswered_proactive[robot_id] = 0
+         blocked = self._thought_block(robot_id, now, view)
+         if blocked:
+             self._set_thought(robot_id, blocked)
+diff --git a/packages/annie-brain/src/annie_brain/alice_aliveness.py b/packages/annie-brain/src/annie_brain/alice_aliveness.py
+index b3025ed..a005a19 100644
+--- a/packages/annie-brain/src/annie_brain/alice_aliveness.py
++++ b/packages/annie-brain/src/annie_brain/alice_aliveness.py
+@@ -268,16 +268,21 @@ def plain_affect_word(valence: float) -> str:
+ 
+ 
+ def human_ago(ms: int) -> str:
+-    s = max(0, ms) / 1000.0
+-    if s <= 300:
++    """Coarse on purpose: this text sits in the session instructions, so a line that
++    counted minutes resent the whole prompt every minute of an idle hour."""
++    minutes = max(0, ms) // MIN_MS
++    if minutes < 10:
+         return "刚才"
+-    if s <= 1800:
+-        return f"{max(1, round(s / 60))} 分钟前"
+-    if s <= 3600:
+-        return "半小时前"
+-    if s < 24 * 3600:
+-        return f"{max(1, round(s / 3600))} 小时前"
+-    return f"{max(1, round(s / 86400))} 天前"
++    if minutes < 60:
++        return "不久前"
++    if minutes < 24 * 60:
++        return f"约{minutes // 60}小时前"
++    return f"约{minutes // (24 * 60)}天前"
++
++
++def human_span(ms: int) -> str:
++    """How long, not when: “过了约2小时”."""
++    return "好一会儿" if ms < HOUR_MS else human_ago(ms).removesuffix("前")
+ 
+ 
+ def reconcile_mood_line(raw_mood: str | None, context_text: str = "") -> str | None:
+@@ -308,8 +313,9 @@ def affect_card_line(
+     target_shift = abs((state.appraisal_valence or state.home) - state.home)
+     word = state.word if abs(shift) >= target_shift / 2.0 else fading_word(state.word)
+     when = human_ago(now_ms - (state.appraisal_at_ms or now_ms))
+-    note = "，我说过这事先不追究了" if state.let_go else ""
+-    if state.private and state.scope != scope:
++    note = "，对方已经道过歉" if state.let_go else ""
++    # Someone else's doing is never put on the person in front of her.
++    if state.scope != scope:
+         base = "心情不错" if (state.appraisal_valence or 0.0) >= state.home else "有点低落"
+         return reconcile_mood_line(f"{base}（{when}，因为别处的一件事）", stop_context)
+     if not allow_reason or not state.why:
+@@ -709,8 +715,8 @@ def echo_fact_block(
+         return None, []
+     shown = window[-max_lines:]
+     lines = [
+-        f"- [{human_ago(now_ms - at)}] \"{text[:ECHO_CHARS]}{'…' if len(text) > ECHO_CHARS else ''}\""
+-        for at, text in shown
++        f"- \"{text[:ECHO_CHARS]}{'…' if len(text) > ECHO_CHARS else ''}\""
++        for _at, text in shown
+     ]
+     if repeated:
+         tags = "、".join(f"「{s}」{n}次" for s, n in repeated)
+@@ -1090,12 +1096,25 @@ REJECTION_PRIOR_RECOVERIES = 3
+ REJECTION_BASE_TAU_MS = 2 * HOUR_MS
+ REJECTION_FADED = 0.01
+ 
++# The fast path only takes words that are plainly said to her. Alice asks a model with the chat
++# around the line for this, because literal reading misfires (llm/tone.ts); in 2,143 recorded turns
++# a bare word search was wrong 10 times out of 18: “没让你退下”, “你让他闭嘴，他就直接待机” told to a
++# customer, “咱刚才说话太多了” between two people. What this misses is left to the decision model.
++TONE_MAX_CHARS = 30
++_LEAD = r"^(?:小[安爱艾][妮你]?|安妮|喂|行了|好了|那|你|他妈的?|妈的|请|先|就|快|赶紧|给我|能不能|可不可以|真|也)*"
+ _EXPLICIT_STOP_RE = re.compile(
+-    r"(?:闭嘴|别说了|别说话|别再说了|别理我|别回我|别烦我|别搭理我|走开|滚开|滚一边去|你退下|给我闭嘴|安静点吧)"
++    _LEAD + r"(?:闭嘴|别再?说了|别说话|别(?:理|回|烦|搭理)我|走开|滚)"
++)
++_EXPLICIT_HUSH_RE = re.compile(
++    _LEAD + r"(?:少说(?:点|两句)|别插话|话(?:真|太|好)?多|(?:怪|有点|真够?|好|太)?(?:烦人|吵|烦)(?:死了|的)?$)"
+ )
+-_EXPLICIT_HUSH_RE = re.compile(r"(?:话(?:真|太)?多|少说点|少说两句|怪烦人的|有点烦|真烦人|真够烦的|烦死了|吵死了|别插话)")
++_CLAUSE_RE = re.compile(r"[，。！!？?；;、\s]+")
+ _EXPLICIT_ALOOF_RE = re.compile(r"^(?:行了随便吧?|随便你?|哦+|嗯+|行吧|懒得理你|算了不聊了)[。.!！~～\s]*$")
+-_EXPLICIT_HOSTILE_RE = re.compile(r"(?:真蠢|笨死了|傻(?:逼|瓜|子)|垃圾|废物|智障|有病|滚犊子|神经病)")
++# “我爸有病住院了” and “垃圾桶在哪” are not insults; “傻瓜” is mostly fond.
++_INSULT = r"(?:蠢|笨死|傻[逼子]|垃圾(?![桶分袋车站])|废物(?!利用)|智障|有病(?![历人房毒情])|神经病)"
++_EXPLICIT_HOSTILE_RE = re.compile(
++    rf"(?:你|小[安爱艾][妮你]?|安妮)[^我他她它]{{0,6}}{_INSULT}|{_LEAD}{_INSULT}[吧啊呀]?$|滚犊子"
++)
+ _EXPLICIT_APOLOGY_RE = re.compile(
+     r"(?:对不起|对不住|抱歉|不好意思|刚才(?:说重了|我错了|态度不好|不该那样)|别生气|原谅我|算了别气)"
+ )
+@@ -1123,10 +1142,11 @@ def detect_turn_tone_signals(
+     Fast 0ms detector for explicit Chinese cues, refined when an async appraisal arrives.
+     """
+     text = str(user_text or "").strip()
+-    stop = bool(_EXPLICIT_STOP_RE.search(text))
+-    hush = bool(_EXPLICIT_HUSH_RE.search(text))
++    clauses = _CLAUSE_RE.split(text) if len(text) <= TONE_MAX_CHARS else ()
++    stop = any(_EXPLICIT_STOP_RE.match(clause) for clause in clauses)
++    hush = any(_EXPLICIT_HUSH_RE.match(clause) for clause in clauses)
+     aloof = bool(_EXPLICIT_ALOOF_RE.fullmatch(text)) and not stop
+-    explicit_hostile = bool(_EXPLICIT_HOSTILE_RE.search(text))
++    explicit_hostile = any(_EXPLICIT_HOSTILE_RE.search(clause) for clause in clauses)
+     apology = bool(_EXPLICIT_APOLOGY_RE.search(text)) and not stop and not explicit_hostile
+ 
+     # In savage banter mode, playful insults without stop/hush are not genuine rejection.
+@@ -1325,6 +1345,9 @@ def feedback_intrinsic_gain(affect_valence: float, social_ou: float = 0.0) -> fl
+ # ---- 9. Mood-Gated Authentic Register Palette (sidecars/Alice-main/.../palette.ts) ----
+ PALETTE_HALF_LIFE_MS = 2 * HOUR_MS
+ PALETTE_ROTATION_WINDOW_MS = 15 * MIN_MS
++# Alice's two hours fit messages minutes apart. Face to face a few ordinary exchanges thaw her
++# (the scar keeps the memory), and a stranger's rudeness is not waiting for the next visitor.
++PALETTE_THAW = 0.12
+ 
+ # Full 12-register Alice POOL_AUTHENTIC emotional spectrum (sidecars/Alice-main/runtime/src/mechanisms/palette.ts)
+ # expressed strictly as non-quotable reaction methods (zero fixed sample lines, because live
+@@ -1370,9 +1393,12 @@ def decayed_palette_valence(state: PaletteMood, now_ms: int) -> float:
+     return state.valence * (0.5 ** ((now_ms - state.at_ms) / PALETTE_HALF_LIFE_MS))
+ 
+ 
+-def is_palette_hurt_here(state: PaletteMood, scope: str, now_ms: int) -> bool:
++def is_palette_hurt_here(
++    state: PaletteMood, scope: str, now_ms: int, *, stranger: bool = False,
++) -> bool:
+     hurt_at = state.hurt_scopes.get(scope)
+-    return hurt_at is not None and 0 <= now_ms - hurt_at < PALETTE_HALF_LIFE_MS
++    window = EPHEMERAL_STRANGER_TTL_MS if stranger else PALETTE_HALF_LIFE_MS
++    return hurt_at is not None and 0 <= now_ms - hurt_at < window
+ 
+ 
+ def update_palette_mood(
+@@ -1406,10 +1432,15 @@ def update_palette_mood(
+             if next_v >= 0:
+                 pruned.pop(scope, None)
+             return PaletteMood(valence=next_v, at_ms=now_ms, hurt_scopes=pruned)
++        if scope in pruned:
++            next_v = _clamp(decayed + PALETTE_THAW, -1.0, 1.0)
++            if next_v >= 0:
++                pruned.pop(scope, None)
++            return PaletteMood(valence=next_v, at_ms=now_ms, hurt_scopes=pruned)
+     if reflection_valence is not None:
++        # Feeling bad is not being hurt: a sad story she reflected on (“心疼，TA被裁员了”) must not
++        # lock her into answering that person coldly. Only what was said to her does (palette.ts).
+         next_v = _clamp(decayed * 0.4 + reflection_valence * 0.6, -1.0, 1.0)
+-        if reflection_valence < -0.25:
+-            pruned[scope] = now_ms
+         return PaletteMood(valence=next_v, at_ms=now_ms, hurt_scopes=pruned)
+     return PaletteMood(valence=decayed, at_ms=now_ms, hurt_scopes=pruned)
+ 
+@@ -1422,6 +1453,7 @@ def authentic_register_hint(
+     turn_seq: int = 0,
+     style_id: str | None = None,
+     scar: float = 0.0,
++    stranger: bool = False,
+ ) -> tuple[str | None, bool]:
+     """Alice paletteAuthentic: return ``(register_cadence_block, deep_hurt_active)``.
+ 
+@@ -1429,7 +1461,7 @@ def authentic_register_hint(
+     physical-robot grounded) so audio-native Realtime models inherit Alice's relaxed,
+     zero-preaching, zero-exclamation rhythm instead of collapsing into chatbot clichés.
+     """
+-    hurt_here = is_palette_hurt_here(state, scope, now_ms)
++    hurt_here = is_palette_hurt_here(state, scope, now_ms, stranger=stranger)
+     mood_now = decayed_palette_valence(state, now_ms)
+     if hurt_here or scar >= 0.28:
+         if style_id == "annie-savage":
+@@ -1713,7 +1745,7 @@ def since_last_line(last_turn_ms: int | None, now_ms: int) -> str | None:
+     """Alice prompt.ts sinceLast: surface elapsed gap once >10 min since last exchange."""
+     if not last_turn_ms or now_ms - last_turn_ms < GAP_MARK_MS:
+         return None
+-    return f"离上一句已经过了 {human_ago(now_ms - last_turn_ms)}"
++    return f"离上一句已经过了{human_span(now_ms - last_turn_ms)}"
+ 
+ 
+ def lonely_line(sought_at_ms: int | None, now_ms: int) -> str | None:
+@@ -1723,7 +1755,7 @@ def lonely_line(sought_at_ms: int | None, now_ms: int) -> str | None:
+     hour = datetime.fromtimestamp(now_ms / 1000, BEIJING).hour
+     if not (8 <= hour < 22):
+         return None
+-    return f"已经 {human_ago(now_ms - sought_at_ms)}没有人找过我了"
++    return f"已经{human_span(now_ms - sought_at_ms)}没有人找过我了"
+ 
+ 
+ def unrecorded_person_tag(who: str | None, *, has_facts: bool) -> str | None:
+diff --git a/tests/test_alice_aliveness.py b/tests/test_alice_aliveness.py
+index d21e950..b9377a9 100644
+--- a/tests/test_alice_aliveness.py
++++ b/tests/test_alice_aliveness.py
+@@ -117,7 +117,7 @@ def test_alice_dynaffect_ou_mood_conditional_reset_bid_and_stop_reconcile():
+         why="被凶了", scope="c1", now_ms=MORNING,
+     )
+     lg = mark_affect_let_go(hurt, "c1")
+-    assert "先不追究了" in (affect_card_line(lg, "c1", MORNING + MIN_MS) or "")
++    assert "已经道过歉" in (affect_card_line(lg, "c1", MORNING + MIN_MS) or "")  # she never said she let it go
+ 
+ 
+ # ---- 2. Dual-track bond/scar + booth stranger isolation ------------------------------
+@@ -446,7 +446,8 @@ def test_alice_subjective_reflection_self_facts_and_time_gap_guards():
+     assert len(select_self_facts(facts, MORNING + HOUR_MS, scope="c1", segment_start_ms=MORNING + 50 * MIN_MS)) == 1
+ 
+     assert since_last_line(MORNING, MORNING + 5 * MIN_MS) is None
+-    assert "分钟" in (since_last_line(MORNING, MORNING + 20 * MIN_MS) or "")
++    assert since_last_line(MORNING, MORNING + 20 * MIN_MS) == "离上一句已经过了好一会儿"
++    assert since_last_line(MORNING, MORNING + 2 * HOUR_MS) == "离上一句已经过了约2小时"
+     assert lonely_line(MORNING, MORNING + 5 * HOUR_MS) is not None
+     assert "记不清" in (unrecorded_person_tag("阿杰", has_facts=False) or "")
+     assert unrecorded_person_tag("阿杰", has_facts=True) is None
+diff --git a/tests/test_aliveness_misfires.py b/tests/test_aliveness_misfires.py
+new file mode 100644
+index 0000000..459ed17
+--- /dev/null
++++ b/tests/test_aliveness_misfires.py
+@@ -0,0 +1,189 @@
++"""12-24 review against the original Alice: what must not make her sulk, go silent, or resend her prompt."""
++
++import asyncio
++import json
++from datetime import datetime
++from types import SimpleNamespace
++
++import pytest
++
++from annie_adapters import RuntimeStore
++from annie_brain.alice_aliveness import (
++    BEIJING,
++    MIN_MS,
++    PaletteMood,
++    detect_turn_tone_signals,
++    is_palette_hurt_here,
++    update_palette_mood,
++)
++from annie_core import NormalizedEvent
++from annie_runtime.inner_life import InnerLifeService
++
++MORNING = int(datetime(2026, 12, 24, 10, 0, tzinfo=BEIJING).timestamp() * 1000)
++HURT = "刚被对方嫌烦"
++
++
++@pytest.mark.parametrize("text", [
++    # Recorded lines a bare word search took for “shut up”.
++    "没让你退下。", "你退下了吗？", "啊，小安妮。你让他闭嘴，他就直接待机。", "然后你让他闭嘴，他就直接就退下了。",
++    "那个是咱刚才说话太多了。哦。我是看你手上那个麦克风。嗯。", "直接用退下退下闭嘴。",
++    "嗯。这个最好是闭嘴，万一他那个中间他有环境去。好，你退",
++    # Words that only look like an insult.
++    "我爸有病住院了", "你看垃圾桶在哪", "废物利用怎么做", "外面吵死了怎么办", "你个小傻瓜", "他是不是傻子",
++])
++def test_words_not_aimed_at_her_do_not_hurt(text):
++    signals = detect_turn_tone_signals(text)
++    assert (signals.stop, signals.hush, signals.tone) == (False, False, "neutral")
++
++
++@pytest.mark.parametrize("text", [
++    "你他妈闭嘴。", "喂，闭嘴。", "你先闭嘴吧，不想听你说话了，退下吧。", "小安妮，你傻逼吗？", "问你，你是傻子吗？当时那么早。",
++    "别说了，话真多，闭嘴吧", "你话真多", "你怎么这么笨死了", "滚开", "别烦我", "你真烦人",
++])
++def test_words_aimed_at_her_still_do(text):
++    assert detect_turn_tone_signals(text).tone == "hostile"
++
++
++def test_a_few_ordinary_exchanges_thaw_her():
++    state = update_palette_mood(PaletteMood(), "@张三", MORNING, signals=detect_turn_tone_signals("你傻逼吗"))
++    turns = 0
++    while is_palette_hurt_here(state, "@张三", MORNING + turns * 20_000):
++        turns += 1
++        state = update_palette_mood(state, "@张三", MORNING + turns * 20_000,
++                                    signals=detect_turn_tone_signals("今天天气怎么样"))
++    assert 3 <= turns <= 6
++
++
++class Client:
++    def __init__(self):
++        self.who, self.choice, self.resent, self.ready = None, "neutral", 0, False
++        self.persona_snapshot = {"style_id": "annie"}
++        self.speakers = SimpleNamespace(
++            public=lambda: {"status": "matched", "name": self.who} if self.who else {"status": "unknown"})
++
++    def active_persona_profile(self):
++        return {"label": "机灵", "self": ""}
++
++    def inner_changed(self):
++        self.resent += 1
++
++    def publish(self, _kind, **_fields):
++        pass
++
++    async def ask_decision(self, _state, _questions):
++        return {"mood": {"choice": self.choice, "confidence": 0.9}}, "d3-test"
++
++
++class Reflecting:
++    model = "test"
++
++    async def close(self):
++        pass
++
++    async def complete(self, system, _user, *, max_tokens=200):
++        if "主观小日记" in system:
++            return json.dumps({"entries": [], "self": [], "mood": {
++                "word": "心疼", "why": "TA今天被裁员了", "level": 1}}, ensure_ascii=False)
++        return "{}"
++
++
++def drive(tmp_path, scenario, *, view=None, alice=None):
++    async def run():
++        store = RuntimeStore(tmp_path / "rt.db")
++        store.migrate()
++        clock, client = {"now": MORNING}, Client()
++        monitor = SimpleNamespace(people_view=lambda: view)
++        runtime = SimpleNamespace(
++            store=store, robots={"a": SimpleNamespace(chat_id="booth", persona_id="annie")},
++            realtime={"a": client}, room_monitors={"a": monitor} if view is not None else {})
++        service = InnerLifeService(runtime, alice_chat=alice, clock=lambda: clock["now"])
++        await service.start()
++
++        async def say(text, reply="嗯"):
++            clock["now"] += 20_000
++            service.on_turn("a", chat_id="booth", user_text=text, reply_text=reply,
++                            input_mode="audio", client=client)
++            while service.tasks:
++                await asyncio.gather(*list(service.tasks), return_exceptions=True)
++        try:
++            await scenario(service, clock, client, say)
++        finally:
++            await service.close()
++
++    asyncio.run(run())
++
++
++def test_someone_confiding_is_not_answered_coldly(tmp_path):
++    async def scenario(service, _clock, client, say):
++        client.choice = "worried"
++        for text in ("我今天被裁员了", "干了五年，说走就走", "不知道怎么跟我妈说", "就想找个人说说话"):
++            await say(text)
++        assert HURT not in service.hint("a")
++
++    drive(tmp_path, scenario, alice=Reflecting())
++
++
++def test_a_strangers_insult_is_not_held_against_the_next_person(tmp_path):
++    async def scenario(service, clock, client, say):
++        await say("小安妮，你傻逼吗？")
++        assert HURT in service.hint("a")
++        clock["now"] += 2 * MIN_MS
++        client.who = "李四"
++        service.on_event("a", NormalizedEvent(kind="vision.known_arrival", source="v", payload={"name": "李四"}))
++        assert HURT not in service.hint("a") and "对方嫌烦" not in service.hint("a")
++        client.who = None
++        clock["now"] += 4 * MIN_MS  # another unrecognised visitor
++        assert HURT not in service.hint("a")
++
++    drive(tmp_path, scenario)
++
++
++def test_someone_she_knows_is_remembered_for_it(tmp_path):
++    async def scenario(service, clock, client, say):
++        client.who = "张三"
++        await say("你他妈闭嘴。")
++        clock["now"] += 20 * MIN_MS
++        assert HURT in service.hint("a")
++        service.on_person_forgotten("a", "张三")
++        assert "张三" not in service.hint("a")
++
++    drive(tmp_path, scenario)
++
++
++def test_standby_words_are_obeyed_not_resented(tmp_path):
++    async def scenario(service, _clock, _client, say):
++        await say("小安妮，你先别说话了。", "好，我歇着")
++        assert HURT not in service.hint("a")
++
++    drive(tmp_path, scenario)
++
++
++def test_an_idle_hour_does_not_keep_resending_the_prompt(tmp_path):
++    async def scenario(service, clock, client, say):
++        for text in ("你好", "介绍一下你自己", "北京天气怎么样"):
++            await say(text)
++        before = client.resent
++        for _ in range(360):
++            clock["now"] += 10_000
++            service._notify("a")
++        assert client.resent - before <= 8
++
++    drive(tmp_path, scenario)
++
++
++def test_remarks_nobody_answered_do_not_silence_her_for_the_next_visitor(tmp_path):
++    view = {"count": 1, "names": [], "gaze_name": None}
++
++    async def scenario(service, clock, _client, _say):
++        service.unanswered_proactive["a"] = 3
++        service._consider_thoughts("a", clock["now"])
++        clock["now"] += 5 * MIN_MS
++        service._consider_thoughts("a", clock["now"])
++        assert service.unanswered_proactive["a"] == 3  # the same person is still there
++        view["count"] = 0
++        for _ in range(7):
++            clock["now"] += 10_000
++            service._consider_thoughts("a", clock["now"])
++        assert service.unanswered_proactive["a"] == 0
++
++    drive(tmp_path, scenario, view=view)
+-- 
+2.43.0
+

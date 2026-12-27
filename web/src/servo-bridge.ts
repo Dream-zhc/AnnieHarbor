@@ -1,6 +1,6 @@
 // 同源标签页实时镜像桥：主工作台「表情预览」仅在有独立「舵机监控」标签页监听时，
 // 按 30 Hz 推送当前发往 3D/嵌入式的目标姿态与 ARKit 52 权重，无人监听时零开销。
-import {ARKIT_COUNT} from './face-frames.ts';
+import {ARKIT_COUNT,type LipCue} from './face-frames.ts';
 import type {ControlMode,HeadPose} from './face-rig.ts';
 
 export type MonitorTargetSnapshot={
@@ -13,6 +13,7 @@ export type MonitorTargetSnapshot={
   source:string|null;
   semanticEmotion:string|null;
   head:HeadPose;
+  lipCue?:LipCue;
   breath?:number; // 仅同源网页渲染，不参与执行器映射
   weights:number[];
 };

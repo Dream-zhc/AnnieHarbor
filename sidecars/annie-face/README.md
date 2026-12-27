@@ -1,6 +1,6 @@
 # 表情旁路（Windows 外挂，分支 test/audio2face）
 
-和 `tts_viseme` 嘴型服务、语种旁路一样，独立跑在那台 Windows（RTX 4060）上：只读订阅各机器人 Room 的 `reb_tts`（主脑发给扬声器的同一份 24 kHz TTS 声音），实时算成 52 个 ARKit 表情权重（每秒 30 帧），按 `reb_tts` 的采样游标打好时间，发回同一个 Room 的 `reb_sam`。工作台“表情预览”按扬声器报到 `reb_voice` 的播放进度（或本页网页试听的 AudioWorklet 真实消耗游标）取帧，驱动 3D 白模或本机选择文件夹读取的 MMD 模型。
+和 `tts_viseme` 嘴型服务、语种旁路一样，独立跑在那台 Windows（RTX 4060）上：只读订阅各机器人 Room 的 `reb_tts`（主脑发给扬声器的同一份 24 kHz TTS 声音），实时算成 52 个 ARKit 表情权重（每秒 30 帧），按 `reb_tts` 的采样游标打好时间，发回同一个 Room 的 `reb_sam`。工作台“表情预览”按扬声器报到 `reb_voice` 的播放进度（或本页网页试听的 AudioWorklet 真实消耗游标）取帧，驱动 3D 白模和本机加载的 MMD、GLB、VRM 角色。
 
 只观察：不改声音、不碰嘴型服务、不往 `reb_tts` 写任何东西，主脑不依赖它（关掉它，对话照常）。真机嘴巴本期仍是 `tts_viseme` 的 6 个口型。
 
@@ -25,7 +25,22 @@
    - SDK 自己的 `fetch_deps.bat` 会把 cmake、ninja 等编译工具缓存到 `D:\packman-repo`，并设置用户环境变量 `PM_PACKAGES_ROOT` 指向它（NVIDIA packman 的做法）。
 4. 之后再双击就直接启动。窗口里每说完一段回复打一行，日志也写在 `logs/face.log`。
 5. 同一台电脑只允许一个实例（占本机端口 37662，自测时可用 `FACE_SINGLETON_PORT` 换一个）。
-6. **更新**：覆盖 `face_service.py`、`config.json`、`*.ps1`、`a2f_bridge\`、`vendor\`；`.venv`、`models`、`a2f` 不用动。改了 `a2f_bridge\main.cpp` 要再运行一次 `install_a2f_win.ps1`（只重编那一个文件）。
+6. **更新**：覆盖 `face_service.py`、`diction.py`、`config.json`、`*.ps1`、`a2f_bridge\`、`vendor\`；`.venv`、`models`、`a2f` 不用动。改了 `a2f_bridge\main.cpp` 要再运行一次 `install_a2f_win.ps1`（只重编那一个文件）。
+
+## Sora 05 中文咬字辅助（可选）
+
+先装好 Audio2Face，在本目录用 PowerShell 执行以下两步。首次下载需要访问 [lipsync-2d 的模型仓库](https://huggingface.co/Lumonopolis/lipsync-2d)。`diction.py` 只使用固定版本，校验文件并试载后才安装到 `models`。日常启动只读本地文件。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-diction.txt
+.\.venv\Scripts\python.exe diction.py
+```
+
+重启表情服务，工作台打开「表情预览」，选择「Sora 05 · 写实」。出现「咬字辅助就绪」表示 Windows 已加载辅助模型。「基础口型」表示仍在使用原来的驱动。用户的 Sora 文件保存在主机的 `sidecars/ARKit模型/Sora05.glb`，不会随 Git 下载。
+
+- 每轮独立使用 A2F 的 16 kHz 输入，CPU 输出 50 Hz 的张口、收圆、闭唇曲线。按 A2F 的帧序号取样，沿用原来的播放游标，不单独等待音频。
+- `face_health.lip_cues` 是可选布尔值。`face_frames.lip_jrc_u8` 是可选 Base64 字符串，按帧交错存放 jawOpen、lipRound、lipClose，每项为 0～255 的一个字节。帧数和起点与同包 `weights` 相同。旧页面忽略该字段，新页面在缺失或解码失败时继续用原帧。
+- 只在 Sora 的预览与监控页渲染阶段校正。原始 52 路权重、舵机目标与真机嘴型不变。将 `config.json` 的 `a2f.lip_cues` 设为 `false` 并重启，即可关闭辅助。没有安装或模型出错时会退回 A2F。
 
 ## 配置 `config.json`
 

@@ -737,3 +737,72 @@ def test_explicit_and_generic_motion_survive_missing_or_failed_decision_model(tm
         assert decided["source"] == "generic_fallback"
 
     live(tmp_path, body)
+
+
+def test_lip_stream_keeps_context_and_aligns_50hz_to_delayed_a2f_frames():
+    spec = importlib.util.spec_from_file_location("diction", SIDECAR / "diction.py")
+    diction = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(diction)
+
+    def features(audio, **kwargs):
+        assert kwargs == {"norm": "fixed", "causal": True}
+        # A hop numbered by its PCM, plus one sample from the preceding hop.
+        return np.stack([audio[::160], np.r_[0, audio[159:-1:160]]], axis=-1)
+
+    class Session:
+        def run(self, _, inputs):
+            mel = inputs["mel_chunk"][:, ::2]
+            h = inputs["h_in"]
+            assert inputs["conv_cache_in"].shape == (1, 288, 248)
+            curves = np.concatenate((mel, (np.arange(mel.shape[1])[None, :, None] + h)), axis=2)
+            return None, None, curves, h + mel.shape[1], inputs["conv_cache_in"]
+
+    audio = np.repeat(np.arange(41, dtype=np.float32), 320)
+    one = diction.LipStream(Session(), features)
+    split = diction.LipStream(Session(), features)
+    one.push(audio, True)
+    assert split.sample(0, 1) is None
+    for block in np.array_split(audio, 17):
+        split.push(block, False)
+    split.push([], True)
+    np.testing.assert_allclose(one.sample(0, 25), split.sample(0, 25))
+    # First output uses two frames of network lookahead and one of preparation.
+    np.testing.assert_allclose(split.sample(0, 1)[0], [3, 2, 3])
+    np.testing.assert_allclose(split.sample(3, 1)[0], [8, 7, 8])
+    assert split.sample(30, 1) is None
+    for _ in range(6):
+        split.push(audio, False)
+    assert len(split.curves) <= 150 and split.sample(0, 1) is None
+
+
+def test_lip_wire_is_optional_and_leaves_actuator_weights_untouched(tmp_path):
+    svc = service(tmp_path, "a2f")
+    stream = face.Stream(("test", 1), 0, 0)
+    frames = np.full((2, 52), .2, np.float32)
+    args = ("roomv2", stream, 0, frames, False, 1, 2)
+    old = svc.frames_message(*args)
+    assert "lip_jrc_u8" not in old
+    stream.state = {"lip_frame": np.array([[0., .6, 1.], [1., .4, 0.]], np.float32)}
+    new = svc.frames_message(*args)
+    assert base64.b64decode(new.pop("lip_jrc_u8")) == bytes([0, 153, 255, 255, 102, 0])
+    assert new == old
+
+
+def test_lip_inference_failure_does_not_drop_audio2face_frame():
+    import struct
+
+    engine = object.__new__(face.A2fEngine)
+    engine.order = np.arange(52)
+    engine.settings = {"retarget": {}, "jaw": face.A2F_JAW, "seal": face.A2F_SEAL}
+    engine.generation = 1
+    engine.heard = {}
+    ack = b"K" + struct.pack("<I", 0)
+    engine.proc = FakeBridge([ack, bridge_frame(0, 0, np.full(52, .2)), ack])
+
+    def unavailable():
+        raise RuntimeError("optional model is unavailable")
+
+    engine.lip_factory = unavailable
+    frames, state, offset = engine.infer(np.zeros(2400, np.float32), None, None)
+    assert offset == 0 and frames.shape == (1, 52) and frames.any()
+    assert state["lip_frame"] is None and engine.lip_factory is None

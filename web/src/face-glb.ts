@@ -643,7 +643,7 @@ export async function createGlbView(
         semanticMood=emotion;
         semanticSounds=sounds??[];
       },
-      update(weights,pose,expressionGain,breath=0,speaking=false){
+      update(weights,pose,expressionGain,breath=0,speaking=false,lipCue){
         const nowMs=performance.now();
         const elapsed=Math.max(0,(nowMs-lastUpdate)/1000);
         const dt=Math.min(0.1,elapsed);
@@ -697,7 +697,7 @@ export async function createGlbView(
           }
         }
         if(arkit){
-          const rendered=lily?projectLilyFace(weights,speaking,lily):sora?projectSoraFace(weights,speaking,sora):weights;
+          const rendered=lily?projectLilyFace(weights,speaking,lily):sora?projectSoraFace(weights,speaking,sora,lipCue):weights;
           if(sora){
             const pucker=sora[ARKIT_INDEX.mouthPucker]+sora[ARKIT_INDEX.mouthFunnel];
             oralLight.value=1-0.92*THREE.MathUtils.smoothstep(pucker,0.15,0.86);

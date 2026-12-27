@@ -206,3 +206,33 @@ test('lookahead tells a phrase pause from the end of the reply and from frames n
   gap.stop(streamKey('turn-a',1),0);
   assert.equal(gap.lookahead(0).until,'unknown');
 });
+
+test('optional lip cues follow the 24 kHz cursor across packets and cannot survive a gap or stop',()=>{
+  const timeline=new FaceTimeline(),out=new Float32Array(ARKIT_COUNT);
+  const add=(seq,start,values,epoch=1)=>timeline.add(decodeFaceFrames(message(seq,start,1,()=>51,
+    {stream_epoch:epoch,lip_jrc_u8:values&&Buffer.from(values).toString('base64')})),0);
+  add(1,0,[0,0,255]);add(2,800,[255,204,0]);add(3,2400,[0,255,0]);
+  assert.equal(timeline.sample(400,out),'active');
+  assert.deepEqual(timeline.lipCue,{jaw:0.5,round:0.4,close:0.5});
+  assert.ok(out.every(v=>Math.abs(v-.2)<1e-6));
+  timeline.sample(1200,out);
+  assert.deepEqual(timeline.lipCue,{jaw:1,round:0.8,close:0});
+  timeline.sample(1800,out);
+  assert.equal(timeline.lipCue,undefined);
+  timeline.sample(2400,out);
+  timeline.stop(timeline.key,99900);
+  assert.equal(timeline.lipCue,undefined);
+  add(4,3200,[255,0,0]);
+  assert.equal(timeline.sample(3200,out),'after');
+  add(1,0,[0,255,0],2);
+  timeline.sample(0,out);
+  assert.equal(timeline.lipCue.round,1);
+  add(1,0,null,3);
+  assert.equal(timeline.lipCue,undefined);
+  add(2,800,[0,255],3);
+  for(const cursor of [0,800]){
+    assert.equal(timeline.sample(cursor,out),'active');
+    assert.equal(timeline.lipCue,undefined);
+  }
+  assert.equal(decodeFaceFrames(message(1,0,1,()=>0,{lip_jrc_u8:'!!!!'})).lips,undefined);
+});

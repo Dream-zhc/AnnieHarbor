@@ -72,7 +72,7 @@ export function decisionText(row:Decision|null){
 const SOURCE_LABELS:Record<string,string>={speaker:'机器人扬声器',browser_test:'网页试听',audition_jaw:'网页试听 · 音量补口型',estimate:'按到达时间估算'};
 
 type Health={status:string;engine?:string;device?:string;reason?:string;inferMs?:number;latencyMs?:number;
-  ttsConnected?:boolean;a2e?:boolean;at:number};
+  ttsConnected?:boolean;a2e?:boolean;lipCues?:boolean;at:number};
 type View={speaking:boolean;source:string|null;frames:number;late:number;latencyMs:number|null;
   inferMs:number|null;health:Health|null;rooms:Record<string,RoomState>;active:string[];
   mode:ControlMode;servos:number[];activeModel:string[];alive:PerceptionSnapshot;
@@ -90,12 +90,13 @@ export function socialText(social:CoExpressionReadout){
   return smile+state+(social.distance?` · ${social.distance.toFixed(1)} 米`:'');
 }
 
-export function healthText(health:Health|null,now:number){
+export function healthText(health:Health|null,now:number,sora=false){
   if(!health||now-health.at>HEALTH_STALE_MS)return {text:'表情服务未接入',tone:'bad',
     title:'没收到 face_health：在 Windows 上运行 sidecars/annie-face/start_win.bat'};
   if(health.status==='loading')return {text:'表情服务加载模型',tone:'warn',title:'第一次启动要加载模型（Audio2Face-3D 约 1 秒）'};
   if(health.status==='error')return {text:'表情服务出错',tone:'bad',title:health.reason??'模型加载失败'};
   const parts=[health.a2e?'A2F + A2E':health.engine?.toUpperCase()??'LAM',health.device??'',
+    sora?(health.lipCues?'咬字辅助就绪':'基础口型'):'',
     health.inferMs!=null?`推理 ${health.inferMs} ms`:''].filter(Boolean);
   return {text:'表情服务在线 · '+parts.join(' · '),tone:health.ttsConnected===false?'warn':'good',
     title:health.ttsConnected===false?'旁路没连上 reb_tts':'旁路在线，正在听 reb_tts'};
@@ -388,7 +389,9 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       face.setSemanticMood?.(mood,sounds,nowSec);
       sampleVirtualServos(state.shown,head,state.servoFrame);
       state.neckDeg=headPoseToProtocolDeg(head);
+      const lipCue=speaking&&source!=='audition_jaw'?timeline.lipCue:undefined;
       servoPublisherRef.current?.publish({
+        lipCue,
         roomId:roomId??null,
         tsMs:Date.now(),
         mode:state.layer.mode,
@@ -398,7 +401,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         breath:state.layer.breathLift,head,
         weights:state.shown as unknown as number[],
       });
-      face.update(state.shown,head,amount,state.layer.breathLift,speaking);face.render();
+      face.update(state.shown,head,amount,state.layer.breathLift,speaking,lipCue);face.render();
       state.speaking=speaking;state.source=source;
       if(state.layer.previewLabel!==lastPreviewLabel){
         lastPreviewLabel=state.layer.previewLabel;
@@ -475,7 +478,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
               device:typeof m.device==='string'?m.device:undefined,reason:typeof m.reason==='string'?m.reason:undefined,
               inferMs:typeof m.last_infer_ms==='number'?m.last_infer_ms:undefined,
               latencyMs:typeof m.last_latency_ms==='number'?m.last_latency_ms:undefined,
-              a2e:m.a2e===true,ttsConnected:typeof m.tts_connected==='boolean'?m.tts_connected:undefined,at:now};
+              a2e:m.a2e===true,lipCues:m.lip_cues===true,ttsConnected:typeof m.tts_connected==='boolean'?m.tts_connected:undefined,at:now};
           }
         }else if(channel==='voice'){
           state.clock.onReceipt(message,now);
@@ -563,7 +566,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
   },[]);
 
   const now=performance.now();
-  const health=healthText(view?.health??null,now);
+  const health=healthText(view?.health??null,now,local.model==='Sora05.glb');
   const roomsOpen=CORE_CHANNELS.every(channel=>view?.rooms[channel]==='open');
   const activeModelSet=new Set(view?.activeModel??[]);
   const modelByGroup={

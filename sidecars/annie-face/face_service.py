@@ -621,6 +621,10 @@ class FaceService:
             message["semantic_emotion"] = em
         if snd:
             message["semantic_sound"] = list(snd)
+        # Optional preview data, never folded into the raw ARKit / hardware stream.
+        cues = stream.state.get("lip_frame") if isinstance(stream.state, dict) else None
+        if cues is not None and len(cues) == len(frames):
+            message["lip_jrc_u8"] = encode_frames(cues)
         message["weights"] = encode_frames(frames)
         return message
 
@@ -796,6 +800,7 @@ class FaceService:
         return {"type": "face_health", "robot_id": self.robots[room]["robot_id"], "status": self.status,
                 "reason": self.reason, "tts_connected": self.tts_connected[room], "engine": self.engine_name,
                 "device": getattr(self.engine, "device", None),
+                "lip_cues": bool(getattr(self.engine, "lip_factory", None)),
                 "a2e": bool(getattr(self.engine, "with_emotion", False)), "fps": FPS, "layout": "arkit52",
                 "names": list(ARKIT_NAMES), "streams": self.started_streams, "chunks": self.chunks,
                 "backlog_s": round(backlog, 2), "dropped_s": round(self.dropped / TTS_RATE, 2),
@@ -907,6 +912,13 @@ class A2fEngine:
         self.proc = None
         self.generation = 0
         self.track_emotions = {}
+        self.lip_factory = None
+        if self.settings.get("lip_cues", True) and (HERE / "models/lipsync_student_streaming_fp32.onnx").is_file():
+            try:
+                from diction import load_model
+                self.lip_factory = load_model()
+            except Exception:
+                log.exception("lip cues unavailable; continuing with A2F")
         started = time.perf_counter()
         self.start()
         # The first inference builds CUDA state: do it now, not on her first reply.
@@ -1057,6 +1069,17 @@ class A2fEngine:
             index = int(round(timestamp * FPS / A2F_RATE))
             if index >= first:
                 rows[index] = weights
+        state["lip_frame"] = None
+        if getattr(self, "lip_factory", None):
+            try:
+                if "lips" not in state:
+                    state["lips"] = self.lip_factory()
+                state["lips"].push(pcm, last)
+                if rows:
+                    state["lip_frame"] = state["lips"].sample(first, max(rows) + 1 - first)
+            except Exception:
+                self.lip_factory = None
+                log.exception("lip cues disabled after inference error; continuing with A2F")
         if not rows:
             return np.zeros((0, len(ARKIT_NAMES)), np.float32), state, first * HOP
         frames, previous = [], rows.get(first)

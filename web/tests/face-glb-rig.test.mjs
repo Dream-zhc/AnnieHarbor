@@ -191,3 +191,30 @@ test('Lily lowers the upper lid on downward gaze, while preserving winks and hor
   assert.equal(out[i.eyeWideLeft]+out[i.eyeSquintLeft],0);
   assert.equal(out[i.eyeBlinkRight],0);
 });
+
+test('Sora seals a smiling bilabial and releases the same A2F closure on a voiced round vowel',()=>{
+  const i=ARKIT_INDEX,w=new Float32Array(ARKIT_COUNT),out=w.slice();
+  w[i.jawOpen]=0.15;
+  w[i.mouthSmileLeft]=w[i.mouthSmileRight]=0.4;
+  w[i.mouthUpperUpRight]=0.13;
+  w[i.mouthLowerDownLeft]=0.21;
+  w[i.eyeBlinkLeft]=0.7;
+  const original=w.slice();
+  projectSoraFace(w,true,out,{jaw:0.07,round:0,close:0.86});
+  assert.equal(out[i.jawOpen],0);
+  assert.equal(out[i.mouthUpperUpRight]+out[i.mouthLowerDownLeft],0);
+  assert.ok(out[i.mouthSmileLeft]>0.24&&out[i.mouthSmileLeft]<0.4);
+  assert.equal(out[i.eyeBlinkLeft],w[i.eyeBlinkLeft]);
+  assert.deepEqual(w,original);
+
+  // “坡”第 105 帧圆唇形态先到，下颌为零。第 109 帧元音已经响起，A2F 仍在闭唇。
+  w[i.jawOpen]=0;w[i.mouthPucker]=0.24;
+  projectSoraFace(w,true,out,{jaw:0.08,round:0.06,close:0.84});
+  assert.equal(out[i.mouthPucker]+out[i.jawOpen],0);
+  w[i.mouthClose]=w[i.jawOpen]=0.22;
+  projectSoraFace(w,true,out,{jaw:0.51,round:0.6,close:0.12});
+  assert.ok(out[i.mouthPucker]>0.6&&out[i.jawOpen]>0.2&&out[i.jawOpen]<0.3);
+  const ready={jaw:0.51,round:0.6,close:0.12};
+  assert.deepEqual(projectSoraFace(w,false,out,ready),projectSoraFace(w,false,w.slice()));
+  assert.deepEqual(projectSoraFace(w,true,out,{...ready,round:NaN}),projectSoraFace(w,true,w.slice()));
+});

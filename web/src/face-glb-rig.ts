@@ -1,6 +1,6 @@
 // GLB / VRM 角色（如大肥鱼 BlueMaid 6.2）的 ARKit 52 -> 形态键投影、全身动作清单与 21 表面锚点坐标。
 // 纯数据与映射函数，不依赖 DOM/Three.js，便于单元测试与多视图复用。
-import {ARKIT_INDEX,ARKIT_NAMES,type ArkitName} from './face-frames.ts';
+import {ARKIT_INDEX,ARKIT_NAMES,type ArkitName,type LipCue} from './face-frames.ts';
 import type {AnchorSite} from './actuator-protocol.ts';
 import type {ModelMorphAction} from './face-mmd-rig.ts';
 
@@ -85,8 +85,13 @@ export function projectLilyFace(weights:ArrayLike<number>,speaking:boolean,out:F
   return out;
 }
 
+function ramp(x:number){
+  const t=unit(x);
+  return t*t*(3-2*t);
+}
+
 /** Humanoit Sora 05 的 51 个形态缺少 mouthClose。只在视图内消解闭唇与张嘴的冲突。 */
-export function projectSoraFace(weights:ArrayLike<number>,speaking:boolean,out:Float32Array){
+export function projectSoraFace(weights:ArrayLike<number>,speaking:boolean,out:Float32Array,cue?:LipCue){
   const i=ARKIT_INDEX;
   for(let k=0;k<out.length;k++)out[k]=unit(weights[k]??0);
   for(const eye of EYES){
@@ -100,11 +105,27 @@ export function projectSoraFace(weights:ArrayLike<number>,speaking:boolean,out:F
     out[eye.squint]*=open;
   }
   const jaw=out[i.jawOpen],close=out[i.mouthClose];
-  const gap=unit(jaw-close);
-  const seal=close>0?unit(close/Math.max(0.001,jaw)):0;
-  out[i.jawOpen]=gap*(1-0.34*gap);
   const p=out[i.mouthPucker],f=out[i.mouthFunnel];
-  const round=(speaking?1-(1-unit(p+f))**2.35:unit(p+f))*(1-seal);
+  let gap=unit(jaw-close);
+  let seal=close>0?unit(close/Math.max(0.001,jaw)):0;
+  let rounding=speaking?1-(1-unit(p+f))**2.35:unit(p+f);
+  // 短时双唇音收住唇缝。元音已经发声、闭唇信号消退时，松开 A2F 残留的压唇。
+  const voiced=speaking&&cue&&Number.isFinite(cue.jaw)&&Number.isFinite(cue.round)&&Number.isFinite(cue.close);
+  if(voiced){
+    const shut=ramp((cue.close-0.36)/0.42)*ramp((0.40-cue.jaw)/0.27);
+    const voice=ramp((cue.jaw-0.10)/0.24)*ramp((0.59-cue.close)/0.32);
+    const rounded=ramp((cue.round-0.20)/0.47);
+    const release=voice*Math.max(rounded,0.72*ramp((cue.jaw-0.08)/0.24));
+    seal=Math.max(shut,seal*(1-release));
+    rounding=Math.max(rounding,0.86*rounded*ramp((0.74-cue.close)/0.36));
+    // 下颌大开时跟随音节强弱，避免放大后的 A2F 连续数帧卡在上限。
+    gap=Math.max(Math.min(gap,0.08+0.91*unit(cue.jaw)),release*0.55*unit(cue.jaw))*(1-shut);
+    for(const k of [i.mouthPressLeft,i.mouthPressRight,i.mouthRollUpper,i.mouthRollLower]){
+      out[k]*=1-release;
+    }
+  }
+  out[i.jawOpen]=gap*(1-0.34*gap);
+  const round=rounding*(1-seal);
   // 原生 funnel 本身就会张嘴露齿；向前收拢交给 pucker，避免再叠一层大开口。
   out[i.mouthFunnel]=Math.min(round*0.32,f*0.52);
   out[i.mouthPucker]=round-out[i.mouthFunnel];
@@ -116,8 +137,10 @@ export function projectSoraFace(weights:ArrayLike<number>,speaking:boolean,out:F
     const spread=(1-0.82*round)*(1-0.8*seal)*(1-0.45*gap);
     out[i.mouthStretchLeft]*=spread;
     out[i.mouthStretchRight]*=spread;
-    out[i.mouthSmileLeft]*=spread;
-    out[i.mouthSmileRight]*=spread;
+    // 合唇时保留嘴角的上扬，微笑不会跟着每个声母消失。圆唇仍优先收拢。
+    const smile=voiced?(1-0.82*round)*(1-0.30*seal)*(1-0.45*gap):spread;
+    out[i.mouthSmileLeft]*=smile;
+    out[i.mouthSmileRight]*=smile;
   }
   const lift=speaking?0.16*gap*(1-round):0;
   out[i.mouthUpperUpLeft]=Math.max(lift,out[i.mouthUpperUpLeft]);

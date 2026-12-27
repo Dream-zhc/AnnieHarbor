@@ -1,0 +1,3 @@
+# 可选，仅 Sora 05 预览校正。与 Windows 表情服务共用 Python 3.11 环境。
+lipsync-2d==0.3.0
+onnxruntime==1.23.2

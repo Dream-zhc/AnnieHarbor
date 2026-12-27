@@ -18,7 +18,9 @@ export const ARKIT_COUNT=ARKIT_NAMES.length;
 export const ARKIT_INDEX=Object.fromEntries(ARKIT_NAMES.map((name,index)=>[name,index])) as Record<ArkitName,number>;
 export const TTS_RATE=24000;
 
+export type LipCue={jaw:number;round:number;close:number};
 export type FaceChunk={
+  lips?:Uint8Array; // 仅写实预览使用。每帧三个字节，顺序为张口、收圆、闭唇。
   key:string;conversationId:string;epoch:number;seq:number;startSample:number;
   samplesPerFrame:number;count:number;weights:Float32Array;final:boolean;
   latencyMs:number|null;inferMs:number|null;engine:string|null;
@@ -57,6 +59,14 @@ export function decodeFaceFrames(message:unknown,robotId?:string):FaceChunk|null
   if(bytes.length!==Number(count)*ARKIT_COUNT)throw Error('表情帧长度和帧数不符');
   const weights=new Float32Array(bytes.length);
   for(let i=0;i<bytes.length;i++)weights[i]=bytes.charCodeAt(i)/255;
+  let lips:Uint8Array|undefined;
+  // Optional extension. A corrupt cue must not cost us an otherwise valid face packet.
+  if(typeof m.lip_jrc_u8==='string'&&m.lip_jrc_u8.length===Number(count)*4){
+    try{
+      const raw=atob(m.lip_jrc_u8);
+      if(raw.length===Number(count)*3)lips=Uint8Array.from(raw,c=>c.charCodeAt(0));
+    }catch{/* use A2F alone */}
+  }
   const emotionChanges:FaceChunk['emotionChanges']=[];
   if(Array.isArray(m.emotion_changes)){
     for(const change of m.emotion_changes.slice(0,Number(count))){
@@ -68,7 +78,7 @@ export function decodeFaceFrames(message:unknown,robotId?:string):FaceChunk|null
   const semanticSound=Array.isArray(m.semantic_sound)
     ?m.semantic_sound.filter((item):item is string=>typeof item==='string'&&item.trim().length>0):[];
   return {key:streamKey(m.conversation_id,Number(epoch)),emotionChanges,conversationId:m.conversation_id,epoch:Number(epoch),
-    seq:Number(seq),startSample:Number(start),samplesPerFrame:TTS_RATE/30,count:Number(count),weights,
+    seq:Number(seq),startSample:Number(start),samplesPerFrame:TTS_RATE/30,count:Number(count),weights,lips,
     final:m.final===true,latencyMs:number(m.latency_ms),inferMs:number(m.infer_ms),
     engine:typeof m.engine==='string'?m.engine:null,emotion:decodeEmotion(m.emotion),
     semanticEmotion,semanticSound};
@@ -136,6 +146,7 @@ export class FaceTimeline{
   semanticEmotion:string|null=null;
   semanticSound:string[]=[];
 
+  lipCue?:LipCue;
   private retired=new Set<string>();
 
   private retire(key:string){
@@ -146,6 +157,7 @@ export class FaceTimeline{
   reset(key:string|null=null){
     if(key===null)this.retired.clear();
     else if(this.key&&key!==this.key)this.retire(this.key);
+    this.lipCue=undefined;
     this.key=key;this.chunks=[];this.final=false;this.stoppedAt=null;this.firstArrival=null;
     this.firstStart=null;this.frames=0;this.late=0;this.lastLatencyMs=null;this.lastInferMs=null;this.emotion=null;
     this.semanticEmotion=null;this.semanticSound=[];
@@ -175,6 +187,7 @@ export class FaceTimeline{
     if(key!==this.key)return;
     // at_sample is a publication boundary, potentially seconds ahead of the actual speaker.
     this.stoppedAt=atSample??0;
+    this.lipCue=undefined;
     this.emotion=null;
     this.semanticEmotion=null;
     this.semanticSound=[];
@@ -189,6 +202,7 @@ export class FaceTimeline{
 
   /** Writes the interpolated 52 weights at `cursor` into `out`. */
   sample(cursor:number,out:Float32Array):TimelineSample{
+    this.lipCue=undefined;
     if(!this.chunks.length)return 'empty';
     if(this.stoppedAt!==null)return 'after';
     const first=this.chunks[0];
@@ -206,13 +220,19 @@ export class FaceTimeline{
         this.emotion=value;
       }
       const a=frame*ARKIT_COUNT;
-      let next:Float32Array=chunk.weights,b=(frame+1)*ARKIT_COUNT;
+      let next=chunk,b=(frame+1)*ARKIT_COUNT;
       if(frame+1>=chunk.count){
         const following=this.chunks[index+1];
         const contiguous=following&&following.startSample===chunk.startSample+chunk.count*chunk.samplesPerFrame;
-        next=contiguous?following.weights:chunk.weights;b=contiguous?0:a;
+        next=contiguous?following:chunk;b=contiguous?0:a;
       }
-      for(let i=0;i<ARKIT_COUNT;i++)out[i]=chunk.weights[a+i]*(1-t)+next[b+i]*t;
+      for(let i=0;i<ARKIT_COUNT;i++)out[i]=chunk.weights[a+i]*(1-t)+next.weights[b+i]*t;
+      if(chunk.lips){
+        const left=chunk.lips,right=next.lips??left;
+        const u=frame*3,v=next.lips?b/ARKIT_COUNT*3:u;
+        const mix=(k:number)=>(left[u+k]*(1-t)+right[v+k]*t)/255;
+        this.lipCue={jaw:mix(0),round:mix(1),close:mix(2)};
+      }
       return 'active';
     }
     return 'after';

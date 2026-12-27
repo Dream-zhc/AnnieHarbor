@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,type ArkitName} from './face-frames';
+import {ARKIT_COUNT,ARKIT_INDEX,ARKIT_NAMES,type ArkitName,type LipCue} from './face-frames';
 import {bindCanvasCamera,type CameraPreset,FaceCamera} from './face-camera';
 import type {ModelMorphAction} from './face-mmd-rig';
 import type {HeadPose} from './face-rig';
@@ -15,7 +15,7 @@ export const FACE_MODEL_URL='/models/facecap.glb';
 const EYE_YAW=0.45,EYE_PITCH=0.32;
 
 export type FaceView={
-  update(weights:ArrayLike<number>,head:HeadPose,expressionGain?:number,breath?:number,speaking?:boolean):void;
+  update(weights:ArrayLike<number>,head:HeadPose,expressionGain?:number,breath?:number,speaking?:boolean,lipCue?:LipCue):void;
   render():void;
   resize(width:number,height:number):void;
   dispose():void;

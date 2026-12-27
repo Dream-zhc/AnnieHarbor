@@ -18,10 +18,12 @@ from urllib.request import ProxyHandler, build_opener
 
 import uvicorn
 from annie_adapters import load_robots, load_room_server, resolve_database
+from annie_adapters.vision_v3 import VisionV3Client
 from annie_brain.persona import load_personas
 from annie_web import create_app
 
 from annie_runtime import HarborRuntime
+from annie_runtime.maai import MaaiListener
 
 # Physical scripts runnable without .env. Every motion users can name in
 # dialogue (decision_policy._MOTION_NAMES) is here: 摇头/往上看 were missing.
@@ -258,6 +260,27 @@ def memory_options(memory: dict, provider: dict, llm: dict, environ) -> dict:
     }
 
 
+def maai_listener(root: Path, maai: dict, environ, *, check=False) -> MaaiListener:
+    """MaAI starts with the runtime: runtime_defaults [maai], ANNIE_MAAI_ENABLED=0/1 overrides.
+
+    ``--check`` only prints health and leaves, so it never starts it."""
+    enabled = environ.get("ANNIE_MAAI_ENABLED", "1" if maai.get("enabled", False) else "0") == "1"
+    return MaaiListener(root, autostart=enabled and not check)
+
+
+def vision_v3_clients(vision: dict, environ, robot_ids) -> dict:
+    """Vision V3 for the 3D face: runtime_defaults [vision.v3] and .env (docs/规划/睡醒待机与传感器动作绑定.md).
+
+    ANNIE_VISION_V3_ENABLED=0/1 overrides the file; without an address it stays off."""
+    url = environ.get("ANNIE_VISION_V3_URL", "").strip()
+    enabled = environ.get("ANNIE_VISION_V3_ENABLED",
+                          "1" if vision.get("v3", {}).get("enabled", False) else "0") == "1"
+    if not url or not enabled:
+        return {}
+    token = environ.get("ANNIE_VISION_V3_TOKEN", "").strip() or None
+    return {robot_id: VisionV3Client(url, robot_id, token=token) for robot_id in robot_ids}
+
+
 def livekit_room_env(robot_id):
     """The .env key naming a robot's LiveKit room."""
     return "ANNIE_EXHIBIT_LIVEKIT_ROOM_" + "".join(
@@ -448,6 +471,11 @@ def main():
         face_semantic_emotion_enabled=os.environ.get(
             "ANNIE_FACE_SEMANTIC_EMOTION_ENABLED",
             "1" if runtime_defaults.get("face_preview", {}).get("semantic_emotion", True) else "0") == "1",
+        face_doze_after_seconds=float(os.environ.get(
+            "ANNIE_FACE_DOZE_AFTER_SECONDS",
+            runtime_defaults.get("face_preview", {}).get("doze_after_seconds", 60))),
+        maai=maai_listener(root, runtime_defaults.get("maai", {}), os.environ, check=args.check),
+        logs_dir=root / "var/logs",
         tts_mixed_mode_enabled=os.environ.get("ANNIE_TTS_MIXED_MODE_ENABLED", "0") == "1",
         tts_voice=(
             provider_defaults["tts"]["qwen_audio"]["voice"]
@@ -494,6 +522,8 @@ def main():
         motion_options=motions,
         **inner_life_options(runtime_defaults.get("inner_life", {}),
                              provider_defaults["llm"], os.environ),
+        vision_v3=vision_v3_clients(runtime_defaults["vision"], os.environ,
+                                    [robot.robot_id for robot in robots]),
         **vision_intent_options(runtime_defaults["vision"], os.environ,
                                 [robot.robot_id for robot in robots]),
     )

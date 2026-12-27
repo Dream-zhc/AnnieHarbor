@@ -19,6 +19,7 @@ visualllm = "reb_visualllm"
 voice = "reb_voice" # 同一个 roomv2 下，麦克风/扬声器控制与回执，不承载 PCM
 display = "reb_display" # 大屏内部事件。异步旁路，不承载 PCM，也不参与播放控制
 servo = "reb_servo" # 舵机自描述/遥测与头颈连续姿态专用隔离频道，与语音和既有动作解耦
+facecoord = "reb_anniefacecoord_v1" # 嵌入式逐帧发来的人脸坐标，网页 3D 脸据此看人；见 docs/规范/人脸坐标协议.md
 
 [urls]
 main = "ws://192.168.1.47:8090/robot/roomv2/reb_main"
@@ -31,6 +32,7 @@ visualllm = "ws://192.168.1.47:8090/robot/roomv2/reb_visualllm"
 voice = "ws://192.168.1.47:8090/robot/roomv2/reb_voice"
 display = "ws://192.168.1.47:8090/robot/roomv2/reb_display"
 servo = "ws://192.168.1.47:8090/robot/roomv2/reb_servo"
+facecoord = "ws://192.168.1.47:8090/robot/roomv2/reb_anniefacecoord_v1"
 
 [protocol]
 asr_types = ["asr", "ASR_RESULT"]

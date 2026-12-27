@@ -42,6 +42,7 @@ class ProtocolAdapterTests(unittest.TestCase):
                 "voice": "ws://192.168.1.47:8090/robot/roomv2/reb_voice",
                 "display": "ws://192.168.1.47:8090/robot/roomv2/reb_display",
                 "servo": "ws://192.168.1.47:8090/robot/roomv2/reb_servo",
+                "facecoord": "ws://192.168.1.47:8090/robot/roomv2/reb_anniefacecoord_v1",
             },
         )
         self.assertEqual(

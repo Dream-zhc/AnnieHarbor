@@ -50,11 +50,13 @@ class RoomServerConfig:
             if parsed.query or parsed.fragment:
                 raise ValueError(f"Room {name} must not contain query or fragment")
         required_channels = {"main", "tts", "mic", "visualdata", "vision", "sam"}
+        optional_channels = {"visualllm", "voice", "display", "servo", "facecoord"}
         if (not required_channels.issubset(self.channels)
                 or set(self.channels) != set(self.default_urls)
-                or set(self.channels) - required_channels - {"visualllm", "voice", "display", "servo"}):
+                or set(self.channels) - required_channels - optional_channels):
             raise ValueError(
-                "Room config requires six base channels and optional visualllm/voice/display/servo, with matching URLs"
+                f"Room config requires six base channels and optional {'/'.join(sorted(optional_channels))}, "
+                "with matching URLs"
             )
         if not all(self._path_segment(value) for value in self.channels.values()):
             raise ValueError("Room channel names must be URL path segments")

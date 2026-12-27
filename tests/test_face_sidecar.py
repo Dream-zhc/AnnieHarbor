@@ -453,6 +453,7 @@ def test_face_preview_idle_patrol_switch_from_runtime_defaults_and_health(tmp_pa
         "idle_patrol": True,
         "perception_alive": True,
         "semantic_emotion": True,
+        "doze_after_seconds": 60,
     }
     cfg = [RobotConfig(robot_id="annie-a", room_id="roomv2", enabled=True)]
     rt_on = HarborRuntime(
@@ -468,16 +469,21 @@ def test_face_preview_idle_patrol_switch_from_runtime_defaults_and_health(tmp_pa
         face_idle_patrol_enabled=False,
         face_perception_enabled=False,
         face_semantic_emotion_enabled=False,
+        face_doze_after_seconds=0,
     )
     assert rt_on.health()["face_preview"] == {
         "idle_patrol": True,
         "perception_alive": True,
         "semantic_emotion": True,
+        "doze_after_seconds": 60,
+        "vision_v3": False,
     }
     assert rt_off.health()["face_preview"] == {
         "idle_patrol": False,
         "perception_alive": False,
         "semantic_emotion": False,
+        "doze_after_seconds": 0,
+        "vision_v3": False,
     }
 
 

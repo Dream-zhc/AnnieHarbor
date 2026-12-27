@@ -13,10 +13,12 @@ from hashlib import sha256
 from annie_adapters.tts import TTS_LANGUAGE_HINTS, QwenTtsSocket, command, task_id, validate_model
 from annie_core.speech_style import SpeechStyle
 
+from annie_runtime.ambient import frame_dbfs
 from annie_runtime.speech_expression import extract_marks, sounds_as_tags, without_sounds
 
 logger = logging.getLogger(__name__)
 FRAME_BYTES = 960  # 20ms, 24kHz, S16LE, mono; not the 16kHz MIC_AUDIO format.
+AUDIBLE_DBFS = -50.0  # TTS replies open with near-silence: it plays, but nobody hears her yet
 SENTENCE_END = frozenset("。！？!?；;\n")
 CLAUSE_END = frozenset("，,、")
 MIXED_SENTENCE_END = frozenset("。！？!?；;\n.")
@@ -153,6 +155,7 @@ class SpeechOutput:
         self.active_emotion = None
         self.active_sound_tags = ()
         self.run_to_first_pcm_ms = None
+        self.lead_silence_ms = None
         self.first_chars = first_chars
         self.min_chars = min_chars
         self.max_chars = max_chars
@@ -299,6 +302,7 @@ class SpeechOutput:
             "last_stop_evidence": self.last_stop_evidence,
             "speech_style": asdict(self.speech_style) if self.speech_style else None,
             "run_to_first_pcm_ms": self.run_to_first_pcm_ms,
+            "lead_silence_ms": self.lead_silence_ms,
             "mixed_enabled": self.mixed_enabled,
             "mixed_pending_sentences": len(self._mixed_later),
             "mixed_sentences_submitted": self._mixed_sentences_submitted,
@@ -416,6 +420,7 @@ class SpeechOutput:
         self.active_emotion = None
         self.active_sound_tags = ()
         self.run_to_first_pcm_ms = None
+        self.lead_silence_ms = None
         self.cancelled = False
         self.last_stop_reason = None
         self.finished = False
@@ -746,6 +751,7 @@ class SpeechOutput:
         self.active_emotion = None
         self.active_sound_tags = ()
         self.run_to_first_pcm_ms = None
+        self.lead_silence_ms = None
         self.pending = ""
         self._mixed_reset()
         if self._cancel_inflight is current:
@@ -1330,6 +1336,8 @@ class SpeechOutput:
         archive = getattr(self.robot, "audio_archive", None)
         if archive is not None:
             archive.said(pcm, self.robot.session_state())
+        if self.lead_silence_ms is None:
+            self._note_voice_start(pcm)
         self.samples += len(pcm) // 2
         self.frames += 1
         if len(self.pcm_marks) < PCM_MARKS_MAX:
@@ -1355,6 +1363,15 @@ class SpeechOutput:
         if self.frames == 1 or self.frames % 25 == 0:
             self._emit("tts.pcm_published", segment_id=segment_id,
                        bytes=len(pcm), samples=self.samples, frames=self.frames)
+
+    def _note_voice_start(self, pcm):
+        """How much of this reply plays before her voice can be heard; measured, never trimmed."""
+        for offset in range(0, len(pcm), FRAME_BYTES):
+            if frame_dbfs(pcm[offset:offset + FRAME_BYTES]) > AUDIBLE_DBFS:
+                self.lead_silence_ms = round((self.samples + offset // 2) / 24)
+                self._emit("tts.voice_started", lead_silence_ms=self.lead_silence_ms,
+                           voice=self.locked_voice or self.voice)
+                return
 
     def on_playback_receipt(self, message):
         """Reported playback cursor; caller validates wire shape and Room ownership."""

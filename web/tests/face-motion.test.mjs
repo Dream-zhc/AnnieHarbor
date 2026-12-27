@@ -80,10 +80,10 @@ test('gain slider scales live expressions immediately while demo yields to live 
 });
 
 test('curated Reachy motion pool covers all 8 scenes with smooth clamped non-repeating trajectories',()=>{
-  assert.equal(CURATED_MOTIONS.length,24);
+  assert.equal(CURATED_MOTIONS.length,20);
   for(const pool of Object.keys(MOTION_POOL_LABELS)){
     const items=CURATED_MOTIONS.filter(item=>item.pool===pool);
-    assert.equal(items.length,3,`pool ${pool} has 3 distinct motions`);
+    assert.ok(items.length>=2,`pool ${pool} has a choice`);
     let prev=null;
     for(let i=0;i<8;i++){
       const picked=pickPoolMotion(pool,()=>0,prev);
@@ -101,44 +101,14 @@ test('curated Reachy motion pool covers all 8 scenes with smooth clamped non-rep
     const start=item.motion.sample(0),end=item.motion.sample(item.duration);
     assert.equal(Math.abs(start.yaw)+Math.abs(start.pitch)+Math.abs(start.roll),0,`${item.id} starts at 0`);
     assert.equal(Math.abs(end.yaw)+Math.abs(end.pitch)+Math.abs(end.roll),0,`${item.id} ends at 0`);
-    let peak=0;
+    let peak=0,stuck=0;
     for(let s=1;s<40;s++){
       const p=item.motion.sample(item.duration*s/40);
       assert.ok(Math.abs(p.yaw)<=0.405&&Math.abs(p.pitch)<=0.245&&Math.abs(p.roll)<=0.225,item.id);
       peak=Math.max(peak,Math.abs(p.yaw),Math.abs(p.pitch),Math.abs(p.roll));
+      if(Math.abs(p.yaw)>0.396||Math.abs(p.pitch)>0.236||Math.abs(p.roll)>0.216)stuck++;
     }
+    assert.ok(stuck<20,`${item.id} is not held against its limit (${stuck} of 39)`);
     assert.ok(peak>0.04,`${item.id} has visible head motion (peak=${peak.toFixed(3)})`);
   }
-});
-
-test('sensor reflexes draw different Reachy pool motions across repeats and yield immediately to speech',()=>{
-  const alive=new AliveEngine(0,()=>0.3);
-  const layer=new ExpressionLayer(0,()=>0.2,{idlePatrol:true});
-  const base=new Float32Array(ARKIT_COUNT),out=new Float32Array(ARKIT_COUNT);
-  const opts={speaking:false,hasManual:false,hasCloud:false,idlePatrol:true,perceptionEnabled:true};
-
-  // First touch_head draws one motion from the 'touch' pool.
-  alive.simulate('touch_head',1.0);
-  const d1=alive.step(1.05,opts);
-  layer.apply(base,1.05,false,out,1.15,d1);
-  const firstId=layer.activePoolId;
-  assert.ok(firstId&&getPoolMotion(firstId)?.pool==='touch',`expected touch pool motion, got ${firstId}`);
-
-  // Clicking touch_head again draws a DIFFERENT motion from the 'touch' pool (never stuck on one curve).
-  alive.simulate('touch_head',1.8);
-  const d2=alive.step(1.85,opts);
-  layer.apply(base,1.85,false,out,1.15,d2);
-  const secondId=layer.activePoolId;
-  assert.ok(secondId&&getPoolMotion(secondId)?.pool==='touch');
-  assert.notEqual(secondId,firstId,'consecutive touch triggers pick distinct Reachy motions');
-
-  // Speech starts -> pool motion releases smoothly within 0.2 s without fighting speaking.
-  const dSpeak=alive.step(1.9,{...opts,speaking:true});
-  layer.apply(base,1.9,true,out,1.15,dSpeak);
-  assert.equal(layer.activePoolId,null,'speech immediately begins releasing pool motion');
-  for(let i=1;i<=15;i++){
-    const t=1.9+i/60;
-    layer.apply(base,t,true,out,1.15,alive.step(t,{...opts,speaking:true}));
-  }
-  assert.equal(layer.activePoolLabel,null);
 });

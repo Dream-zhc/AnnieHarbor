@@ -341,7 +341,7 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
         breath:state.layer.breathLift,head,
         weights:state.shown as unknown as number[],
       });
-      face.update(state.shown,head,amount,state.layer.breathLift);face.render();
+      face.update(state.shown,head,amount,state.layer.breathLift,speaking);face.render();
       state.speaking=speaking;state.source=source;
       if(state.layer.previewLabel!==lastPreviewLabel){
         lastPreviewLabel=state.layer.previewLabel;
@@ -373,7 +373,8 @@ export function FacePreview({roomId,urls,onClose,onInterrupt,selection,faceConfi
       if(disposed)return;
       if(typeof model==='string'){
         selectModel(null);
-        setFolderError(modelLabel(model)+'加载失败，已切换白模。请检查本机 PMX 与贴图。');
+        const detail=isGlbModel(model)?(reason instanceof Error?reason.message:'请检查本机 GLB / VRM 文件。'):'请检查本机 PMX 与贴图。';
+        setFolderError(modelLabel(model)+'加载失败，已切换白模。'+detail);
       }else setError(modelLabel(model)+'加载失败，请检查模型和贴图。'+(reason instanceof Error?reason.message:String(reason)));
     });
     const resize=new ResizeObserver(entries=>{

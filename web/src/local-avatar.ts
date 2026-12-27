@@ -3,6 +3,10 @@ import {useEffect,useState} from 'react';
 const HAKU='现代都市真实弱音拖鞋_1.pmx';
 // 带 ARKit 52 形态的模型（sidecars/ARKit模型/）：A2F 的 52 个通道直接驱动，咬字细节不丢。
 const ARKIT_MODELS:Record<string,{label:string;credit:string;title:string}>={
+  'Sora05.glb':{label:'Sora 05 · 写实',credit:'Humanoit · Sora 05',
+    title:'本机导出，51 个原生表情，闭唇由预览层补偿。仅本机预览。'},
+  'Lily-ARKit.glb':{label:'Lily · 表情试绑',credit:'Lily · 本机表情试绑',
+    title:'基于本机 Lily 导出模型补制的表情形态，保留原模型署名。仅本机预览。'},
   'mpfb.glb':{label:'写实 · MPFB（CC0）',credit:'模型　TalkingHead 示例 · MPFB/MakeHuman（CC0）',
     title:'met4citizen/TalkingHead avatars/mpfb.glb，CC0，可商用'},
   'PS_Female.vrm':{label:'VRoid · 完美同步（可商用）',credit:'模型　hinzka 52blendshapes-for-VRoid-face',
@@ -63,7 +67,7 @@ export function useAnnaLibrary(){
 }
 
 /** `model`: the local model whose textures/ (or spa/) folder holds `path`. */
-export async function localFile(path:string,signal:AbortSignal,model?:string){
+async function localResource(path:string,signal:AbortSignal,model?:string){
   const relative=path.replaceAll('\\','/');
   const texture=/^(textures?|spa)\/([^/:]+\.(?:png|jpe?g))$/i.exec(relative);
   if(!LOCAL_MODELS.includes(relative)&&!texture)throw Error('模型引用的资源不在允许的本机模型目录内');
@@ -71,5 +75,24 @@ export async function localFile(path:string,signal:AbortSignal,model?:string){
   const query=texture&&model?'?'+new URLSearchParams({model,folder:texture[1]}):'';
   const response=await fetch('/api/local-avatar/asset/'+encodeURIComponent(name)+query,{signal,mode:'same-origin'});
   if(!response.ok)throw Error('缺少本机模型资源 '+name);
+  return {response,name};
+}
+
+export async function localFile(path:string,signal:AbortSignal,model?:string){
+  const {response,name}=await localResource(path,signal,model);
   return new File([await response.blob()],name);
+}
+
+// GLTFLoader 直接使用 ArrayBuffer。大模型在 Ego Lite 中经 Response.blob() 中转可能读取失败。
+export async function readGlbBuffer(model:File|string,signal:AbortSignal){
+  signal.throwIfAborted();
+  const source=typeof model==='string'?(await localResource(model,signal)).response:model;
+  const limit=64*1024*1024;
+  const tooLarge='请选择不超过 64 MiB 的 GLB / VRM 文件';
+  const size='size' in source?source.size:Number(source.headers.get('content-length'));
+  if(size>limit)throw Error(tooLarge);
+  const buffer=await source.arrayBuffer();
+  signal.throwIfAborted();
+  if(buffer.byteLength>limit)throw Error(tooLarge);
+  return buffer;
 }

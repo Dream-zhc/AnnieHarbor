@@ -5,12 +5,64 @@ import {ANCHOR_SITES} from '../src/actuator-protocol.ts';
 import {
   arkitMorphIndex,
   arkitMouthGains,
+  projectLilyFace,
+  projectSoraFace,
   isArkitRig,
   BLUEMAID_ANCHORS_LOCAL,
   buildGlbModelActions,
   GLB_BODY_CLIPS,
   projectGlbFaceMorphs,
 } from '../src/face-glb-rig.ts';
+
+test('Sora compensates for the missing mouthClose without modifying the source frame',()=>{
+  const i=ARKIT_INDEX,w=new Float32Array(ARKIT_COUNT),out=w.slice();
+  w[i.jawOpen]=w[i.mouthClose]=0.33;
+  w[i.mouthPucker]=0.14;w[i.mouthFunnel]=0.1;
+  w[i.mouthLowerDownLeft]=0.1;w[i.mouthUpperUpRight]=0.2;
+  const original=w.slice();
+  assert.equal(projectSoraFace(w,true,out),out);
+  assert.deepEqual(w,original);
+  for(const k of [i.jawOpen,i.mouthFunnel,i.mouthPucker,i.mouthLowerDownLeft,i.mouthUpperUpRight]){
+    assert.equal(out[k],0);
+  }
+  w.fill(0);
+  let prev=0;
+  for(let n=1;n<=100;n++){
+    w[i.jawOpen]=n/100;
+    projectSoraFace(w,true,out);
+    assert.ok(out[i.jawOpen]>prev&&out[i.jawOpen]<0.7);
+    prev=out[i.jawOpen];
+  }
+});
+
+test('Sora rounds a voiced vowel separately from a pressed lip or a manual pout',()=>{
+  const i=ARKIT_INDEX,w=new Float32Array(ARKIT_COUNT),out=w.slice();
+  w[i.mouthPucker]=0.41;w[i.mouthFunnel]=0.07;
+  w[i.mouthShrugLower]=0.17;w[i.mouthPressLeft]=0.07;
+  projectSoraFace(w,true,out);
+  assert.ok(out[i.mouthPucker]>0.65&&out[i.jawOpen]>0.13);
+  assert.ok(out[i.mouthShrugLower]<w[i.mouthShrugLower]);
+  projectSoraFace(w,false,out);
+  assert.equal(out[i.jawOpen],0);
+  w[i.mouthPressLeft]=0.5;
+  w[i.mouthPucker]=w[i.mouthFunnel]=1;
+  projectSoraFace(w,true,out);
+  assert.equal(out[i.jawOpen],0);
+  assert.ok(out[i.mouthFunnel]+out[i.mouthPucker]<1.00001);
+});
+
+test('Sora keeps left and right gaze independent through a wink and resets on the next frame',()=>{
+  const i=ARKIT_INDEX,w=new Float32Array(ARKIT_COUNT),out=w.slice();
+  w[i.eyeWideLeft]=w[i.eyeBlinkLeft]=w[i.eyeLookUpLeft]=w[i.eyeLookUpRight]=1;
+  w[i.browInnerUp]=0.5;
+  projectSoraFace(w,false,out);
+  assert.equal(out[i.eyeWideLeft]+out[i.eyeLookUpLeft]+out[i.eyeLookDownLeft],0);
+  assert.equal(out[i.eyeLookUpRight],1);
+  assert.equal(out[i.browInnerUp],0.5);
+  w.fill(0);projectSoraFace(w,false,out);
+  assert.equal(out[i.eyeBlinkLeft]+out[i.eyeLookUpRight]+out[i.browInnerUp],0);
+  assert.equal(out[i.eyeLookDownLeft],out[i.eyeLookDownRight]);
+});
 
 test('BlueMaid GLB mapping projects ARKit vowels, blinks, gaze with blink occlusion, and smile/happy cleanly',()=>{
   const w=new Float32Array(ARKIT_COUNT);
@@ -87,4 +139,55 @@ test('weak mouth shapes are boosted to the reference, with closure scaled togeth
   assert.equal(weak[ARKIT_INDEX.eyeBlinkLeft],1);
   assert.equal(weak[ARKIT_INDEX.mouthSmileLeft],1);
   assert.ok(arkitMouthGains(0,0).every(gain=>gain===1));
+});
+
+test('Lily rounds a voiced vowel even at zero jaw, without opening a pout or rewriting the servo frame',()=>{
+  const i=ARKIT_INDEX,raw=new Float32Array(ARKIT_COUNT),out=raw.slice();
+  raw[i.mouthPucker]=0.38;
+  raw[i.mouthFunnel]=0.1;
+  raw[i.mouthSmileLeft]=0.4;
+  const original=raw.slice();
+  projectLilyFace(raw,true,out);
+  assert.ok(out[i.jawOpen]-out[i.mouthClose]>0.2);
+  assert.ok(out[i.mouthSmileLeft]<raw[i.mouthSmileLeft]);
+  assert.ok(Math.abs(out[i.mouthPucker]/out[i.mouthFunnel]-3.8)<1e-5);
+  assert.deepEqual(raw,original);
+  projectLilyFace(raw,false,out);
+  assert.deepEqual(out,raw);
+  raw[i.mouthPressRight]=0.4;
+  assert.equal(projectLilyFace(raw,true,out)[i.jawOpen],0);
+  raw.fill(0);
+  assert.deepEqual(projectLilyFace(raw,true,out),raw);
+});
+
+test('Lily keeps a bilabial seal, limits combined rounding and opens progressively without clipping',()=>{
+  const i=ARKIT_INDEX,raw=new Float32Array(ARKIT_COUNT),out=raw.slice();
+  raw[i.mouthPucker]=raw[i.mouthFunnel]=1;
+  let lastJaw=0;
+  for(let n=1;n<=100;n++){
+    raw[i.jawOpen]=raw[i.mouthClose]=n/100;
+    projectLilyFace(raw,true,out);
+    assert.equal(out[i.jawOpen],out[i.mouthClose]);
+    assert.ok(out[i.mouthPucker]+out[i.mouthFunnel]<=1);
+    assert.ok(out[i.jawOpen]>lastJaw&&out[i.jawOpen]<1.25);
+    lastJaw=out[i.jawOpen];
+  }
+});
+
+test('Lily lowers the upper lid on downward gaze, while preserving winks and horizontal tracking',()=>{
+  const i=ARKIT_INDEX,raw=new Float32Array(ARKIT_COUNT),out=raw.slice();
+  raw[i.eyeLookDownLeft]=0.7;
+  raw[i.eyeLookUpLeft]=0.1;
+  raw[i.eyeLookUpRight]=0.7;
+  raw[i.eyeLookOutRight]=0.35;
+  projectLilyFace(raw,false,out);
+  assert.equal(out[i.eyeLookUpLeft],0);
+  assert.ok(out[i.eyeBlinkLeft]>0.3&&out[i.eyeBlinkLeft]<0.5);
+  assert.ok(out[i.eyeLookUpRight]>0.2&&out[i.eyeLookUpRight]<0.4);
+  assert.equal(out[i.eyeLookOutRight],raw[i.eyeLookOutRight]);
+  raw[i.eyeBlinkLeft]=raw[i.eyeWideLeft]=raw[i.eyeSquintLeft]=1;
+  projectLilyFace(raw,true,out);
+  assert.equal(out[i.eyeBlinkLeft],1);
+  assert.equal(out[i.eyeWideLeft]+out[i.eyeSquintLeft],0);
+  assert.equal(out[i.eyeBlinkRight],0);
 });

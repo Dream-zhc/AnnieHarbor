@@ -36,6 +36,99 @@ export function arkitMouthGains(jawRatio:number,roundRatio:number):Float32Array{
   return gains;
 }
 
+const EYES=(['Left','Right'] as const).map(side=>({
+  up:ARKIT_INDEX[`eyeLookUp${side}`],down:ARKIT_INDEX[`eyeLookDown${side}`],
+  blink:ARKIT_INDEX[`eyeBlink${side}`],wide:ARKIT_INDEX[`eyeWide${side}`],squint:ARKIT_INDEX[`eyeSquint${side}`],
+}));
+
+/** Lily 试绑模型的眼睑和唇部校准。只写渲染缓冲，保留原始帧供舵机与监控回放。 */
+export function projectLilyFace(weights:ArrayLike<number>,speaking:boolean,out:Float32Array){
+  const i=ARKIT_INDEX;
+  for(let k=0;k<out.length;k++)out[k]=weights[k]??0;
+  // 上下视线先抵消，避免两个反向形态同时压扁眼球。垂眸只补足缺少的眼睑位移。
+  for(const eye of EYES){
+    const y=out[eye.up]-out[eye.down];
+    const down=unit(-y),up=unit(y);
+    out[eye.up]=up/(1+1.8*up);
+    out[eye.down]=down/(1+0.45*down);
+    const lid=Math.max(out[eye.blink],0.61*down);
+    out[eye.blink]=lid;
+    out[eye.wide]=out[eye.wide]/(1+0.55*out[eye.wide])*(1-lid);
+    out[eye.squint]*=1-lid;
+  }
+  const jaw=unit(out[i.jawOpen]),close=unit(out[i.mouthClose]);
+  // 小开度保留清晰度，张大嘴时逐渐减小增益。闭唇与下颌始终同倍率。
+  const gain=1.36-0.24*jaw;
+  out[i.jawOpen]=jaw*gain;
+  out[i.mouthClose]=close*gain;
+  const p=unit(out[i.mouthPucker]),f=unit(out[i.mouthFunnel]),total=p+f;
+  if(!total)return out;
+  // 两个形态都会向内拉嘴角。保留配比，限制总行程，避免内外唇交叉。
+  const round=(speaking?1-(1-unit(total))**2.35:unit(total))*(1-0.20*unit((jaw-0.55)/0.45));
+  out[i.mouthPucker]=round*p/total;
+  out[i.mouthFunnel]=round*f/total;
+  if(!speaking)return out;
+  // “乌”常有圆唇而没有下颌信号。只在未闭唇且开度不足时留出气孔，手动嘟嘴不参与。
+  const press=Math.max(out[i.mouthPressLeft],out[i.mouthPressRight],out[i.mouthRollLower],out[i.mouthRollUpper]);
+  const sealed=close>0&&close>=jaw;
+  const free=sealed?0:1-unit(close/0.04+Math.max(0,press-0.12)/0.18);
+  const gap=(0.46+0.10*f/total)*round**1.2;
+  const assist=free*Math.max(0,gap-out[i.jawOpen]);
+  // 下牙随下颌多退一点，下唇补偿同等开度，避免小圆口露出下门牙。
+  out[i.jawOpen]+=assist*1.35;
+  out[i.mouthClose]+=assist*0.35;
+  const spread=1-0.85*round;
+  out[i.mouthStretchLeft]*=spread;
+  out[i.mouthStretchRight]*=spread;
+  out[i.mouthSmileLeft]*=spread;
+  out[i.mouthSmileRight]*=spread;
+  return out;
+}
+
+/** Humanoit Sora 05 的 51 个形态缺少 mouthClose。只在视图内消解闭唇与张嘴的冲突。 */
+export function projectSoraFace(weights:ArrayLike<number>,speaking:boolean,out:Float32Array){
+  const i=ARKIT_INDEX;
+  for(let k=0;k<out.length;k++)out[k]=unit(weights[k]??0);
+  for(const eye of EYES){
+    const y=out[eye.up]-out[eye.down];
+    const open=1-out[eye.blink];
+    // 导出时虹膜略向上。保留向上和向下的行程，闭眼时避免眼球穿过眼皮。
+    const gaze=y-0.32*(1-Math.abs(y));
+    out[eye.up]=unit(gaze)*open;
+    out[eye.down]=unit(-gaze)*open;
+    out[eye.wide]*=open;
+    out[eye.squint]*=open;
+  }
+  const jaw=out[i.jawOpen],close=out[i.mouthClose];
+  const gap=unit(jaw-close);
+  const seal=close>0?unit(close/Math.max(0.001,jaw)):0;
+  out[i.jawOpen]=gap*(1-0.34*gap);
+  const p=out[i.mouthPucker],f=out[i.mouthFunnel];
+  const round=(speaking?1-(1-unit(p+f))**2.35:unit(p+f))*(1-seal);
+  // 原生 funnel 本身就会张嘴露齿；向前收拢交给 pucker，避免再叠一层大开口。
+  out[i.mouthFunnel]=Math.min(round*0.32,f*0.52);
+  out[i.mouthPucker]=round-out[i.mouthFunnel];
+  if(speaking){
+    const press=Math.max(out[i.mouthPressLeft],out[i.mouthPressRight],out[i.mouthRollLower],out[i.mouthRollUpper]);
+    const assist=unit(1-Math.max(0,press-0.12)*6-close*15);
+    out[i.jawOpen]=Math.max(out[i.jawOpen],0.25*round*assist);
+    out[i.mouthShrugLower]*=1-0.65*round;
+    const spread=(1-0.82*round)*(1-0.8*seal)*(1-0.45*gap);
+    out[i.mouthStretchLeft]*=spread;
+    out[i.mouthStretchRight]*=spread;
+    out[i.mouthSmileLeft]*=spread;
+    out[i.mouthSmileRight]*=spread;
+  }
+  const lift=speaking?0.16*gap*(1-round):0;
+  out[i.mouthUpperUpLeft]=Math.max(lift,out[i.mouthUpperUpLeft]);
+  out[i.mouthUpperUpRight]=Math.max(lift,out[i.mouthUpperUpRight]);
+  out[i.mouthLowerDownLeft]*=1-seal;
+  out[i.mouthLowerDownRight]*=1-seal;
+  out[i.mouthUpperUpLeft]*=1-seal;
+  out[i.mouthUpperUpRight]*=1-seal;
+  return out;
+}
+
 export type GlbFaceMorphWeights={
   aa:number;ih:number;ou:number;ee:number;oh:number;
   happy:number;smile:number;

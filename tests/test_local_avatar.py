@@ -98,13 +98,21 @@ def test_haku_pmx_serves_only_its_diffuse_maps_from_textures_and_spa(tmp_path):
 def test_arkit_models_listed_and_vrm_served_as_gltf(tmp_path):
     base = tmp_path / "sidecars" / "ARKit模型"
     base.mkdir(parents=True)
-    for name in ("mpfb.glb", "PS_Female.vrm"):
+    visible = ["mpfb.glb", "PS_Female.vrm", "Sora05.glb", "Lily-ARKit.glb"]
+    hidden = ["Lily.glb", "Lily.humanoit", "Sora05-game.glb", "Sora05-Heather.humanoit"]
+    for name in visible + hidden:
         (base / name).write_bytes(b"glTF")
     (base / "来源与许可.txt").write_text("licence")
     app = FastAPI()
     app.include_router(avatar_router(tmp_path))
     local = TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 43213))
-    assert local.get("/api/local-avatar/models").json() == ["mpfb.glb", "PS_Female.vrm"]
+    assert local.get("/api/local-avatar/models").json() == visible
+    assert local.get("/api/local-avatar/asset/Sora05.glb").content == b"glTF"
+    remote = TestClient(app, base_url="http://localhost", client=("192.0.2.9", 54322))
+    assert remote.get("/api/local-avatar/asset/Sora05.glb").status_code == 404
+    assert local.get("/api/local-avatar/asset/Lily-ARKit.glb").content == b"glTF"
+    for name in hidden:
+        assert local.get("/api/local-avatar/asset/" + name).status_code == 404
     res = local.get("/api/local-avatar/asset/PS_Female.vrm")
     assert res.content == b"glTF" and res.headers["content-type"].startswith("model/gltf-binary")
     assert local.get("/api/local-avatar/asset/brunette.glb").status_code == 404

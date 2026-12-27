@@ -62,8 +62,8 @@ function spring(bone:THREE.Object3D,child:THREE.Object3D,depth:number,stiffness:
   };
 }
 
-// 没有动画轨的 VRM 常按 T 姿势导出。只在两臂都水平时做一次静态放松，保留原来的手腕姿态。
-function restArms(humanoid:Map<string,THREE.Object3D|undefined>){
+// 默认只放松 T 姿势。Sora 的 A 姿势由调用方显式指定，避免误改已有站姿的模型。
+function restArms(humanoid:Map<string,THREE.Object3D|undefined>,aPose:boolean){
   const arms=[];
   const direction=(from:THREE.Object3D,to:THREE.Object3D)=>
     to.getWorldPosition(new THREE.Vector3()).sub(from.getWorldPosition(new THREE.Vector3())).normalize();
@@ -71,7 +71,7 @@ function restArms(humanoid:Map<string,THREE.Object3D|undefined>){
     const arm=humanoid.get(side+'UpperArm'),elbow=humanoid.get(side+'LowerArm'),hand=humanoid.get(side+'Hand');
     if(!arm?.parent||!elbow?.parent||!hand)return;
     const sign=side==='left'?1:-1;
-    if(direction(arm,elbow).x*sign<0.97||direction(elbow,hand).x*sign<0.95)return;
+    if(direction(arm,elbow).x*sign<(aPose?0.42:0.97)||direction(elbow,hand).x*sign<(aPose?0.4:0.95))return;
     arms.push({arm,elbow,hand,sign});
   }
   function align(from:THREE.Object3D,to:THREE.Object3D,target:THREE.Vector3){
@@ -86,9 +86,9 @@ function restArms(humanoid:Map<string,THREE.Object3D|undefined>){
 }
 
 /** 胸肩只随吸气上下移动。注视始终由头颈与眼睛承担，不把这些视觉位移写进舵机目标。 */
-export function createVrmMotion(vrm:VrmRig,nodes:Map<number,THREE.Object3D>){
+export function createVrmMotion(vrm:VrmRig,nodes:Map<number,THREE.Object3D>,aPose=false){
   const humanoid=new Map(vrm.humanoid?.humanBones?.map(item=>[item.bone,nodes.get(item.node)]));
-  restArms(humanoid);
+  restArms(humanoid,aPose);
   const chest=humanoid.get('upperChest')??humanoid.get('chest');
   const neck=humanoid.get('neck');
   const lifts:{bone:THREE.Object3D;rest:THREE.Vector3;offset:THREE.Vector3}[]=[];

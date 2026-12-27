@@ -514,7 +514,7 @@ export function ServoMonitorPage(){
           }
         }
         const breath=hasFreshMirror?core.mirror?.breath:core.layer.breathLift;
-        view.update(core.shown,displayHead,1,Number.isFinite(breath)?breath:0);
+        view.update(core.shown,displayHead,1,Number.isFinite(breath)?breath:0,speaking);
         view.render();
 
         // Sample 30 Hz dual-track curves

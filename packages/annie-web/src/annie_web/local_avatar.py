@@ -14,6 +14,8 @@ _MODELS: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = (
     ("brunette.glb", (("ARKit模型", "brunette.glb"),)),
     ("avaturn.glb", (("ARKit模型", "avaturn.glb"),)),
     ("Firefly.vrm", (("ARKit模型", "Firefly.vrm"),)),
+    ("Sora05.glb", (("ARKit模型", "Sora05.glb"),)),
+    ("Lily-ARKit.glb", (("ARKit模型", "Lily-ARKit.glb"),)),
     ("Sherry.vrm", (("ARKit模型", "Sherry.vrm"),)),
     ("Ema.pmx", (("樱羽艾玛", "Ema.pmx"),)),
     (

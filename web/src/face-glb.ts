@@ -8,11 +8,13 @@ import {RoomEnvironment} from 'three/examples/jsm/environments/RoomEnvironment.j
 import {bindCanvasCamera,type CameraPreset,FaceCamera} from './face-camera.ts';
 import type {FaceView,ProjectedAnchor} from './face-scene';
 import type {AnchorSite} from './actuator-protocol';
-import {ARKIT_INDEX} from './face-frames.ts';
+import {ARKIT_COUNT,ARKIT_INDEX} from './face-frames.ts';
 import {envelope} from './face-rig.ts';
 import {
   arkitMorphIndex,
   arkitMouthGains,
+  projectLilyFace,
+  projectSoraFace,
   BLUEMAID_ANCHORS_LOCAL,
   buildGlbModelActions,
   isArkitRig,
@@ -22,12 +24,83 @@ import {
   projectGlbFaceMorphs,
 } from './face-glb-rig.ts';
 import {createVrmMotion,type VrmRig} from './face-vrm-motion.ts';
-import {localFile} from './local-avatar';
+import {readGlbBuffer} from './local-avatar';
 
 const BODY_CLIP_BY_ID=new Map(GLB_BODY_CLIPS.map(item=>[item.id,item]));
 const MORPH_ACTION_BY_ID=new Map(GLB_MORPH_ACTIONS.map(item=>[item.id,item]));
 const TIMED_ATTACK=0.16,TIMED_HOLD=1.8,TIMED_RELEASE=0.44;
 const TIMED_DURATION=TIMED_ATTACK+TIMED_HOLD+TIMED_RELEASE;
+
+// 仅用于已标记的 Sora 05。色调映射保留额头高光，眼睛、发片和牙齿分别处理。
+function shadeSora(mat:THREE.MeshStandardMaterial,oralLight:THREE.IUniform<number>){
+  switch(mat.name){
+    case 'Character surface':
+      mat.normalScale.multiplyScalar(0.6);
+      // 给阴影侧补少量暖色漫反射，保留贴图的毛孔与法线。
+      mat.onBeforeCompile=shader=>{
+        // 按绑定位置选中下睑边缘，让窄带反光随眨眼形变。
+        shader.vertexShader='varying float vWetRim;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+          #include <begin_vertex>
+          float u = (abs(position.x) - 0.031) / 0.013;
+          float margin = 1.5494 + 0.0027 * u*u + 0.0012 * u;
+          vWetRim = (1.0 - smoothstep(0.0002, 0.0011, abs(position.y - margin)))
+                  * (1.0 - smoothstep(0.5, 1.0, abs(u))) * step(0.09, position.z);
+        `);
+        shader.fragmentShader='varying float vWetRim;\n'+shader.fragmentShader.replace('#include <lights_fragment_end>',`
+          #include <lights_fragment_end>
+          reflectedLight.directSpecular += vec3(0.15, 0.13, 0.12) * vWetRim * max(normal.y, 0.0);
+          float wrap = 1.0 - smoothstep(-0.2, 0.6, dot(normal, vec3(-0.54, 0.46, 0.7)));
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.16, 0.078, 0.059) * wrap;
+        `);
+      };
+      mat.color.setRGB(1,0.955,0.93);
+      break;
+    case 'Cornea and iris':
+      if(mat instanceof THREE.MeshPhysicalMaterial){
+        mat.transmission=0;
+        mat.clearcoat=0.96;
+        mat.clearcoatRoughness=0.12;
+        mat.envMapIntensity=1.25;
+        // 角膜高光跟随反射方向，转头时不会像固定在瞳孔上的白点。
+        mat.onBeforeCompile=shader=>{
+          shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+            vec3 r = reflect(-normalize(vViewPosition), normal);
+            float light = distance(r, normalize(vec3(-0.36, 0.22, 1.0)));
+            outgoingLight += vec3(1.0, 0.96, 0.89) * (1.4 - 1.4 * smoothstep(0.079, 0.19, light));
+            #include <opaque_fragment>
+          `);
+        };
+      }
+      break;
+    case 'Fitted cards':
+      mat.alphaTest=0.025;
+      mat.depthWrite=false;
+      mat.color.setRGB(0.39,0.32,0.29);
+      mat.envMapIntensity=0.5;
+      mat.roughness=0.78;
+      break;
+    case 'Fitted brow fibers':
+    case 'Articulated lashes':
+      mat.alphaTest=0.025;
+      mat.roughness=0.82;
+      break;
+    case 'Peach fuzz':
+      mat.opacity*=0.4;
+      break;
+    case 'Enamel and gums':
+      mat.color.setRGB(0.79,0.75,0.7);
+      mat.envMapIntensity=0.17;
+      // 口腔深处不应直接反射轮廓光。
+      mat.onBeforeCompile=shader=>{
+        shader.uniforms.oralLight=oralLight;
+        shader.fragmentShader='uniform float oralLight;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+          outgoingLight = mix(totalDiffuse, outgoingLight, 0.08) * oralLight;
+          #include <opaque_fragment>
+        `);
+      };
+      break;
+  }
+}
 
 function stripFaceMorphTracks(clip:THREE.AnimationClip):THREE.AnimationClip{
   const tracks=clip.tracks.filter(track=>{
@@ -236,11 +309,7 @@ export async function createGlbView(
   onPreset?:(preset:CameraPreset)=>void,
   monitor=false,
 ):Promise<FaceView>{
-  const file=typeof model==='string'?await localFile(model,signal):model;
-  signal.throwIfAborted();
-  if(file.size>64*1024*1024)throw Error('请选择小于 64 MB 的 GLB / VRM 文件');
-  const buffer=await file.arrayBuffer();
-  signal.throwIfAborted();
+  const buffer=await readGlbBuffer(model,signal);
 
   const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const gltf=await loader.parseAsync(buffer,'');
@@ -269,6 +338,7 @@ export async function createGlbView(
     const morphMeshes:THREE.Mesh[]=[];
     // UniVRM 把形态名写在 primitive 的 extras 里，GLTFLoader 只认 mesh 的 extras，这里补上。
     const json=gltf.parser.json as {
+      asset?:{extras?:{annieRig?:string}};
       meshes?:{extras?:{targetNames?:string[]};primitives:{extras?:{targetNames?:string[]}}[]}[];
       materials?:{name?:string;extensions?:{VRMC_materials_mtoon?:{transparentWithZWrite?:boolean}}}[];
       extensions?:{VRM?:{materialProperties?:{name?:string;floatProperties?:Record<string,number>}[]}};
@@ -326,6 +396,9 @@ export async function createGlbView(
     });
 
     const arkit=isArkitRig(morphNames);
+    const lily=arkit&&json.asset?.extras?.annieRig==='lily-v2'?new Float32Array(ARKIT_COUNT):null;
+    const sora=arkit&&json.asset?.extras?.annieRig==='sora05-v1'?new Float32Array(ARKIT_COUNT):null;
+    const oralLight={value:1};
     const arkitTargets=arkit?morphMeshes.map(mesh=>Object.entries(mesh.morphTargetDictionary!)
       .map(([name,slot])=>[slot,arkitMorphIndex(name)] as const)
       .filter((pair):pair is readonly [number,number]=>pair[1]!==undefined)):[];
@@ -347,11 +420,26 @@ export async function createGlbView(
     const scene=new THREE.Scene();
     const key=new THREE.DirectionalLight(0xfff8f5,1.0),rim=new THREE.DirectionalLight(0xb8d4ff,1.5);
     key.position.set(-0.6,1.2,2);rim.position.set(1,1,-1.5);
-    scene.add(root,new THREE.HemisphereLight(0xffffff,0xe1cbcf,2.2),key,rim);
+    if(sora){
+      key.position.set(-1.25,1.08,1.65);
+      key.intensity=1.68;
+      rim.intensity=1.12;
+    }
+    scene.add(root,new THREE.HemisphereLight(0xffffff,0xe1cbcf,sora?1.18:2.2),key,rim);
     scene.updateMatrixWorld(true);
 
     // 有成套骨骼动画的模型仍由自身的动作控制胸肩，避免和 mixer 叠加。
-    const secondary=vrm0&&vrm&&!gltf.animations.length?createVrmMotion(vrm,bones):null;
+    let motionRig=vrm0?vrm:undefined;
+    if(lily||sora){
+      // Lily 是 Epic 骨架，Sora 是 Godot Humanoid。只让胸肩随呼吸起伏。
+      const names=new Map([['spine_05','upperChest'],['neck','neck'],['clavicle_l','leftShoulder'],['clavicle_r','rightShoulder']]);
+      const humanBones=[...bones].flatMap(([node,obj])=>{
+        const bone=sora?obj.name.charAt(0).toLowerCase()+obj.name.slice(1):names.get(obj.name);
+        return bone?[{bone,node}]:[];
+      });
+      motionRig={humanoid:{humanBones}};
+    }
+    const secondary=motionRig&&!gltf.animations.length?createVrmMotion(motionRig,bones,!!sora):null;
 
     // Prepare stripped skeletal animations (all 108 bones + hands/hair morphs; face morphs stay live-driven).
     const actions=new Map<string,THREE.AnimationAction>();
@@ -402,7 +490,7 @@ export async function createGlbView(
     const bounds=arkit?faceBounds(morphMeshes):null;
     const face=bounds?.face??null;
     const faceSpan=face?face.max.y-face.min.y:0;
-    const mouthGains=face&&faceSpan>0?arkitMouthGains(
+    const mouthGains=!lily&&!sora&&face&&faceSpan>0?arkitMouthGains(
       morphAmplitude(morphMeshes,ARKIT_INDEX.jawOpen)/faceSpan,
       Math.max(morphAmplitude(morphMeshes,ARKIT_INDEX.mouthFunnel),morphAmplitude(morphMeshes,ARKIT_INDEX.mouthPucker))/faceSpan,
     ):null;
@@ -424,7 +512,8 @@ export async function createGlbView(
 
     const camera=new THREE.PerspectiveCamera(26,1,Math.max(0.01,unit*0.3),Math.max(20,totalHeight*30));
     const rigCam=new FaceCamera({
-      closeupHalf,closeupY,halfHalf,halfY,fullHalf,fullY,
+      closeupHalf:sora?closeupHalf*0.81:closeupHalf,closeupY:sora?closeupY-faceHeight*0.18:closeupY,
+      halfHalf,halfY,fullHalf,fullY,
       minHalf:unit*0.85,maxHalf:fullHalf*1.35,
       centerX:headWorld.x,centerZ:headWorld.z,hasBody,
     },initialPreset);
@@ -434,7 +523,7 @@ export async function createGlbView(
     const view=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
     renderer=view;
     view.outputColorSpace=THREE.SRGBColorSpace;
-    view.toneMapping=THREE.NoToneMapping;
+    view.toneMapping=sora?THREE.NeutralToneMapping:THREE.NoToneMapping;
     view.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
     if(arkit){
       // 写实 PBR 材质需要环境光；不少导出把皮肤、牙齿的金属度留成默认 1，没有环境时牙齿发灰发黑。
@@ -443,9 +532,10 @@ export async function createGlbView(
       textures.add(environment);
       pmrem.dispose();
       scene.environment=environment;
-      scene.environmentIntensity=0.8;
+      scene.environmentIntensity=sora?0.46:0.8;
       for(const mat of materials){
         const standard=mat as THREE.MeshStandardMaterial;
+        if(sora&&standard.isMeshStandardMaterial)shadeSora(standard,oralLight);
         if(standard.isMeshStandardMaterial&&/teeth|tongue|skin|head|body|eye|mouth/i.test(mat.name))standard.metalness=0;
       }
     }
@@ -553,7 +643,7 @@ export async function createGlbView(
         semanticMood=emotion;
         semanticSounds=sounds??[];
       },
-      update(weights,pose,expressionGain,breath=0){
+      update(weights,pose,expressionGain,breath=0,speaking=false){
         const nowMs=performance.now();
         const elapsed=Math.max(0,(nowMs-lastUpdate)/1000);
         const dt=Math.min(0.1,elapsed);
@@ -607,11 +697,16 @@ export async function createGlbView(
           }
         }
         if(arkit){
+          const rendered=lily?projectLilyFace(weights,speaking,lily):sora?projectSoraFace(weights,speaking,sora):weights;
+          if(sora){
+            const pucker=sora[ARKIT_INDEX.mouthPucker]+sora[ARKIT_INDEX.mouthFunnel];
+            oralLight.value=1-0.92*THREE.MathUtils.smoothstep(pucker,0.15,0.86);
+          }
           // ARKit 模型：52 个通道同名直写，头、眼、牙、舌、眉、睫毛各个网格一起动。
           morphMeshes.forEach((mesh,i)=>{
             const infl=mesh.morphTargetInfluences!;
             for(const [slot,channel] of arkitTargets[i]){
-              infl[slot]=Math.min(1.25,Math.max(0,(weights[channel]??0)*(mouthGains?.[channel]??1)));
+              infl[slot]=Math.min(1.25,Math.max(0,(rendered[channel]??0)*(mouthGains?.[channel]??1)));
             }
           });
           return;

@@ -4,7 +4,7 @@ import {Bone,Group,Quaternion,Vector3} from 'three';
 import {createVrmMotion} from '../src/face-vrm-motion.ts';
 
 // 用合成骨骼复现带中间节点的头发和双肩，不依赖任何本机模型文件。
-function fixture({arms=false,bent=false}={}){
+function fixture({arms=false,bent=false,aPose=false,relaxA=false}={}){
   const nodes=new Map(),humanBones=[];
   function joint(parent,x,y,z,name){
     const b=new Bone();
@@ -31,13 +31,13 @@ function fixture({arms=false,bent=false}={}){
     if(arms){
       const arm=joint(shoulder,sign*0.05,0,0,side+'UpperArm');
       upper.push(arm);
-      const elbow=joint(arm,sign*0.25,bent&&sign===1?-0.2:0,0,side+'LowerArm');
-      joint(elbow,sign*0.23,0,0,side+'Hand');
+      const elbow=joint(arm,sign*0.25,aPose||(bent&&sign===1)?-0.2:0,0,side+'LowerArm');
+      joint(elbow,sign*0.23,aPose?-0.2:0,0,side+'Hand');
     }
   }
   const index=bone=>[...nodes.values()].indexOf(bone);
   const boneGroups=[{comment:'hair',bones:[index(hair)]},{comment:'earring',bones:[index(accessory)]}];
-  const motion=createVrmMotion({humanoid:{humanBones},secondaryAnimation:{boneGroups}},nodes);
+  const motion=createVrmMotion({humanoid:{humanBones},secondaryAnimation:{boneGroups}},nodes,relaxA);
   return {motion,chest,head,hair,tip,accessory,shoulders,upper};
 }
 
@@ -95,4 +95,11 @@ test('relax both arms only for a symmetric T pose, keep asymmetric poses untouch
   const missing=createVrmMotion({},new Map());
   assert.equal(missing.jointCount,0);
   missing.step(1/60,1,false);
+});
+
+test('Sora opts in to resting both arms from an A pose without changing ordinary VRM poses',()=>{
+  for(const arm of fixture({arms:true,aPose:true}).upper)assert.ok(arm.quaternion.equals(identity));
+  for(const arm of fixture({arms:true,aPose:true,relaxA:true}).upper){
+    assert.ok(position(arm.children[0]).y<position(arm).y-0.29);
+  }
 });

@@ -8,7 +8,14 @@ import {bindCanvasCamera,type CameraPreset,FaceCamera} from './face-camera.ts';
 import type {FaceView,ProjectedAnchor} from './face-scene';
 import type {AnchorSite} from './actuator-protocol';
 import {annaAnchorVertices} from './anna-anchors';
-import {localFile} from './local-avatar';
+import {isRealisticModel,localFile} from './local-avatar';
+import {
+  attachStudioLightRig,
+  qualityMeta,
+  type CustomLightOverride,
+  type LightingPreset,
+  type RenderQuality,
+} from './face-lighting';
 
 async function readModel(model:File,signal:AbortSignal):Promise<PmxData>{
   signal.throwIfAborted();
@@ -48,7 +55,8 @@ async function textureFromFile(file:File){
 
 export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File[],model:File|string,
   signal:AbortSignal=new AbortController().signal,initialPreset:CameraPreset='closeup',
-  onPreset?:(preset:CameraPreset)=>void,monitor=false):Promise<FaceView>{
+  onPreset?:(preset:CameraPreset)=>void,monitor=false,
+  options?:{lighting?:LightingPreset;quality?:RenderQuality}):Promise<FaceView>{
   const data=await readModel(typeof model==='string'?await localFile(model,signal):model,signal);
   const textures=new Map<string,THREE.Texture>(),materials:THREE.Material[]=[];
   const geometry=new THREE.BufferGeometry();
@@ -107,9 +115,7 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
     mesh.bind(skeleton);
     mesh.frustumCulled=false;
     const scene=new THREE.Scene();
-    const key=new THREE.DirectionalLight(0xfff8f5,1.1),rim=new THREE.DirectionalLight(0xb8d4ff,1.9);
-    key.position.set(-0.6,1,2);rim.position.set(1,1,-1.5);
-    scene.add(mesh,new THREE.HemisphereLight(0xffffff,0xe1cbcf,2.45),key,rim);
+    scene.add(mesh);
 
     const unit=head.position.y;
     const top=Math.max(data.bounds.maxY,data.head[1]+2.4*unit);
@@ -129,15 +135,28 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
     const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false;
     unbind=bindCanvasCamera(canvas,rigCam,onPreset);
     let lastRender=performance.now();
+    let width=0,height=0;
+    let appliedShiftPx=Number.NaN;
     const applyCamera=(dt:number)=>{
       rigCam.step(dt,reduced);
       const eye=rigCam.eye(camera.fov,camera.aspect||1);
       camera.position.set(eye.x,eye.y,eye.z);
       camera.lookAt(rigCam.current.targetX,rigCam.current.targetY,rigCam.current.targetZ);
+      if(width>0&&height>0){
+        const shiftPx=rigCam.stageShift*width;
+        if(Math.abs(shiftPx-appliedShiftPx)>=0.25||Number.isNaN(appliedShiftPx)){
+          appliedShiftPx=shiftPx;
+          if(Math.abs(shiftPx)<0.35)camera.clearViewOffset();
+          else camera.setViewOffset(width,height,shiftPx,0,width,height);
+        }
+      }
     };
+    let currentLighting:LightingPreset=options?.lighting??'studio';
+    let currentQuality:RenderQuality=options?.quality??'balanced';
     const view=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
     renderer=view;
-    view.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+    view.setPixelRatio(Math.min(window.devicePixelRatio||1,qualityMeta(currentQuality).maxDpr));
+    const lightRig=attachStudioLightRig(scene,view,isRealisticModel(model)?'photoreal':'stylized',currentLighting,currentQuality);
     const names=data.shapes.map(s=>s.name),levels=new Float32Array(names.length);
     const turnEyes=Boolean(data.eyes)&&!hasGazeMorphs(names);
     const drop=(name:string)=>{
@@ -151,19 +170,29 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
     const modelActions=availableModelActions(names).filter(action=>!(mouth.open2==='ワ'&&action.morphs.includes('ワ')));
     const morphs=new ModelMorphController();
     const rest=data.position.slice(0,data.animatedSize);
-    const anchorIndices=monitor?annaAnchorVertices(data.position):null;
+    let anchorIndices:Map<AnchorSite,number>|null=monitor?annaAnchorVertices(data.position):null;
     const point=new THREE.Vector3();
-    let width=0,height=0;
     applyCamera(0);
     return {
       mapped:names.length,
       hasBody,
       modelActions,
       setPreset(preset){rigCam.setPreset(preset);},
+      setMacro(){rigCam.setMacro();},
       resetView(){rigCam.reset();},
+      setLighting(preset){currentLighting=preset;lightRig.apply(preset,currentQuality);},
+      setCustomLight(override:CustomLightOverride|null){lightRig.setCustom(override);},
+      setStageShift(ratio:number,immediate?:boolean){rigCam.setStageShift(ratio,immediate);},
+      setQuality(quality){
+        currentQuality=quality;
+        view.setPixelRatio(Math.min(window.devicePixelRatio||1,qualityMeta(quality).maxDpr));
+        lightRig.apply(currentLighting,quality);
+        if(width&&height)view.setSize(width,height,false);
+      },
       projectAnchors(sites){
         const result:Partial<Record<AnchorSite,ProjectedAnchor>>={};
-        if(!anchorIndices||!width||!height)return result;
+        if(!width||!height)return result;
+        if(!anchorIndices)anchorIndices=annaAnchorVertices(data.position);
         for(const site of sites){
           const vertex=anchorIndices.get(site);
           if(vertex===undefined)continue;
@@ -203,6 +232,7 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
       },
       render(){
         const now=performance.now(),dt=(now-lastRender)/1000;lastRender=now;
+        lightRig.step(dt,reduced);
         applyCamera(dt);
         view.render(scene,camera);
       },
@@ -210,6 +240,7 @@ export async function createMmdView(canvas:HTMLCanvasElement,files:readonly File
         const x=Math.max(1,Math.round(w)),y=Math.max(1,Math.round(h));
         if(width===x&&height===y)return;
         width=x;height=y;
+        appliedShiftPx=Number.NaN;
         camera.aspect=x/y;
         camera.updateProjectionMatrix();
         applyCamera(0);

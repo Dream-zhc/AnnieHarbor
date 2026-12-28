@@ -100,12 +100,17 @@ test('BlueMaid GLB mapping projects ARKit vowels, blinks, gaze with blink occlus
 });
 
 test('BlueMaid exposes all 7 skeletal body actions, 3 morph actions, and all 27 anatomical surface anchor sites',()=>{
-  const clipNames=GLB_BODY_CLIPS.map(c=>c.clipName);
+  const clipNames=['Idle','Wave','TailSwing','Talk','Portrait','Walk','Run'];
   const morphNames=new Set(['happy','aa','ih','ou','ee','oh','smile','blinkLeft','blinkRight','lookLeft','lookRight','lookUp','lookDown','foldPalm','portraitHair']);
   const actions=buildGlbModelActions(clipNames,morphNames);
   const body=actions.filter(a=>a.group==='body');
   assert.equal(body.length,7);
   assert.equal(actions.length,10);
+
+  const studioClips=['Idle','Walk','Wave','Talk','Confident','Argue','Cheer','Laugh','Drink','Clap','Think','Shrug','Phone'];
+  const studioActions=buildGlbModelActions(studioClips,new Set(ARKIT_NAMES));
+  assert.equal(studioActions.filter(a=>a.group==='body').length,13);
+  assert.ok(GLB_BODY_CLIPS.length>=16);
 
   const anatomical=ANCHOR_SITES.filter(site=>site!=='custom');
   const sites=Object.keys(BLUEMAID_ANCHORS_LOCAL);

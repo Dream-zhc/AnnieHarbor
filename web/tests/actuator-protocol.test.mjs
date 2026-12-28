@@ -21,7 +21,7 @@ import {
   sampleVirtualServos,
 } from '../src/face-servos.ts';
 import {aggregateSiteAnchors,filterSiteAnchors,layoutSurfaceCallouts} from '../src/servo-anchors.ts';
-import {servoMonitorUrl} from '../src/servo-bridge.ts';
+import {faceStudioUrl,servoMonitorUrl} from '../src/servo-bridge.ts';
 
 test('head pose sign conversion aligns 3D internal radians with first-person protocol degrees',()=>{
   // Internal HeadPose: pitch+ = down, yaw+ = her left, roll+ = tilt to her left shoulder
@@ -89,6 +89,7 @@ test('protocol decoders parse manifest, state, head.pose.target and reject misma
   const lease=buildTelemetryLease('annie-b',20,true,60,4000);
   assert.equal(lease.data.hz,20);
   assert.equal(servoMonitorUrl('annie-b','roomv3'),'/?view=servo-monitor&robot=annie-b&room=roomv3');
+  assert.equal(faceStudioUrl('annie-b','roomv3','Sora05.glb'),'/?view=face-studio&robot=annie-b&room=roomv3&model=Sora05.glb');
 });
 
 test('simulated actuator device enforces soft limits, reports clamps and keeps neck servos first',()=>{

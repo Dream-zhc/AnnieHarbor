@@ -8,6 +8,13 @@ import {bindCanvasCamera,type CameraPreset,FaceCamera} from './face-camera';
 import type {ModelMorphAction} from './face-mmd-rig';
 import type {HeadPose} from './face-rig';
 import {SURFACE_ANCHORS,type AnchorSite} from './actuator-protocol';
+import {
+  attachStudioLightRig,
+  qualityMeta,
+  type CustomLightOverride,
+  type LightingPreset,
+  type RenderQuality,
+} from './face-lighting';
 
 export type ProjectedAnchor={x:number;y:number;visible:boolean;depth:number};
 
@@ -23,11 +30,16 @@ export type FaceView={
   readonly hasBody?:boolean;
   readonly modelActions?:readonly ModelMorphAction[];
   setPreset?(preset:CameraPreset):void;
+  setMacro?():void;
   resetView?():void;
   triggerModelAction?(id:string):boolean;
   clearModelActions?():void;
   activeModelActions?():string[];
   setSemanticMood?(emotion:string|null,sounds?:readonly string[],now?:number):void;
+  setLighting?(preset:LightingPreset):void;
+  setCustomLight?(override:CustomLightOverride|null):void;
+  setStageShift?(ratio:number,immediate?:boolean):void;
+  setQuality?(quality:RenderQuality):void;
   projectAnchors?(sites:readonly AnchorSite[]):Partial<Record<AnchorSite,ProjectedAnchor>>;
 };
 
@@ -118,19 +130,18 @@ export async function createFaceView(
   canvas:HTMLCanvasElement,
   url=FACE_MODEL_URL,
   onPreset?:(preset:CameraPreset)=>void,
-  options?:{framingScale?:number;verticalBias?:number},
+  options?:{framingScale?:number;verticalBias?:number;lighting?:LightingPreset;quality?:RenderQuality},
 ):Promise<FaceView>{
+  let currentQuality:RenderQuality=options?.quality??'balanced';
+  let currentLighting:LightingPreset=options?.lighting??'studio';
   const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,qualityMeta(currentQuality).maxDpr));
   const drawn={width:0,height:0};
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;
   const scene=new THREE.Scene();
   const camera=new THREE.PerspectiveCamera(24,1,0.01,100);
-  scene.add(new THREE.HemisphereLight(0xffffff,0x6b7480,1.15));
-  const key=new THREE.DirectionalLight(0xffffff,2.4);key.position.set(-1.2,1.6,2.4);scene.add(key);
-  const rim=new THREE.DirectionalLight(0xdfe8ff,1.3);rim.position.set(1.8,1.2,-1.6);scene.add(rim);
-  const fill=new THREE.DirectionalLight(0xfff4ea,0.5);fill.position.set(1.4,-0.4,1.8);scene.add(fill);
+  const lightRig=attachStudioLightRig(scene,renderer,'white',currentLighting,currentQuality);
 
   const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   // The skin texture is KTX2 (it needs a Basis transcoder); a white model does not use it.
@@ -165,6 +176,8 @@ export async function createFaceView(
 
   const box=new THREE.Box3().setFromObject(headMesh);
   const center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3());
+  headMesh.castShadow=true;headMesh.receiveShadow=true;
+  lightRig.configureShadowTarget(center,Math.max(size.x,size.y,size.z)*0.8);
   const framingScale=options?.framingScale??1;
   const verticalBias=options?.verticalBias??-0.04;
   const closeupHalf=size.y*0.54*framingScale,closeupY=center.y+size.y*verticalBias;
@@ -175,11 +188,20 @@ export async function createFaceView(
   const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false;
   const unbind=bindCanvasCamera(canvas,rigCam,onPreset);
   let lastRender=performance.now();
+  let appliedShiftPx=Number.NaN;
   const applyCamera=(dt:number)=>{
     rigCam.step(dt,reduced);
     const eye=rigCam.eye(camera.fov,camera.aspect||1);
     camera.position.set(eye.x,eye.y,eye.z);
     camera.lookAt(rigCam.current.targetX,rigCam.current.targetY,rigCam.current.targetZ);
+    if(drawn.width>0&&drawn.height>0){
+      const shiftPx=rigCam.stageShift*drawn.width;
+      if(Math.abs(shiftPx-appliedShiftPx)>=0.25||Number.isNaN(appliedShiftPx)){
+        appliedShiftPx=shiftPx;
+        if(Math.abs(shiftPx)<0.35)camera.clearViewOffset();
+        else camera.setViewOffset(drawn.width,drawn.height,shiftPx,0,drawn.width,drawn.height);
+      }
+    }
   };
   applyCamera(0);
 
@@ -272,7 +294,17 @@ export async function createFaceView(
     mapped:indices.filter(index=>index>=0).length,
     hasBody:false,
     setPreset(preset){rigCam.setPreset(preset);},
+    setMacro(){rigCam.setMacro();},
     resetView(){rigCam.reset();},
+    setLighting(preset){currentLighting=preset;lightRig.apply(preset,currentQuality);},
+    setCustomLight(override){lightRig.setCustom(override);},
+    setStageShift(ratio,immediate){rigCam.setStageShift(ratio,immediate);},
+    setQuality(quality){
+      currentQuality=quality;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,qualityMeta(quality).maxDpr));
+      lightRig.apply(currentLighting,quality);
+      if(drawn.width&&drawn.height)renderer.setSize(drawn.width,drawn.height,false);
+    },
     projectAnchors(sites){
       const out:Partial<Record<AnchorSite,ProjectedAnchor>>={};
       if(!drawn.width||!drawn.height)return out;
@@ -305,6 +337,7 @@ export async function createFaceView(
     },
     render(){
       const now=performance.now(),dt=(now-lastRender)/1000;lastRender=now;
+      lightRig.step(dt,reduced);
       applyCamera(dt);
       renderer.render(scene,camera);
     },
@@ -313,6 +346,7 @@ export async function createFaceView(
       const w=Math.round(width),h=Math.round(height);
       if(w===drawn.width&&h===drawn.height)return;
       drawn.width=w;drawn.height=h;
+      appliedShiftPx=Number.NaN;
       renderer.setSize(w,h,false);camera.aspect=w/Math.max(1,h);camera.updateProjectionMatrix();
       applyCamera(0);
       renderer.render(scene,camera);

@@ -25,6 +25,7 @@ import {VoiceSettings} from './voice-settings';
 import {AnnieStatePod} from './annie-state-pod';
 import {isPodStatusEvent} from './annie-pod-refresh';
 import {isVisionEvent,turnVision,visionBadge,type TurnVision} from './vision-badge';
+import {faceStudioUrl} from './servo-bridge';
 
 // three.js 白模和 GLTF 加载器只在打开“表情预览”时才下载。
 const FacePreview=lazy(()=>import('./face-preview').then(module=>({default:module.FacePreview})));
@@ -929,6 +930,12 @@ export function Workbench(){
         <button className="action-pill" type="button" onClick={()=>setActionOpen(true)} disabled={!robotId}>
           动作
         </button>
+        <a className="action-pill" href={faceStudioUrl(robotId,route?.room_id,typeof faceFiles.current.model==='string'?faceFiles.current.model:undefined)}
+          target="_blank" rel="noopener noreferrer"
+          style={{textDecoration:'none'}}
+          title="在新页面打开独立 3D 数字人演播台（真人打光、舵机映射、动作库、实时对话）">
+          ✨ 3D 演播台 ↗
+        </a>
         <button className={'action-pill '+(eventsOpen?'active':'')} type="button"
           onClick={()=>setEventsOpen(true)} disabled={!robotId} title="定时提醒与事件">
           ⏰ 提醒

@@ -92,3 +92,11 @@ export function servoMonitorUrl(robotId:string,roomId?:string|null,model?:string
   if(model)params.set('model',model);
   return `/?${params.toString()}`;
 }
+
+export function faceStudioUrl(robotId?:string|null,roomId?:string|null,model?:string){
+  const params=new URLSearchParams({view:'face-studio'});
+  if(robotId)params.set('robot',robotId);
+  if(roomId)params.set('room',roomId);
+  if(model)params.set('model',model);
+  return `/?${params.toString()}`;
+}

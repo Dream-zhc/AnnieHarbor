@@ -8,8 +8,8 @@ import type {AliveDirective,Attention} from './face-perception.ts';
 import type {HeadMotion} from './face-motion.ts';
 import {pickPoolMotion,type MotionPoolKey} from './face-motion-pool.ts';
 import type {FacePerformanceClip} from './face-gnm-clip.ts';
-import type {DirectorCue,Performance} from './face-director.ts';
-import {type Act,nodAct,perform} from './face-repertoire.ts';
+import type {DirectorCue,GroupId,Level,Performance} from './face-director.ts';
+import {type Act,nodAct,perform,variantCount} from './face-repertoire.ts';
 import {TurnActs} from './face-turns.ts';
 import {SleepActs,type VigilCue} from './face-vigilance.ts';
 
@@ -543,6 +543,15 @@ export class ExpressionLayer{
     const clip=CLIPS[name];
     if(!clip)return false;
     return this.pushClip(name,clip,now,gain,source,owner);
+  }
+
+  /** 手动试演动作库 12 组活人感表情（轻/中/强），平滑惯性衔接当前表情。 */
+  triggerRepertoire(group:GroupId,level:Level,now:number,variant?:number){
+    const count=variantCount(group);
+    const chosen=variant===undefined?Math.floor(this.random()*count):((variant%count)+count)%count;
+    const act=perform(group,level,chosen,this.random,1);
+    this.stopPreview();
+    return this.pushClip('act_'+group,{duration:act.duration,pose:act.pose,act},now,1,'manual');
   }
 
   private pushClip(name:string,clip:Clip,now:number,gain:number,source:TriggerSource,owner?:ControlMode){

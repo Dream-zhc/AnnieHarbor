@@ -11,6 +11,16 @@ import type {AnchorSite} from './actuator-protocol';
 import {ARKIT_COUNT,ARKIT_INDEX} from './face-frames.ts';
 import {envelope} from './face-curves.ts';
 import {
+  attachStudioLightRig,
+  createPortraitEnvironment,
+  polishRealisticMaterials,
+  qualityMeta,
+  type CustomLightOverride,
+  type LightingPreset,
+  type ModelVisualProfile,
+  type RenderQuality,
+} from './face-lighting.ts';
+import {
   arkitMorphIndex,
   arkitMouthGains,
   projectLilyFace,
@@ -24,15 +34,19 @@ import {
   projectGlbFaceMorphs,
 } from './face-glb-rig.ts';
 import {createVrmMotion,type VrmRig} from './face-vrm-motion.ts';
-import {readGlbBuffer} from './local-avatar';
+import {isRealisticModel,readGlbBuffer} from './local-avatar';
 
 const BODY_CLIP_BY_ID=new Map(GLB_BODY_CLIPS.map(item=>[item.id,item]));
 const MORPH_ACTION_BY_ID=new Map(GLB_MORPH_ACTIONS.map(item=>[item.id,item]));
 const TIMED_ATTACK=0.16,TIMED_HOLD=1.8,TIMED_RELEASE=0.44;
 const TIMED_DURATION=TIMED_ATTACK+TIMED_HOLD+TIMED_RELEASE;
 
-// 仅用于已标记的 Sora 05。色调映射保留额头高光，眼睛、发片和牙齿分别处理。
-function shadeSora(mat:THREE.MeshStandardMaterial,oralLight:THREE.IUniform<number>){
+// 仅用于已标记的 Sora 05。色调映射保留额头高光，眼睛、发片和牙齿分别处理；眼神光支持随 2D 影棚柔光箱轨道平滑联动。
+function shadeSora(
+  mat:THREE.MeshStandardMaterial,
+  oralLight:THREE.IUniform<number>,
+  catchlightDir:THREE.IUniform<THREE.Vector3>,
+){
   switch(mat.name){
     case 'Character surface':
       mat.normalScale.multiplyScalar(0.6);
@@ -61,11 +75,12 @@ function shadeSora(mat:THREE.MeshStandardMaterial,oralLight:THREE.IUniform<numbe
         mat.clearcoat=0.96;
         mat.clearcoatRoughness=0.12;
         mat.envMapIntensity=1.25;
-        // 角膜高光跟随反射方向，转头时不会像固定在瞳孔上的白点。
+        // 角膜高光跟随反射方向与实时主光柔光箱方向，转头或拖拽灯位时高光真实在虹膜上滑动。
         mat.onBeforeCompile=shader=>{
-          shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+          shader.uniforms.uCatchlightDir=catchlightDir;
+          shader.fragmentShader='uniform vec3 uCatchlightDir;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
             vec3 r = reflect(-normalize(vViewPosition), normal);
-            float light = distance(r, normalize(vec3(-0.36, 0.22, 1.0)));
+            float light = distance(r, normalize(uCatchlightDir));
             outgoingLight += vec3(1.0, 0.96, 0.89) * (1.4 - 1.4 * smoothstep(0.079, 0.19, light));
             #include <opaque_fragment>
           `);
@@ -102,11 +117,11 @@ function shadeSora(mat:THREE.MeshStandardMaterial,oralLight:THREE.IUniform<numbe
   }
 }
 
-function stripFaceMorphTracks(clip:THREE.AnimationClip):THREE.AnimationClip{
+function stripFaceMorphTracks(clip:THREE.AnimationClip,faceNodes:ReadonlySet<string>):THREE.AnimationClip{
   const tracks=clip.tracks.filter(track=>{
     if(!track.name.endsWith('.morphTargetInfluences'))return true;
     const nodeName=track.name.slice(0,track.name.indexOf('.'));
-    return !GLB_FACE_MORPH_NODES.has(nodeName);
+    return !faceNodes.has(nodeName);
   });
   return new THREE.AnimationClip(clip.name,clip.duration,tracks);
 }
@@ -301,6 +316,15 @@ function buildArkitAnchors(
   return anchors;
 }
 
+export type GlbViewOptions={
+  lighting?:LightingPreset;
+  quality?:RenderQuality;
+  realistic?:boolean;
+  /** 可选预下载好的 GLB/VRM 二进制缓冲，用于在保持旧 3D 画面存活期间静默拉取后零卡顿切换。 */
+  prefetchedBuffer?:ArrayBuffer;
+  onProgress?:(loaded:number,total:number|null)=>void;
+};
+
 export async function createGlbView(
   canvas:HTMLCanvasElement,
   model:File|string,
@@ -308,8 +332,9 @@ export async function createGlbView(
   initialPreset:CameraPreset='closeup',
   onPreset?:(preset:CameraPreset)=>void,
   monitor=false,
+  options?:GlbViewOptions,
 ):Promise<FaceView>{
-  const buffer=await readGlbBuffer(model,signal);
+  const buffer=options?.prefetchedBuffer??await readGlbBuffer(model,signal,options?.onProgress);
 
   const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const gltf=await loader.parseAsync(buffer,'');
@@ -398,6 +423,8 @@ export async function createGlbView(
     const arkit=isArkitRig(morphNames);
     const lily=arkit&&json.asset?.extras?.annieRig==='lily-v2'?new Float32Array(ARKIT_COUNT):null;
     const sora=arkit&&json.asset?.extras?.annieRig==='sora05-v1'?new Float32Array(ARKIT_COUNT):null;
+    const realistic=options?.realistic??(Boolean(sora||lily)||isRealisticModel(model));
+    const visualProfile:ModelVisualProfile=sora?'sora':realistic?'photoreal':'stylized';
     const oralLight={value:1};
     const arkitTargets=arkit?morphMeshes.map(mesh=>Object.entries(mesh.morphTargetDictionary!)
       .map(([name,slot])=>[slot,arkitMorphIndex(name)] as const)
@@ -418,14 +445,7 @@ export async function createGlbView(
     const restHead=headBone?(headBone as THREE.Object3D).quaternion.clone():null;
 
     const scene=new THREE.Scene();
-    const key=new THREE.DirectionalLight(0xfff8f5,1.0),rim=new THREE.DirectionalLight(0xb8d4ff,1.5);
-    key.position.set(-0.6,1.2,2);rim.position.set(1,1,-1.5);
-    if(sora){
-      key.position.set(-1.25,1.08,1.65);
-      key.intensity=1.68;
-      rim.intensity=1.12;
-    }
-    scene.add(root,new THREE.HemisphereLight(0xffffff,0xe1cbcf,sora?1.18:2.2),key,rim);
+    scene.add(root);
     scene.updateMatrixWorld(true);
 
     // 有成套骨骼动画的模型仍由自身的动作控制胸肩，避免和 mixer 叠加。
@@ -441,11 +461,13 @@ export async function createGlbView(
     }
     const secondary=motionRig&&!gltf.animations.length?createVrmMotion(motionRig,bones,!!sora):null;
 
-    // Prepare stripped skeletal animations (all 108 bones + hands/hair morphs; face morphs stay live-driven).
+    // Prepare stripped skeletal animations (all body bones + hands/hair; face morphs stay live-driven).
+    const faceMorphNodeSet=new Set<string>(GLB_FACE_MORPH_NODES);
+    if(arkit){for(const mesh of morphMeshes)faceMorphNodeSet.add(mesh.name);}
     const actions=new Map<string,THREE.AnimationAction>();
     const clipNames:string[]=[];
     for(const rawClip of gltf.animations){
-      const clean=stripFaceMorphTracks(rawClip);
+      const clean=stripFaceMorphTracks(rawClip,faceMorphNodeSet);
       const act=mixer.clipAction(clean);
       actions.set(rawClip.name,act);
       clipNames.push(rawClip.name);
@@ -520,24 +542,57 @@ export async function createGlbView(
     const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)');
     unbind=bindCanvasCamera(canvas,rigCam,onPreset);
 
+    let currentLighting:LightingPreset=options?.lighting??'studio';
+    let currentQuality:RenderQuality=options?.quality??'balanced';
     const view=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
     renderer=view;
     view.outputColorSpace=THREE.SRGBColorSpace;
-    view.toneMapping=sora?THREE.NeutralToneMapping:THREE.NoToneMapping;
-    view.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
-    if(arkit){
-      // 写实 PBR 材质需要环境光；不少导出把皮肤、牙齿的金属度留成默认 1，没有环境时牙齿发灰发黑。
-      const pmrem=new THREE.PMREMGenerator(view);
-      const environment=pmrem.fromScene(new RoomEnvironment(),0.04).texture;
+    // 真人写实模型统一使用 Khronos NeutralToneMapping 保留肤色质感；二次元/MToon 保持原色。
+    view.toneMapping=visualProfile==='sora'||visualProfile==='photoreal'
+      ?THREE.NeutralToneMapping:THREE.NoToneMapping;
+    view.setPixelRatio(Math.min(window.devicePixelRatio||1,qualityMeta(currentQuality).maxDpr));
+
+    const lightRig=attachStudioLightRig(scene,view,visualProfile,currentLighting,currentQuality);
+    lightRig.configureShadowTarget(headWorld,Math.max(unit*4.2,faceHeight*2.4||0.45));
+
+    if(arkit||realistic){
+      // 真人写实使用程序化人像影棚柔光箱 PMREM（自然眼神光与柔和脸颊过渡）；Sora 保留已验证的专属调校。
+      const environment=visualProfile==='photoreal'||visualProfile==='sora'
+        ?createPortraitEnvironment(view)
+        :(()=>{
+          const pmrem=new THREE.PMREMGenerator(view);
+          const tex=pmrem.fromScene(new RoomEnvironment(),0.04).texture;
+          pmrem.dispose();
+          return tex;
+        })();
       textures.add(environment);
-      pmrem.dispose();
       scene.environment=environment;
-      scene.environmentIntensity=sora?0.46:0.8;
-      for(const mat of materials){
-        const standard=mat as THREE.MeshStandardMaterial;
-        if(sora&&standard.isMeshStandardMaterial)shadeSora(standard,oralLight);
-        if(standard.isMeshStandardMaterial&&/teeth|tongue|skin|head|body|eye|mouth/i.test(mat.name))standard.metalness=0;
+      if(sora){
+        const catchlightUniform={value:lightRig.catchlightDir};
+        for(const mat of materials){
+          const standard=mat as THREE.MeshStandardMaterial;
+          if(standard.isMeshStandardMaterial)shadeSora(standard,oralLight,catchlightUniform);
+          if(standard.isMeshStandardMaterial&&/teeth|tongue|skin|head|body|eye|mouth/i.test(mat.name))standard.metalness=0;
+        }
+      }else if(visualProfile==='photoreal'){
+        polishRealisticMaterials(materials);
+      }else{
+        for(const mat of materials){
+          const standard=mat as THREE.MeshStandardMaterial;
+          if(standard.isMeshStandardMaterial&&/teeth|tongue|skin|head|body|eye|mouth/i.test(mat.name))standard.metalness=0;
+        }
       }
+      if(visualProfile==='photoreal'||visualProfile==='sora'){
+        root.traverse(obj=>{
+          const mesh=obj as THREE.Mesh;
+          if(!mesh.isMesh)return;
+          const mats=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+          const fragile=mats.some(m=>m&&(m.transparent||/hair|lash|brow|fuzz|cornea|eye|card/i.test(m.name||'')));
+          mesh.castShadow=!fragile;
+          mesh.receiveShadow=!fragile;
+        });
+      }
+      lightRig.apply(currentLighting,currentQuality);
     }
 
     const modelActions=buildGlbModelActions(clipNames,morphNames);
@@ -552,27 +607,53 @@ export async function createGlbView(
     const anchorPoint=new THREE.Vector3();
     let lastUpdate=performance.now(),lastRender=performance.now();
     let width=0,height=0;
+    let appliedShiftPx=Number.NaN;
 
     const applyCamera=(dt:number)=>{
       rigCam.step(dt,!!reduced?.matches);
       const eye=rigCam.eye(camera.fov,camera.aspect||1);
       camera.position.set(eye.x,eye.y,eye.z);
       camera.lookAt(rigCam.current.targetX,rigCam.current.targetY,rigCam.current.targetZ);
+      if(width>0&&height>0){
+        const shiftPx=rigCam.stageShift*width;
+        if(Math.abs(shiftPx-appliedShiftPx)>=0.25||Number.isNaN(appliedShiftPx)){
+          appliedShiftPx=shiftPx;
+          if(Math.abs(shiftPx)<0.35)camera.clearViewOffset();
+          else camera.setViewOffset(width,height,shiftPx,0,width,height);
+        }
+      }
     };
     applyCamera(0);
 
-    const anchorMap:Partial<Record<AnchorSite,LocalAnchor>>=
-      monitor&&arkit&&face?buildArkitAnchors(morphMeshes,face,headBone,neckBone):BLUEMAID_ANCHORS_LOCAL;
+    let cachedAnchorMap:Partial<Record<AnchorSite,LocalAnchor>>|null=
+      monitor&&arkit&&face?buildArkitAnchors(morphMeshes,face,headBone,neckBone):null;
+    const resolveAnchorMap=():Partial<Record<AnchorSite,LocalAnchor>>=>{
+      if(!cachedAnchorMap){
+        cachedAnchorMap=arkit&&face?buildArkitAnchors(morphMeshes,face,headBone,neckBone):BLUEMAID_ANCHORS_LOCAL;
+      }
+      return cachedAnchorMap;
+    };
 
     return {
       mapped:morphNames.size,
       hasBody,
       modelActions,
       setPreset(preset){rigCam.setPreset(preset);},
+      setMacro(){rigCam.setMacro();},
       resetView(){rigCam.reset();},
+      setLighting(preset){currentLighting=preset;lightRig.apply(preset,currentQuality);},
+      setCustomLight(override:CustomLightOverride|null){lightRig.setCustom(override);},
+      setStageShift(ratio:number,immediate?:boolean){rigCam.setStageShift(ratio,immediate);},
+      setQuality(quality){
+        currentQuality=quality;
+        view.setPixelRatio(Math.min(window.devicePixelRatio||1,qualityMeta(quality).maxDpr));
+        lightRig.apply(currentLighting,quality);
+        if(width&&height)view.setSize(width,height,false);
+      },
       projectAnchors(sites){
         const result:Partial<Record<AnchorSite,ProjectedAnchor>>={};
         if(!width||!height)return result;
+        const anchorMap=resolveAnchorMap();
         scene.updateMatrixWorld(true);
         for(const site of sites){
           const def=anchorMap[site];
@@ -750,6 +831,7 @@ export async function createGlbView(
       },
       render(){
         const now=performance.now(),dt=(now-lastRender)/1000;lastRender=now;
+        lightRig.step(dt,!!reduced?.matches);
         applyCamera(dt);
         view.render(scene,camera);
       },
@@ -757,6 +839,7 @@ export async function createGlbView(
         const x=Math.max(1,Math.round(w)),y=Math.max(1,Math.round(h));
         if(width===x&&height===y)return;
         width=x;height=y;
+        appliedShiftPx=Number.NaN;
         camera.aspect=x/y;
         camera.updateProjectionMatrix();
         applyCamera(0);

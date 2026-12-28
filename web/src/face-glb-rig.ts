@@ -171,7 +171,7 @@ export type GlbClipMeta={
   loop:boolean;
 };
 
-/** BlueMaid 6.2 GLB 内置的 7 段全身骨骼动画（与工作台动作按钮一一对应）。 */
+/** GLB 内置全身骨骼动画清单（兼容 BlueMaid 6.2 7 段与 Avatar Studio 13 段，按已加载模型自动筛选）。 */
 export const GLB_BODY_CLIPS:readonly GlbClipMeta[]=[
   {id:'glb_body_idle',clipName:'Idle',label:'待机呼吸',loop:true},
   {id:'glb_body_wave',clipName:'Wave',label:'挥手打招呼',loop:false},
@@ -180,6 +180,15 @@ export const GLB_BODY_CLIPS:readonly GlbClipMeta[]=[
   {id:'glb_body_portrait',clipName:'Portrait',label:'歪头立绘姿',loop:true},
   {id:'glb_body_walk',clipName:'Walk',label:'轻快走路',loop:true},
   {id:'glb_body_run',clipName:'Run',label:'欢快跑步',loop:true},
+  {id:'glb_body_confident',clipName:'Confident',label:'自信站姿',loop:true},
+  {id:'glb_body_cheer',clipName:'Cheer',label:'欢呼雀跃',loop:false},
+  {id:'glb_body_clap',clipName:'Clap',label:'鼓掌喝彩',loop:false},
+  {id:'glb_body_laugh',clipName:'Laugh',label:'开怀大笑',loop:false},
+  {id:'glb_body_think',clipName:'Think',label:'托腮思考',loop:true},
+  {id:'glb_body_shrug',clipName:'Shrug',label:'耸肩摊手',loop:false},
+  {id:'glb_body_argue',clipName:'Argue',label:'热烈讨论',loop:true},
+  {id:'glb_body_drink',clipName:'Drink',label:'轻抿喝水',loop:false},
+  {id:'glb_body_phone',clipName:'Phone',label:'接听电话',loop:true},
 ];
 
 export const GLB_MORPH_ACTIONS:readonly ModelMorphAction[]=[

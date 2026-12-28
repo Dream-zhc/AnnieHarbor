@@ -138,3 +138,49 @@ def test_ema_pmx_serves_only_png_diffuse_maps_from_its_texture_folder(tmp_path):
                    "%E6%9D%A5%E6%BA%90%E4%B8%8E%E8%AE%B8%E5%8F%AF.txt?model=Ema.pmx&folder=Texture",
                    "basecoloremma_head_texture.png?model=anna.pmx&folder=Texture"):
         assert local.get(asset + denied).status_code == 404, denied
+
+
+def test_private_lan_and_avatar_studio_models_served_while_blocking_public_and_proxies(tmp_path):
+    studio = tmp_path / "sidecars" / "ARKit模型" / "AvatarStudio-试用"
+    studio.mkdir(parents=True)
+    for name in ("Emma.glb", "Mei.glb", "Mia.glb", "Sophia.glb"):
+        (studio / name).write_bytes(b"glTF-" + name.encode())
+    (studio / "LICENSE").write_text("license")
+    (studio / "来源与试用说明.txt").write_text("notes")
+
+    app = FastAPI()
+    app.include_router(avatar_router(tmp_path))
+
+    lan = TestClient(app, base_url="http://192.168.1.47:8780", client=("192.168.1.25", 50001))
+    assert lan.get("/api/local-avatar/models").json() == ["Emma.glb", "Mei.glb", "Mia.glb", "Sophia.glb"]
+    res = lan.get("/api/local-avatar/asset/Emma.glb")
+    assert res.status_code == 200
+    assert res.content == b"glTF-Emma.glb"
+    assert res.headers["content-type"].startswith("model/gltf-binary")
+    assert "private" in res.headers["cache-control"] and "max-age=" in res.headers["cache-control"]
+    assert lan.get("/api/local-avatar/asset/LICENSE").status_code == 404
+    assert lan.get("/api/local-avatar/asset/%E6%9D%A5%E6%BA%90%E4%B8%8E%E8%AF%95%E7%94%A8%E8%AF%B4%E6%98%8E.txt").status_code == 404
+
+    mdns = TestClient(app, base_url="http://annie-mac.local:8780", client=("10.0.0.12", 50002))
+    assert mdns.get("/api/local-avatar/models").json() == ["Emma.glb", "Mei.glb", "Mia.glb", "Sophia.glb"]
+
+    mapped = TestClient(app, base_url="http://192.168.1.47:8780", client=("::ffff:192.168.1.99", 50003))
+    assert mapped.get("/api/local-avatar/asset/Sophia.glb").status_code == 200
+
+    # Proxied, cross-site, public IP, and non-LAN hostnames remain blocked.
+    assert lan.get("/api/local-avatar/asset/Emma.glb", headers={"x-forwarded-for": "192.168.1.25"}).status_code == 404
+    assert lan.get("/api/local-avatar/asset/Emma.glb", headers={"sec-fetch-site": "cross-site"}).status_code == 404
+    public_client = TestClient(app, base_url="http://192.168.1.47:8780", client=("8.8.8.8", 50004))
+    assert public_client.get("/api/local-avatar/models").json() == []
+    assert public_client.get("/api/local-avatar/asset/Emma.glb").status_code == 404
+    public_host = TestClient(app, base_url="http://public.example.com:8780", client=("192.168.1.25", 50005))
+    assert public_host.get("/api/local-avatar/models").json() == []
+
+    # Explicit loopback-only toggle disables LAN clients immediately.
+    strict_app = FastAPI()
+    strict_app.include_router(avatar_router(tmp_path, allow_lan=False))
+    strict_lan = TestClient(strict_app, base_url="http://192.168.1.47:8780", client=("192.168.1.25", 50006))
+    assert strict_lan.get("/api/local-avatar/models").json() == []
+    assert strict_lan.get("/api/local-avatar/asset/Emma.glb").status_code == 404
+    strict_local = TestClient(strict_app, base_url="http://localhost:8780", client=("127.0.0.1", 50007))
+    assert strict_local.get("/api/local-avatar/asset/Emma.glb").status_code == 200

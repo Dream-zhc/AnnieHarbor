@@ -82,3 +82,16 @@ test('head-only white model stays in closeup preset while still allowing wheel z
   const eye=cam.eye(24,1);
   assert.ok(Number.isFinite(eye.z)&&eye.distance>0);
 });
+
+test('macro framing and optical stageShift damp smoothly and clamp safely',()=>{
+  const cam=new FaceCamera(ANNA_FRAMING,'closeup');
+  cam.setMacro();
+  assert.ok(cam.target.halfHeight<ANNA_FRAMING.closeupHalf);
+  cam.setStageShift(0.115);
+  assert.equal(cam.step(0.016),true);
+  assert.ok(cam.stageShift>0&&cam.stageShift<0.115);
+  for(let i=0;i<60;i++)cam.step(0.03);
+  assert.ok(Math.abs(cam.stageShift-0.115)<0.005);
+  cam.setStageShift(0.9,true);
+  assert.equal(cam.stageShift,0.25);
+});

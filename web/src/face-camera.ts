@@ -35,6 +35,9 @@ export class FaceCamera{
   current:CameraPose;
   target:CameraPose;
   preset:CameraPreset='closeup';
+  /** 光学水平取景偏移比例（-0.25..0.25，正值使人物平滑左移以避让右侧悬浮抽屉，零视角畸变）。 */
+  stageShift=0;
+  targetStageShift=0;
   private customPan=false;
 
   constructor(framing:Framing,initial:CameraPreset='closeup'){
@@ -58,6 +61,22 @@ export class FaceCamera{
     this.preset=this.framing.hasBody?preset:'closeup';
     this.customPan=false;
     this.target=this.poseFor(this.preset);
+    if(immediate)this.current={...this.target};
+  }
+
+  /** Intimate macro face framing (eyes + mouth micro-expressions) without breaking standard presets. */
+  setMacro(immediate=false){
+    const f=this.framing;
+    this.preset='closeup';
+    this.customPan=false;
+    this.target={
+      targetX:f.centerX,
+      targetY:f.closeupY-f.closeupHalf*0.04,
+      targetZ:f.centerZ,
+      halfHeight:clamp(f.closeupHalf*0.66,f.minHalf,f.maxHalf),
+      yaw:0,
+      pitch:0,
+    };
     if(immediate)this.current={...this.target};
   }
 
@@ -91,6 +110,12 @@ export class FaceCamera{
     this.target.targetY=clamp(this.target.targetY+dy*scale,minY,maxY);
   }
 
+  /** Smoothly offset the projection center horizontally when side drawers open/close. */
+  setStageShift(ratio:number,immediate=false){
+    this.targetStageShift=clamp(ratio,-0.25,0.25);
+    if(immediate)this.stageShift=this.targetStageShift;
+  }
+
   /** Reset orbit, pan and zoom to the active preset. */
   reset(){this.setPreset(this.preset);}
 
@@ -106,6 +131,13 @@ export class FaceCamera{
       }else{
         this.current[key]=this.target[key];
       }
+    }
+    const shiftDiff=this.targetStageShift-this.stageShift;
+    if(Math.abs(shiftDiff)>1e-4){
+      this.stageShift+=shiftDiff*alpha;
+      moving=true;
+    }else{
+      this.stageShift=this.targetStageShift;
     }
     return moving;
   }

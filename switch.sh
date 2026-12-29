@@ -156,9 +156,19 @@ for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
   fi
 done
 
-if [ -n "$(git status --porcelain)" ]; then
+# 保护本机 3D 模型目录：即使某些分支的 .gitignore 尚未包含它们，也不允许被暂存、删除或误提交。
+git_status_code() {
+  git status "$@" -- . \
+    ':(exclude)sidecars/安娜' \
+    ':(exclude)sidecars/BlueMaid' \
+    ':(exclude)sidecars/现代都市真实弱音拖鞋' \
+    ':(exclude)sidecars/ARKit模型' \
+    ':(exclude)sidecars/樱羽艾玛'
+}
+
+if [ -n "$(git_status_code --porcelain)" ]; then
   echo "${current} 上有未提交的改动："
-  git status --short
+  git_status_code --short
   printf '[c] 提交到 %s  [s] 暂存，切回 %s 时自动恢复  [q] 取消：' "$current" "$current"
   read -r choice || :
   case "${choice:-}" in
@@ -166,11 +176,22 @@ if [ -n "$(git status --porcelain)" ]; then
       default="wip: 切到 ${target} 前提交未完成的改动"
       printf '提交说明（回车用“%s”）：' "$default"
       read -r msg || :
-      git add -A
+      git add -A -- . \
+        ':(exclude)sidecars/安娜' \
+        ':(exclude)sidecars/BlueMaid' \
+        ':(exclude)sidecars/现代都市真实弱音拖鞋' \
+        ':(exclude)sidecars/ARKit模型' \
+        ':(exclude)sidecars/樱羽艾玛'
       git commit -m "${msg:-$default}"
       ;;
     s | S)
-      git stash push -u -m "${MARK} 切到 ${target} 前自动暂存"
+      git stash push -u -m "${MARK} 切到 ${target} 前自动暂存" -- . \
+        ':(exclude)sidecars/安娜' \
+        ':(exclude)sidecars/BlueMaid' \
+        ':(exclude)sidecars/现代都市真实弱音拖鞋' \
+        ':(exclude)sidecars/ARKit模型' \
+        ':(exclude)sidecars/樱羽艾玛' ||
+        die "暂存失败，请先检查上面 git 提示的目录权限或状态后再切换。"
       ;;
     *)
       echo "已取消，没有切换。"

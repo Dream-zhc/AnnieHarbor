@@ -1,18 +1,13 @@
 #!/bin/sh
-# 在三个固定分支之间切换：
-#   main      最稳定，只合并 dev 验证过的内容
-#   dev       相对稳定，日常开发的集成分支
-#   dev-next  最不稳定，dev 的先进分支，新功能先在这里试，稳定后再并入 dev
-# 用法：sh switch.sh            列出三个分支，输入编号切换
-#       sh switch.sh <分支>     直接切到 main / dev / dev-next
+# 动态列出当前仓库的所有本地分支及 origin 远端分支，按编号或分支名一键切换：
+#   优先置顶 main / dev / dev-next，其余本地分支与仅远端分支按最近提交时间排序。
+# 用法：sh switch.sh            动态列出全部分支，输入编号或分支名切换
+#       sh switch.sh <分支>     直接切到指定本地或 origin 远端分支
 # 有未提交的改动时先选：提交到当前分支，或暂存（以后切回这个分支时自动恢复）。
 # 中文提示里的变量一律写成 ${var}：bash 3.2 在 UTF-8 下会把紧跟的中文字节当成变量名的一部分。
 set -eu
-B1=main
-B2=dev
-B3=dev-next
 MARK="[switch.sh]" # 本脚本暂存时写进说明的标记，切回时按它找回
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 cd "$ROOT"
 
 die() {
@@ -20,43 +15,140 @@ die() {
   exit 1
 }
 
-current=$(git symbolic-ref --short -q HEAD) || die "当前不在任何分支上（detached HEAD），先手动 git switch 到 ${B1}、${B2} 或 ${B3}。"
+# 一次性读取所有工作树占用与引用信息，避免循环里反复调用 git。
+WT_DATA=$(git worktree list --porcelain)
+REF_DATA=$(git for-each-ref --sort=-committerdate --format='%(refname)	%(subject)' refs/heads refs/remotes/origin)
+
+worktree_of() {
+  printf '%s\n' "$WT_DATA" | awk -v target="refs/heads/$1" -v self="$ROOT" '
+    /^worktree / { wt = substr($0, 10) }
+    /^branch / {
+      if (substr($0, 8) == target && wt != self) {
+        print wt
+        exit
+      }
+    }
+  '
+}
+
+has_local_branch() {
+  git show-ref --verify --quiet "refs/heads/$1"
+}
+
+branch_exists() {
+  git show-ref --verify --quiet "refs/heads/$1" ||
+    git show-ref --verify --quiet "refs/remotes/origin/$1"
+}
+
+# 输出格式：branch<TAB>origin_only(0|1)<TAB>subject
+collect_branch_rows() {
+  printf '%s\n' "$REF_DATA" | awk -F '\t' '
+    BEGIN {
+      pinned[1] = "main"; pinned[2] = "dev"; pinned[3] = "dev-next"
+    }
+    $1 ~ /^refs\/heads\// {
+      b = substr($1, 12)
+      if (!(b in local_seen)) {
+        local_seen[b] = 1
+        local_order[++nl] = b
+        subj[b] = $2
+      }
+      next
+    }
+    $1 == "refs/remotes/origin/HEAD" { next }
+    $1 ~ /^refs\/remotes\/origin\// {
+      b = substr($1, 21)
+      if (!(b in remote_seen)) {
+        remote_seen[b] = 1
+        remote_order[++nr] = b
+        if (!(b in subj)) subj[b] = $2
+      }
+    }
+    END {
+      for (i = 1; i <= 3; i++) {
+        b = pinned[i]
+        if ((b in local_seen) || (b in remote_seen)) {
+          emitted[b] = 1
+          printf "%s\t%d\t%s\n", b, !(b in local_seen), subj[b]
+        }
+      }
+      for (i = 1; i <= nl; i++) {
+        b = local_order[i]
+        if (!emitted[b]) {
+          emitted[b] = 1
+          printf "%s\t0\t%s\n", b, subj[b]
+        }
+      }
+      for (i = 1; i <= nr; i++) {
+        b = remote_order[i]
+        if (!emitted[b]) {
+          emitted[b] = 1
+          printf "%s\t1\t%s\n", b, subj[b]
+        }
+      }
+    }
+  '
+}
+
+current=$(git symbolic-ref --short -q HEAD) ||
+  die "当前不在任何分支上（detached HEAD），先手动 git switch 到目标分支。"
 
 if [ -n "${1:-}" ]; then
-  target=$1
+  target=${1#origin/}
 else
+  rows=$(collect_branch_rows)
+  [ -n "$rows" ] || die "没有找到任何可切换的分支。"
   echo "当前在 ${current}。可切换的分支："
-  for pair in "1 ${B1} 最稳定" "2 ${B2} 相对稳定" "3 ${B3} 最不稳定（dev 的先进分支）"; do
-    set -- $pair
-    num=$1
-    name=$2
-    shift 2
+  idx=0
+  TAB=$(printf '\t')
+  printf '%s\n' "$rows" | while IFS="$TAB" read -r name remote_only subject; do
+    idx=$((idx + 1))
     mark=" "
     [ "$name" = "$current" ] && mark="*"
-    printf ' %s %s) %s  %s\n' "$mark" "$num" "$name" "$*"
+    tags=""
+    [ "$remote_only" = "1" ] && tags="${tags}[仅远端] "
+    other_wt=$(worktree_of "$name")
+    [ -n "$other_wt" ] && tags="${tags}[已在其他目录检出] "
+    case "$name" in
+      main) note="最稳定" ;;
+      dev) note="相对稳定" ;;
+      dev-next) note="最不稳定（dev 的先进分支）" ;;
+      *) note=$subject ;;
+    esac
+    printf ' %s %2d) %-28s %s%s\n' "$mark" "$idx" "$name" "$tags" "$note"
   done
   printf '输入编号或分支名（回车取消）：'
   read -r choice || :
-  case "${choice:-}" in
-    1 | "$B1") target=$B1 ;;
-    2 | "$B2") target=$B2 ;;
-    3 | "$B3") target=$B3 ;;
-    "") echo "已取消，没有切换。"; exit 0 ;;
-    *) die "无效的选择：${choice}" ;;
+  choice=$(printf '%s' "${choice:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  if [ -z "$choice" ]; then
+    echo "已取消，没有切换。"
+    exit 0
+  fi
+  case "$choice" in
+    *[!0-9]*)
+      target=${choice#origin/}
+      ;;
+    *)
+      target=$(printf '%s\n' "$rows" | awk -F '\t' -v n="$choice" 'n + 0 >= 1 && NR == (n + 0) { print $1; exit }')
+      [ -n "$target" ] || die "无效的编号：${choice}"
+      ;;
   esac
 fi
 
-case "$target" in
-  "$B1" | "$B2" | "$B3") ;;
-  *) die "只能在 ${B1}、${B2}、${B3} 之间切换，收到：${target}" ;;
-esac
+if ! branch_exists "$target"; then
+  die "无效的选择或找不到分支：${target}"
+fi
+
 if [ "$target" = "$current" ]; then
   echo "已经在 ${target} 上。"
   exit 0
 fi
-git rev-parse -q --verify "refs/heads/$target" >/dev/null ||
-  git rev-parse -q --verify "refs/remotes/origin/$target" >/dev/null ||
-  die "找不到分支 ${target}。"
+
+other_wt=$(worktree_of "$target")
+if [ -n "$other_wt" ]; then
+  die "分支 ${target} 已在另一个工作树检出：${other_wt}（不能同时在两个目录检出同一分支）。"
+fi
+
 git_dir=$(git rev-parse --git-dir)
 for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
   if [ -e "$git_dir/$f" ]; then
@@ -87,7 +179,11 @@ if [ -n "$(git status --porcelain)" ]; then
   esac
 fi
 
-git switch "$target"
+if has_local_branch "$target"; then
+  git switch "$target"
+else
+  git switch --track "origin/$target"
+fi
 
 # 找本脚本上次在 target 上暂存的改动（取最新一条），有就恢复。
 # 模式前的 "(" 不能省：bash 3.2 在 $() 里解析 case 有 bug。

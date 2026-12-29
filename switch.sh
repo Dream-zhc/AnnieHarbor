@@ -16,6 +16,22 @@ die() {
 }
 
 # 一次性读取所有工作树占用与引用信息，避免循环里反复调用 git。
+# 同时把 5 个本机 3D 模型目录写入本地仓库共享排除清单，防止某些分支 .gitignore 未覆盖时被误暂存、误删或误提交。
+ensure_local_model_excludes() {
+  exclude_file="$(git rev-parse --git-common-dir)/info/exclude"
+  mkdir -p "$(dirname "$exclude_file")"
+  [ -f "$exclude_file" ] || : > "$exclude_file"
+  for pat in \
+    "/sidecars/安娜/" \
+    "/sidecars/BlueMaid/" \
+    "/sidecars/现代都市真实弱音拖鞋/" \
+    "/sidecars/ARKit模型/" \
+    "/sidecars/樱羽艾玛/"; do
+    grep -Fxq "$pat" "$exclude_file" 2>/dev/null || printf '%s\n' "$pat" >> "$exclude_file"
+  done
+}
+ensure_local_model_excludes
+
 WT_DATA=$(git worktree list --porcelain)
 REF_DATA=$(git for-each-ref --sort=-committerdate --format='%(refname)	%(subject)' refs/heads refs/remotes/origin)
 
@@ -156,19 +172,9 @@ for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
   fi
 done
 
-# 保护本机 3D 模型目录：即使某些分支的 .gitignore 尚未包含它们，也不允许被暂存、删除或误提交。
-git_status_code() {
-  git status "$@" -- . \
-    ':(exclude)sidecars/安娜' \
-    ':(exclude)sidecars/BlueMaid' \
-    ':(exclude)sidecars/现代都市真实弱音拖鞋' \
-    ':(exclude)sidecars/ARKit模型' \
-    ':(exclude)sidecars/樱羽艾玛'
-}
-
-if [ -n "$(git_status_code --porcelain)" ]; then
+if [ -n "$(git status --porcelain)" ]; then
   echo "${current} 上有未提交的改动："
-  git_status_code --short
+  git status --short
   printf '[c] 提交到 %s  [s] 暂存，切回 %s 时自动恢复  [q] 取消：' "$current" "$current"
   read -r choice || :
   case "${choice:-}" in
@@ -176,21 +182,11 @@ if [ -n "$(git_status_code --porcelain)" ]; then
       default="wip: 切到 ${target} 前提交未完成的改动"
       printf '提交说明（回车用“%s”）：' "$default"
       read -r msg || :
-      git add -A -- . \
-        ':(exclude)sidecars/安娜' \
-        ':(exclude)sidecars/BlueMaid' \
-        ':(exclude)sidecars/现代都市真实弱音拖鞋' \
-        ':(exclude)sidecars/ARKit模型' \
-        ':(exclude)sidecars/樱羽艾玛'
+      git add -A
       git commit -m "${msg:-$default}"
       ;;
     s | S)
-      git stash push -u -m "${MARK} 切到 ${target} 前自动暂存" -- . \
-        ':(exclude)sidecars/安娜' \
-        ':(exclude)sidecars/BlueMaid' \
-        ':(exclude)sidecars/现代都市真实弱音拖鞋' \
-        ':(exclude)sidecars/ARKit模型' \
-        ':(exclude)sidecars/樱羽艾玛' ||
+      git stash push -u -m "${MARK} 切到 ${target} 前自动暂存" ||
         die "暂存失败，请先检查上面 git 提示的目录权限或状态后再切换。"
       ;;
     *)

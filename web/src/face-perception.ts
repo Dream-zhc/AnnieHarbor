@@ -24,6 +24,8 @@ export type SimPerceptionEvent=
 
 export type PerceptionFact=
   |{kind:'vision';people:number;label:string;known:boolean;yaw:number;pitch:number;expression?:string;wave?:boolean;subject?:string;hasDirection?:boolean;
+    /** 区分人形场景观察与纯人脸轨道，避免远距/侧身未检出人脸的空轨清零在场人数。 */
+    source?:'visualllm'|'face_tracks';
     /** 只有逐帧的人脸坐标带：对方多远、是不是贴着画面边；null 是这一帧没看见脸。 */
     coord?:{distance:number;edge:boolean}|null;
     /** Vision V3 给的：只比文字方位可靠，逐帧坐标在时还听坐标的。 */
@@ -112,6 +114,7 @@ const BC_CUE_TTL_S=0.35;
 const SPONTANEOUS_MIN_S=16.0;
 const SPONTANEOUS_MAX_S=32.0;
 const V3_FRESH_S=3;            // V3 每秒两条；断了这么久就不再当它的数
+const VISUALLLM_FRESH_S=3.5;   // visualllm 约每秒一条，报的是人形在场；人脸检测空轨不能把它清零
 const VISION_ALIVE_S=600;      // 有的设备没看见脸就不发消息：十分钟内来过数据，都算有眼睛
 const FAREWELL_S=1.3;          // 陪了一会儿的人走出画面：再目送这么久
 const LOOK_AGAIN_S=45;         // 对方反复看过来：这么久内只笑一次
@@ -147,7 +150,7 @@ export function parseRoomPerception(channel:string,message:unknown,previousSubje
     const obs=m.observations as Record<string,unknown>|undefined;
     const people=Array.isArray(obs?.people)?obs.people.filter(p=>p&&typeof p==='object') as Record<string,unknown>[]:null;
     if(!people)return null;
-    if(!people.length)return {kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0};
+    if(!people.length)return {kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0,source:'visualllm'};
     const previous=previousSubject?people.find(p=>p.subject_id===previousSubject):undefined;
     const target=people.find(p=>p.is_gaze_target===true)??previous??people[0];
     const pos=target?.position as {text?:unknown}|undefined;
@@ -157,7 +160,7 @@ export function parseRoomPerception(channel:string,message:unknown,previousSubje
     const known=target?.known===true;
     const label=String((known&&typeof target?.name==='string'&&target.name)||target?.label||'一位朋友').slice(0,24);
     return {
-      kind:'vision',people:people.length,label,known,yaw:angles.yaw,pitch:angles.pitch,
+      kind:'vision',people:people.length,label,known,yaw:angles.yaw,pitch:angles.pitch,source:'visualllm',
       subject:typeof target.subject_id==='string'?target.subject_id:undefined,
       hasDirection:angles.yaw!==0||/正面|正前|中间|居中|中央|中心/.test(position),
       expression:typeof target?.expression==='string'?target.expression:undefined,
@@ -201,16 +204,30 @@ export function parseRoomPerception(channel:string,message:unknown,previousSubje
     if(typeof m.detected==='boolean')return null;  // 是坐标消息，但数值不对：跳过这一帧，不当成人走了
     const tracks=Array.isArray(m.tracks)?m.tracks.filter(t=>t&&typeof t==='object') as Record<string,unknown>[]:
       (m.face&&typeof m.face==='object'?[m.face as Record<string,unknown>]:[]);
-    if(!tracks.length)return {kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0};
+    if(!tracks.length)return {kind:'vision',people:0,label:'',known:false,yaw:0,pitch:0,source:'face_tracks'};
     const first=tracks[0];
-    const cx=typeof first.x==='number'?first.x:typeof first.cx==='number'?first.cx:0.5;
-    const cy=typeof first.y==='number'?first.y:typeof first.cy==='number'?first.cy:0.5;
-    const yaw=clamp((0.5-cx)*0.68,-0.38,0.38);
-    const pitch=clamp((cy-0.5)*0.34,-0.16,0.16);
+    let cx=typeof first.x==='number'?first.x:typeof first.cx==='number'?first.cx:NaN;
+    let cy=typeof first.y==='number'?first.y:typeof first.cy==='number'?first.cy:NaN;
+    if(!Number.isFinite(cx)||!Number.isFinite(cy)){
+      const bbox=first.bbox&&typeof first.bbox==='object'?first.bbox as Record<string,unknown>:null;
+      const frame=m.frame&&typeof m.frame==='object'?m.frame as Record<string,unknown>:null;
+      const size=Array.isArray(m.frame_size)?m.frame_size:null;
+      const fw=typeof frame?.width==='number'?frame.width:typeof size?.[0]==='number'?size[0]:NaN;
+      const fh=typeof frame?.height==='number'?frame.height:typeof size?.[1]==='number'?size[1]:NaN;
+      const x1=typeof bbox?.x1==='number'?bbox.x1:NaN,x2=typeof bbox?.x2==='number'?bbox.x2:NaN;
+      const y1=typeof bbox?.y1==='number'?bbox.y1:NaN,y2=typeof bbox?.y2==='number'?bbox.y2:NaN;
+      if(fw>0&&fh>0&&x2>x1&&y2>y1){
+        if(!Number.isFinite(cx))cx=clamp((x1+x2)/(2*fw),0,1);
+        if(!Number.isFinite(cy))cy=clamp((y1+y2)/(2*fh),0,1);
+      }
+    }
+    const hasDirection=Number.isFinite(cx)||Number.isFinite(cy);
+    const yaw=hasDirection?clamp((0.5-(Number.isFinite(cx)?cx:0.5))*0.68,-0.38,0.38):0;
+    const pitch=hasDirection?clamp(((Number.isFinite(cy)?cy:0.5)-0.5)*0.34,-0.16,0.16):0;
     const name=knownName(first.name);
     return {
       kind:'vision',people:tracks.length,label:name||'面前的朋友',known:Boolean(name),
-      yaw,pitch,expression:typeof first.expression==='string'?first.expression:undefined,
+      yaw,pitch,hasDirection,source:'face_tracks',expression:typeof first.expression==='string'?first.expression:undefined,
     };
   }
   if(channel==='voice'&&(type==='vad.speech_start'||type==='asr.speech_started')){
@@ -258,6 +275,8 @@ export class AliveEngine{
   private closed=false;
   private closingIn:number|null=null;
   private visionAt=-Infinity;
+  private visualllmAt=-Infinity;
+  private visualllmPeople=0;
   private v3At=-Infinity;
   private v3Near=0;
   private v3Distance:number|null=null;
@@ -518,8 +537,12 @@ export class AliveEngine{
     const seen=this.hasFace(nowSec)?true:null; // 人就在眼前，手伸过来看得见
     if(fact.kind==='vision'){
       const live=this.exact&&nowSec-this.exactAt<EXACT_FRESH_S;
+      const llmFresh=this.visualllmPeople>0&&nowSec-this.visualllmAt<VISUALLLM_FRESH_S;
       this.visionAt=nowSec;
+      if(fact.source==='visualllm'){this.visualllmAt=nowSec;this.visualllmPeople=fact.people;}
       if(fact.v3){this.v3At=nowSec;this.v3Near=fact.v3.near;this.v3Distance=fact.v3.distance;}
+      // 远距或侧身时 visualdata 的人脸检测仍会高频发 tracks: []（未检出近景正脸），不能把 visualllm 报的人形在场清零。
+      if(fact.source==='face_tracks'&&fact.people===0&&llmFresh)return;
       if(fact.coord){
         const near=fact.coord.distance;
         this.distance=live?this.distance+(near-this.distance)*(1-Math.exp((this.exactAt-nowSec)/0.4)):near;
@@ -531,6 +554,10 @@ export class AliveEngine{
         if(!fact.people||!this.peopleCount)return;
         fact={...fact,yaw:this.faceYaw,pitch:this.facePitch,hasDirection:true};
       }else if(fact.coord===undefined&&fact.people)this.exact=false;
+      if(fact.source==='face_tracks'&&fact.people>0){
+        if(!fact.known&&this.hasFace(nowSec)&&this.faceLabel)fact={...fact,label:this.faceLabel,known:this.faceKnown};
+        if(llmFresh&&this.visualllmPeople>fact.people)fact={...fact,people:this.visualllmPeople};
+      }
       const arrived=!this.hasFace(nowSec)||Boolean(this.subject&&fact.subject&&this.subject!==fact.subject);
       // 先看到人，过一会儿才认出来是谁：由愣转笑。
       const recognized=!arrived&&fact.people>0&&fact.known&&!this.faceKnown;
@@ -544,10 +571,14 @@ export class AliveEngine{
         this.faceKnown=fact.known;
         if(fact.hasDirection!==false){
           this.faceYaw=clamp(fact.yaw,-0.4,0.4);
+          this.facePitch=clamp(fact.pitch,-0.18,0.18);
           this.lastDirectionAt=nowSec;
-        }else if(arrived)this.lastDirectionAt=-Infinity;
-        this.facePitch=clamp(fact.pitch,-0.18,0.18);
-        this.track(nowSec,this.faceYaw,this.facePitch);
+          this.track(nowSec,this.faceYaw,this.facePitch);
+        }else if(arrived){
+          this.faceYaw=0;
+          this.facePitch=0;
+          this.lastDirectionAt=-Infinity;
+        }
         if(fact.coord)this.approach(nowSec);
         this.faceSeenAt=nowSec;
         this.faceUntil=nowSec+FACE_HOLD_S;
@@ -661,6 +692,7 @@ export class AliveEngine{
       this.userSpeaking=false;this.wasWaving=false;this.lastTouchAt=-Infinity;this.radarCloseAt=-Infinity;
       this.lastGasAt=-Infinity;this.pauseAt=-Infinity;this.anyoneAt=-Infinity;this.met.clear();this.simulatedPhase=null;this.greetAt=Infinity;
       this.director.clear();this.reactUntil=-Infinity;this.exact=false;this.exactAt=-Infinity;
+      this.visualllmAt=-Infinity;this.visualllmPeople=0;
       this.simulatedOrder=null;this.later=[];this.farewell=null;this.vigil=new Vigilance(nowSec);
       return;
     }

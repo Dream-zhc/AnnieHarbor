@@ -630,3 +630,56 @@ test('the workbench says how the automatically started MaAI is doing until score
   assert.match(maaiText({state:'retrying',reason:'x'}),/启动失败，会自动重试/);
   for(const none of [undefined,null,{state:'off'},{state:'unavailable'}])assert.match(maaiText(none),/没有自动启动/);
 });
+
+test('high-rate empty or frameless visualdata face tracks never wipe or twitch fresh visualllm presence',()=>{
+  // 复现真实 roomv2 场景：visualllm 每秒报 1 次远距人形在场，visualdata 同时以 15 Hz 发空 tracks: [] 及偶尔无 frame 像素 bbox。
+  const frameless=parseRoomPerception('visualdata',{
+    type:'vision.perception',kind:'face',
+    tracks:[{bbox:{x1:530,y1:110,x2:550,y2:135},area_ratio:0.000543}],
+  });
+  assert.equal(frameless?.kind,'vision');
+  assert.equal(frameless?.hasDirection,false,'pixel bbox without frame dimensions cannot pretend to be dead-center');
+
+  const framed=parseRoomPerception('visualdata',{
+    type:'vision.perception',kind:'face',frame_size:[1280,720],
+    tracks:[{bbox:{x1:200,y1:100,x2:360,y2:260}}],
+  });
+  assert.equal(framed?.hasDirection,true);
+  assert.ok(framed&&framed.yaw>0.15,'pixel bbox with frame_size resolves to left yaw');
+
+  const alive=new AliveEngine(0,()=>0.5);
+  const p1={subject_id:'person_1',label:'一位朋友',known:false,position:{text:'在左边，离我比较远'}};
+  const p2={subject_id:'person_2',label:'另一位朋友',known:false,position:{text:'在正前方，离我比较远'}};
+  let arrivals=0;
+  for(let step=0;step<=150;step++){
+    const t=step/15;
+    if(step%15===0){
+      const people=step===60?[p2,p1]:[p1];
+      alive.observeRoom('visualllm',{type:'visualllm',observations:{people}},t);
+    }
+    if(step===70||step===71){
+      alive.observeRoom('visualdata',{
+        type:'vision.perception',kind:'face',
+        tracks:[{bbox:{x1:530,y1:110,x2:550,y2:135},area_ratio:0.000543}],
+      },t+0.02);
+    }else{
+      alive.observeRoom('visualdata',{type:'vision.perception',kind:'face',tracks:[]},t+0.02);
+    }
+    const d=alive.step(t+0.03,settings);
+    if(d.cue.play&&d.cue.play.moment==='stranger')arrivals++;
+    assert.equal(d.facing,true,`presence must stay continuous at t=${t.toFixed(2)}s`);
+    assert.equal(d.gazeTarget?.yaw,0.25,`empty/frameless face tracks must not snap yaw away from left at t=${t.toFixed(2)}s`);
+  }
+  assert.equal(arrivals,1,'a single continuous person must only trigger arrival once');
+
+  // 当 visualllm 真正报没人时，正常在宽限期后回到待机巡视。
+  alive.observeRoom('visualllm',{type:'visualllm',observations:{people:[]}},11);
+  assert.equal(alive.step(11.7,settings).layer,'patrol');
+
+  // 没有 visualllm 时，纯 visualdata 人脸轨道仍正常用 tracks: [] 判定离开。
+  const faceOnly=new AliveEngine(0,()=>0.5);
+  faceOnly.observeRoom('visualdata',{type:'vision.perception',kind:'face',tracks:[{x:0.2,y:0.4}]},1);
+  assert.equal(faceOnly.step(1.05,settings).facing,true);
+  faceOnly.observeRoom('visualdata',{type:'vision.perception',kind:'face',tracks:[]},1.1);
+  assert.equal(faceOnly.step(1.75,settings).facing,false);
+});

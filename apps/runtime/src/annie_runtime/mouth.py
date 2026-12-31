@@ -13,6 +13,9 @@ is late or down, the held answer goes out: she never falls silent over it.
   own first word gives away. Then she takes longer, as people do, but not longer than `heavy_wait`.
 * A reply the provider opens with a tool call stays the provider's; the result comes back as
   something she has just learnt, and she says the follow-up.
+* Where the provider has nothing to decide she does not wait for it: a touch, a smell, a reminder,
+  a tool's result. It took 1.6 to 1.9 s to open such a response (12-31, real voice), four times as
+  long as she took to know what to say.
 * The provider's own memory is corrected to what she really said (12-25 probe: it accepts items
   under our ids in mid-session), so its transcripts, tools and fallback answers keep up.
 """
@@ -40,9 +43,12 @@ PATIENCE_S = 2.5        # nothing to say this long after it was due: the provide
 OWN_PATIENCE_S = 8.0    # the same for a thing she says of her own accord: nobody is waiting for it
 FINAL_WAIT_S = 1.2      # the final transcript is this late: answer the draft
 PROVIDER_STOP_S = 1.5   # wait for a cancelled provider answer before asking for the next one
+CALL_WAIT_S = 3.0       # she has said what a tool brought: the provider may still call another this long
 MAX_LINES = 60
 HISTORY_CHARS = 6000
 HER_ITEM = "item_her_"
+HER_REPLY = "resp_her_"
+MARKS = {"own_idea", "lead"}  # on a response.create, for this class only
 
 
 @dataclass(slots=True)
@@ -96,11 +102,24 @@ class Utterance:
 
 
 @dataclass(slots=True)
+class Asked:
+    """A response.create of the runtime's that the provider has not opened yet."""
+
+    thinking: Thinking
+    at: float
+    lead: str | None = None  # alone | first: she begins without the provider (see Mouth.send)
+    kept: dict | None = None  # alone: the request itself, sent after all if she has nothing to say
+    reply: "Reply | None" = None  # first: what she has begun
+    timer: asyncio.TimerHandle | None = None
+
+
+@dataclass(slots=True)
 class Reply:
     """One provider response and what goes out in its place."""
 
     response_id: str
     opened: float
+    provider_id: str | None = None  # None while she speaks before the provider has opened its own
     utterance: Utterance | None = None
     thinking: Thinking | None = None
     held: list = field(default_factory=list)  # provider events the runtime has not seen
@@ -112,11 +131,13 @@ class Reply:
     speaker: str | None = None  # her | provider
     item_id: str | None = None
     sent: int = 0
+    written: bool = False  # all of her text is out
+    expects: bool = False  # she began first: the provider has not shown yet whether it calls a tool
     closed: bool = False  # its response.done is on the way to the runtime
     taken: bool = False  # the runtime has begun to read it; until then nothing of it was spoken
     told: bool = False  # the provider was given her line in place of its own
     dropped: bool = False  # withdrawn by the runtime: nobody remembers it
-    due: str | None = None  # what the timer waits for: final | word | better
+    due: str | None = None  # what the timer waits for: final | word | better | call
     timer: asyncio.TimerHandle | None = None
 
 
@@ -148,7 +169,7 @@ class Mouth:
         self.utterance = None
         self.reply = None
         self.replies = {}
-        self.asked = None  # (Thinking, sent at) for a response.create the provider has not opened yet
+        self.asked = None  # what the runtime asked for and the provider has not opened yet
         self.active = None  # the provider response in progress
         self.calls = {}
         self.invalid = deque(maxlen=8)  # speech the provider dropped: it keeps no item, nor does she
@@ -158,7 +179,7 @@ class Mouth:
         self.last_messages = []  # exactly what the text model was last given, for the diagnostics drawer
         self._deleting = {}
         self._cancelled_at = -1e9
-        self.stats = {"hers": 0, "smart": 0, "provider": 0, "tool": 0, "aside": 0, "ahead": 0, "again": 0,
+        self.stats = {"hers": 0, "smart": 0, "first": 0, "provider": 0, "tool": 0, "aside": 0, "ahead": 0, "again": 0,
                       "failures": 0, "last_error": None, "last_wait_ms": None}
 
     # ---- the socket the runtime sees --------------------------------------------------------
@@ -177,8 +198,13 @@ class Mouth:
         return event
 
     async def send(self, event):
-        """The runtime's events, plus one mark the provider never sees: own_idea on a response.create,
-        for something she says of her own accord."""
+        """The runtime's events, plus two marks on a response.create that the provider never sees:
+
+        own_idea   something she says of her own accord: she may think longer
+        lead       alone: a tool would be refused here (a touch, a reminder), so the provider is not
+                   even asked, unless she has nothing to say
+                   first: it is asked as well, because it may want another tool; she begins meanwhile
+        """
         kind = event.get("type")
         if kind == "conversation.item.create":
             self._item_sent(event.get("item") or {})
@@ -186,11 +212,17 @@ class Mouth:
             if not self._item_deleted(event.get("item_id")):
                 return
         elif kind == "response.create":
-            await self._provider_stopped()
+            own, lead = event.get("own_idea", False), event.get("lead")
+            event = {key: value for key, value in event.items() if key not in MARKS}
+            if lead != "alone":
+                await self._provider_stopped()
             self._unask()
-            own = event.get("own_idea", False)
-            event = {key: value for key, value in event.items() if key != "own_idea"}
-            self.asked = (self._think(None, self.owner.is_crowded(), own=own), self.clock())
+            asked = self.asked = Asked(self._think(None, self.owner.is_crowded(), own=own), self.clock(), lead)
+            if lead == "alone":
+                asked.kept = event
+                asked.timer = asyncio.get_running_loop().call_later(
+                    asked.thinking.patience or PATIENCE_S, self._ask_after_all, asked)
+                return
         elif kind == "response.cancel" and not self._cancelled():
             return
         await self.socket.send(event)
@@ -200,9 +232,9 @@ class Mouth:
         for said in (self.utterance, *(reply.utterance for reply in self.replies.values())):
             if said is not None and said.timer is not None:
                 said.timer.cancel()
-        for reply in self.replies.values():
-            if reply.timer is not None:
-                reply.timer.cancel()
+        for waiting in (*self.replies.values(), self.asked):
+            if waiting is not None and waiting.timer is not None:
+                waiting.timer.cancel()
         for task in tasks:
             task.cancel()
         await self.socket.close()
@@ -247,12 +279,18 @@ class Mouth:
         elif kind == "error":
             if self._own_error(event):
                 return
+            begun = self.asked is not None and self.asked.reply is not None
             self._unask()
+            if begun and "while user is speaking" in str((event.get("error") or {}).get("message")):
+                return  # the provider will not answer now; she already has
         elif kind == "input_audio_buffer.speech_started":
             self._speech_started(event.get("item_id"))
+            self._out(event)
+            self._spoken_over()
+            return
         elif kind == "conversation.item.input_audio_transcription.delta":
             self._draft(event.get("item_id"),
-                        str(event.get("text") or "") + str(event.get("stash") or ""))
+                        saying.joined(str(event.get("text") or ""), str(event.get("stash") or "")))
         elif kind == "input_audio_buffer.speech_stopped":
             self._speech_stopped(event)
         elif kind == "conversation.item.input_audio_transcription.completed":
@@ -287,26 +325,34 @@ class Mouth:
         if kind == "response.text.delta":
             reply.provider_text += event.get("delta") or ""
         if reply.speaker == "provider" or called and reply.speaker == "her":
-            self._out(event)  # after her words a tool still runs; what it brings, she says next
+            # After her words a tool still runs; what it brings, she says next.
+            self._out({**event, "response_id": reply.response_id})
         else:
             reply.held.append(event)
         if len(reply.provider_text.strip()) >= TALK_CHARS:
             reply.talking = True  # a shorter line (“我看看”) may lead into a tool call
+            reply.expects = False
         self._advance()
 
     def _opened(self, response_id, event):
         """A provider response begins: to the utterance that just ended, or to what we asked for."""
+        said, asked = self.utterance, self.asked
+        waiting = said is not None and said.stopped_at is not None and said.reply is None
+        if asked is not None and (asked.kept is not None or waiting and said.stopped_at > asked.at):
+            asked = None  # it was never sent, or they have spoken since
+        if asked is not None and asked.reply is not None:
+            self.asked = None
+            self._joined(asked.reply, response_id)
+            return
         last = self.reply
         if last is not None and not last.closed:  # as the provider does when it is spoken over
             self._drop(last.thinking)
             self._close(last, "cancelled", {"type": "cancelled", "reason": "turn_detected"})
         self._out(event)
         self.active = response_id
-        said = self.utterance
-        waiting = said is not None and said.stopped_at is not None and said.reply is None
-        reply = Reply(response_id, self.clock())
-        if self.asked is not None and not (waiting and said.stopped_at > self.asked[1]):
-            reply.thinking, self.asked = self.asked[0], None
+        reply = Reply(response_id, self.clock(), response_id)
+        if asked is not None:
+            reply.thinking, self.asked = asked.thinking, None
         elif waiting:
             reply.utterance, reply.thinking = said, said.thinking
             said.reply = reply
@@ -319,15 +365,82 @@ class Mouth:
         if reply.utterance is not None and reply.utterance.withdrawn:
             self._unsay(reply)
 
+    def _joined(self, reply, response_id):
+        """The provider opens what she is already answering: only a tool call in it still counts."""
+        reply.provider_id = self.active = response_id
+        self.replies[response_id] = reply
+        if reply.closed:
+            self._later(self._stop_provider(reply))
+
     def _unask(self):
         """What the runtime asked for was refused, or overtaken by the user."""
-        if self.asked is not None:
-            self._drop(self.asked[0])
+        asked, self.asked = self.asked, None
+        if asked is None:
+            return
+        if asked.timer is not None:
+            asked.timer.cancel()
+        if asked.reply is None:
+            self._drop(asked.thinking)
+        elif not asked.reply.closed:
+            asked.reply.expects = False  # no answer of the provider's will come to it
+            self._advance()
+
+    def withdraw(self):
+        """The runtime has given up on an event she was about to answer by herself."""
+        if self.asked is not None and self.asked.kept is not None:
+            self._unask()
+
+    def _spoken_over(self):
+        """Somebody begins to speak before she has a word for an event. The provider refuses such a
+        request, and the runtime knows what to do then: the event waits for its turn."""
+        asked = self.asked
+        if asked is None or asked.kept is None:
+            return
+        self._unask()
+        self._out({"type": "error", "error": {
+            "code": "invalid_value", "event_id": asked.kept.get("event_id"),
+            "message": "Cannot create a response while user is speaking"}})
+
+    def _ask_after_all(self, asked):
+        """She has nothing to say to it, or not in time: the provider is asked as usual."""
+        if self.asked is not asked or asked.kept is None:
+            return
+        if asked.timer is not None:
+            asked.timer.cancel()
+        event, asked.kept, asked.lead = asked.kept, None, None
+        asked.at = self.clock()
+        asked.thinking.patience = .01  # it has been waited for long enough
+        self._later(self._ask(event))
+
+    async def _ask(self, event):
+        await self._provider_stopped()
+        await self.socket.send(event)
+
+    def _begin(self):
+        """She has words for what was asked: they go out before the provider has opened a response."""
+        asked = self.asked
+        if (asked is None or asked.lead is None or asked.reply is not None
+                or self.reply is not None and not self.reply.closed):
+            return
+        if not asked.thinking.text.strip():
+            if asked.thinking.done:
+                self._ask_after_all(asked)
+            return
+        if asked.timer is not None:
+            asked.timer.cancel()
+        reply = Reply(HER_REPLY + uuid4().hex[:20], asked.at, thinking=asked.thinking, talking=True,
+                      expects=asked.lead == "first")
+        if reply.expects:
+            asked.reply = reply
+        else:
             self.asked = None
+        self.stats["first"] += 1
+        self.replies[reply.response_id] = self.reply = reply
+        self._out({"type": "response.created", "response": {"id": reply.response_id}})
 
     def _provider_done(self, reply, event):
-        reply.provider_done = event
-        if self.active == reply.response_id:
+        reply.provider_done, reply.expects = event, False
+        if self.active == reply.provider_id:
             self.active = None
         if reply.closed:
             self._correct_provider(reply)
@@ -416,9 +529,8 @@ class Mouth:
         if not text:
             self._drop(said.thinking)
             said.thinking = None
-        elif said.thinking is not None and not said.thinking.failed and (
-                saying.same_words(said.thinking.words or "", text)
-                or saying.understood(said.thinking.words or "", text, said.thinking.text)):
+        elif said.thinking is not None and not said.thinking.failed and saying.still_fits(
+                said.thinking.words or "", text, said.thinking.split.thought, said.thinking.text):
             self.stats["ahead"] += 1
         else:
             if said.thinking is not None:
@@ -536,6 +648,7 @@ class Mouth:
 
     # ---- what goes out ----------------------------------------------------------------------
     def _advance(self):
+        self._begin()
         reply = self.reply
         if reply is None or reply.closed:
             return
@@ -577,10 +690,15 @@ class Mouth:
                 reply.sent = len(think.text)
                 self._out({"type": "response.text.delta", "response_id": reply.response_id,
                            "item_id": reply.item_id, "delta": fresh})
-            if think.done:
+            if think.done and not reply.written:
+                reply.written = True
                 self._out({"type": "response.text.done", "response_id": reply.response_id,
                            "item_id": reply.item_id, "text": think.text})
-                self._close(reply, "completed")
+            if reply.written:
+                if reply.expects or reply.tool and reply.provider_done is None:
+                    self._wait(reply, "call", CALL_WAIT_S)  # a call cut short would never run
+                else:
+                    self._close(reply, "completed")
 
     def _better_is_coming(self, reply):
         """Heavy talk: True while the slower model's answer is still worth the pause. Once it is
@@ -610,6 +728,8 @@ class Mouth:
 
     def _overdue(self, reply, reason):
         reply.timer = None
+        if reason == "call" and not reply.closed:
+            self._close(reply, "completed")
         if reply.closed or reply.speaker is not None:
             return
         if reason == "final" and reply.utterance is not None and reply.utterance.final is None:
@@ -671,9 +791,9 @@ class Mouth:
             text = reply.thinking.text if status == "completed" else reply.thinking.text[:reply.sent]
             self._remember(Line("assistant", text.strip(), reply.item_id,
                                 reply.thinking.split.thought, cut=status != "completed"))
-        if self.active == reply.response_id:
+        if reply.provider_id is not None and self.active == reply.provider_id:
             self._later(self._stop_provider(reply))
-        elif reply.provider_done is not None:
+        elif reply.provider_done is not None or reply.provider_id is None:
             self._correct_provider(reply)
 
     def _cancelled(self):
@@ -684,15 +804,15 @@ class Mouth:
                 self._unsay(reply)  # it was ready, but the runtime had not come to it
             return self.active is not None
         if reply.speaker == "provider":
-            return self.active == reply.response_id
+            return self.active == reply.provider_id
         self._drop(reply.thinking)
-        running = self.active == reply.response_id
+        running = reply.provider_id is not None and self.active == reply.provider_id
         if running:
             self.active = None  # the caller sends the cancel; _close must not send another
             self._cancelled_at = self.clock()
         self._close(reply, "cancelled", {"type": "cancelled", "reason": "client_cancelled"})
         if running and reply.provider_done is None:
-            self.active = reply.response_id
+            self.active = reply.provider_id
         return running
 
     def _unsay(self, reply):
@@ -714,7 +834,7 @@ class Mouth:
             self._correct_provider(reply)
 
     async def _stop_provider(self, reply):
-        if self.active != reply.response_id:
+        if self.active != reply.provider_id:
             return  # finished meanwhile; what runs now may be an answer somebody waits for
         self._cancelled_at = self.clock()
         await self.socket.send({"type": "response.cancel"})
@@ -725,14 +845,14 @@ class Mouth:
         if reply is None or not reply.closed:
             return
         until = self.clock() + PROVIDER_STOP_S
-        while self.active == reply.response_id and self.clock() < until:
+        while self.active == reply.provider_id and self.clock() < until:
             await asyncio.sleep(.02)
 
     def _correct_provider(self, reply):
         """The provider remembers its own answer; make it remember hers."""
         items, reply.provider_items = reply.provider_items, []
         line = (next((line for line in self.lines if line.item_id == reply.item_id), None)
-                if reply.item_id is not None and not reply.dropped else None)
+                if reply.item_id is not None and not reply.dropped and not reply.told else None)
         if items or line is not None:
             self._later(self._rewrite(reply, items, line))
 

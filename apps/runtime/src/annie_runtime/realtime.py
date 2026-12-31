@@ -535,7 +535,7 @@ class RealtimeRobot:
         self.speech_active = False
         self.calls = set()
         self.call_count = 0
-        self.followup_needed = False
+        self.followup_needed = self._tool_refused = False
         self._pending_sleep = None
         self._sleep_wait_task = None
         self._deferred_sleep_task = None
@@ -1287,7 +1287,9 @@ class RealtimeRobot:
                                   and self._thought[0] == turn_id else None)
 
     def _speech_style(self, turn_id, thought):
-        style = self.language.style_for(turn_id)
+        # 12-31: “你这脑袋是不是进水了？” was heard as angry, so her cross “你才进水了呢” was read
+        # out soothingly, and the opening already synthesized in her own tone was thrown away.
+        style = self.language.style_for(turn_id, own_mood=thought is not None)
         if style is not None:
             style = apply_persona_tone(style, persona_tone(self.active_persona_profile()))
         rate = SPEECH_RATE.get(chat_preference(self.social_state, "speech_rate"))
@@ -2499,8 +2501,7 @@ class RealtimeRobot:
             return
         self._recovered_create = asked
         self.publish("llm.request_started", turn_id=turn_id)
-        await socket.send({"type": "response.create", "event_id": asked["event_id"],
-                           "response": {"modalities": ["text"]}})
+        await socket.send(self._ask_for_reply(asked["event_id"], lead="first"))
 
     async def _say_vision_ack(self, hold, socket, generation, current):
         """While she turns and looks, a short line of her own at once (11-19)."""
@@ -2534,8 +2535,7 @@ class RealtimeRobot:
             self._recovered_create = {"event_id": event_id, "turn_id": hold["turn_id"],
                                       "text": hold["question"], "at": time.monotonic()}
             self.publish("llm.request_started", turn_id=hold["turn_id"])
-            await socket.send({"type": "response.create", "event_id": event_id,
-                               "response": {"modalities": ["text"]}})
+            await socket.send(self._ask_for_reply(event_id, lead="alone"))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -3549,6 +3549,12 @@ class RealtimeRobot:
     def _mouth(self):
         return self.socket if isinstance(self.socket, Mouth) else None
 
+    def _ask_for_reply(self, event_id=None, **marks):
+        """A response.create; own_idea and lead are for the mouth only (Mouth.send)."""
+        return {"type": "response.create", **({"event_id": event_id} if event_id else {}),
+                "response": {"modalities": ["text"]},
+                **({key: value for key, value in marks.items() if value} if self._mouth is not None else {})}
+
     def saying_prompt(self, crowded, words=""):
         """The text model's whole prompt: who she is, what is true right now, how to answer."""
         profile = self.active_persona_profile() or {}
@@ -4464,7 +4470,7 @@ class RealtimeRobot:
         self.speech_active = bool(self.pending_audio_item_id) and self.speech_active
         self.calls.clear()
         self.call_count = 0
-        self.followup_needed = False
+        self.followup_needed = self._tool_refused = False
         self.turn_identity = None
 
     def _obsolete_audio_item(self, item_id):
@@ -5628,11 +5634,9 @@ class RealtimeRobot:
             ensure_owned()
             # Accepted means the request was sent, not that playback finished.
             # A fast provider may already complete and retire this owner during send.
-            create = {"type": "response.create", "response": {"modalities": ["text"]}}
-            if own_idea and self._mouth is not None:
-                create["own_idea"] = True  # for the mouth only: it takes the mark off again
-            if source == "external":
-                create["event_id"] = "annie_external_" + uuid4().hex
+            create = self._ask_for_reply()
+            if source == "external":  # no tool may run in such a turn: nothing to wait for
+                create = self._ask_for_reply("annie_external_" + uuid4().hex, own_idea=own_idea, lead="alone")
                 self._external_create = {"event_id": create["event_id"], "turn_id": owned_turn,
                                          "at": time.monotonic(), "on_refused": on_refused}
             await owned_socket.send(create)
@@ -5652,6 +5656,8 @@ class RealtimeRobot:
         if self._mind_turn:
             self._finish("cancelled", cancel_source=cancel_source)
             return self.snapshot()
+        if self._mouth is not None:
+            self._mouth.withdraw()
         local = cancel_source == "local"
         self.invalidate_acoustic("user_cancel" if local else cancel_source, reset_policy=local)
         cancelled_response = self.response_id
@@ -6630,7 +6636,10 @@ class RealtimeRobot:
                 pending = self._pending_sleep
                 if not (pending and pending.get("turn_id") == self.turn_id
                         and str(self.text or "").strip()):
-                    await self.socket.send({"type": "response.create", "response": {"modalities": ["text"]}})
+                    # 74 turns with tools on site, not one called a second tool; a call that was
+                    # turned down is the case in which the model tries again.
+                    retry, self._tool_refused = self._tool_refused, False
+                    await self.socket.send(self._ask_for_reply(lead=None if retry else "first"))
                     self.publish("tool.followup")
                     return
             await self._finish_reply(status, (response.get("status_details") or {}).get("reason"))
@@ -6799,7 +6808,7 @@ class RealtimeRobot:
                          "output": json.dumps(result, ensure_ascii=False)},
             })
             if self.turn_id == turn_id:
-                self.followup_needed = True
+                self.followup_needed = self._tool_refused = True
             return
         self.calls.add(call_id)
         self.call_count += 1
@@ -7246,3 +7255,5 @@ class RealtimeRobot:
             and model_result.get("status") == "accepted"
             or name == "enter_sleep" and result.get("status") == "accepted")
         self.followup_needed = self.followup_needed or not settled
+        self._tool_refused = (self._tool_refused or not valid
+                              or isinstance(result, dict) and result.get("status") == "needs_selection")

@@ -188,14 +188,46 @@ def opening(text, *, done=False):
     return text if done and plain(_TAGS.sub("", text)) else None
 
 
-_DIGITS = str.maketrans("0123456789", "零一二三四五六七八九")
+_NUMERALS = "零一二三四五六七八九"
+_DIGITS = str.maketrans("0123456789〇两", _NUMERALS + "零二")
+_FIGURES = re.compile(r"[1-9]\d{0,7}")
+_SAID_NUMBER = re.compile(r"[零〇一二两三四五六七八九十百千万]+$")
 _TAIL_WORDS = frozenset("了的啊呀呢吧嘛哦哈啦呗么诶哟喔")
 _ASKS = re.compile(r"吗|呢|什么|啥|谁|哪|几|多少|咋|怎|为什么|为啥|干嘛|是不是|有没有|能不能|会不会|好不好|要不要|行不行|能|会|可以")
+
+
+def _reading(figures):
+    """13 → 十三, 250 → 二百五十: how an amount is said."""
+    value = int(figures)
+    if value >= 10_000:
+        high, low = divmod(value, 10_000)
+        return _reading(high) + "万" + ("零" if 0 < low < 1000 else "") + (_reading(low) if low else "")
+    said, gap = "", False
+    for place, unit in ((1000, "千"), (100, "百"), (10, "十"), (1, "")):
+        digit = value // place % 10
+        if digit:
+            said += ("零" if gap and said else "") + _NUMERALS[digit] + unit
+        gap = not digit
+    return said.removeprefix("一") if said.startswith("一十") else said or "零"
+
+
+def joined(settled, tail):
+    """The transcript so far. Its tail may already write as 13 what its settled part began as 十
+    (12-31: “也走了，十13岁”, and the slow model thought all over again for it)."""
+    head, figures = _SAID_NUMBER.search(settled), _FIGURES.match(tail)
+    if head and figures and _reading(figures[0]).startswith(head[0].replace("两", "二")):
+        settled = settled[:head.start()]
+    return settled + tail
 
 
 def plain(text):
     """Only the words: no punctuation, one way of writing digits."""
     return re.sub(r"[\W_]+", "", text or "").translate(_DIGITS)
+
+
+def _heard_as(text):
+    """The words with a number told digit by digit, and as an amount: 13 is 一三 or 十三."""
+    return plain(text), plain(_FIGURES.sub(lambda figures: _reading(figures[0]), text or ""))
 
 
 def same_words(draft, final):
@@ -205,7 +237,10 @@ def same_words(draft, final):
     one or two characters in 11, and differed inside in 7. A missing 呀 or 了 changes nothing;
     a missing 吗 does, unless it already read as a question.
     """
-    a, b = plain(draft), plain(final)
+    return any(_same(a, b) for a, b in zip(_heard_as(draft), _heard_as(final), strict=True))
+
+
+def _same(a, b):
     if not a or not b:
         return False
     if a == b:
@@ -213,11 +248,27 @@ def same_words(draft, final):
     if not b.startswith(a) or len(b) - len(a) > 2:
         return False
     tail = b[len(a):]
-    return all(char in _TAIL_WORDS or char == "吗" and _ASKS.search(a) for char in tail)
+    return (all(char in _TAIL_WORDS or char == "吗" and _ASKS.search(a) for char in tail)
+            and not (a[-1] == "干" and tail[0] == "嘛"))
 
 
+_CALLED = re.compile(r"^(?:小?安妮)+")
 _TURNS_IT = frozenset("不没别吗无非")
-_ASKS_BACK = re.compile(r"(什么|啥|谁|哪|哪儿|哪里|哪个)(呀|啊|呢|来着)?[？?]|说(了)?一半|没说完|说完整|说清楚|话没|接着说|然后呢")
+_ASKS_BACK = re.compile(r"(什么|啥|谁|哪|哪儿|哪里|哪个)(呀|啊|呢|来着)?[？?]|说清楚|接着说|然后呢|^(嗯|啊|哎|诶)?[？?，,]*我(怎么|咋)了")
+_HALF_SAID = re.compile(r"没说完|说完整|说完[呀啊呗吧嘛再]|话没|半截|半句|[说到就停]了?一半|后面呢")
+
+
+def took_for_half(thought, reply):
+    """She thinks the other person stopped in mid-sentence."""
+    return bool(_HALF_SAID.search(f"{thought.text if thought is not None else ''}。{reply}"))
+
+
+def _core(words):
+    """What was said, without the call by name before it and the particles behind it."""
+    words = _CALLED.sub("", words)
+    while words and words[-1] in _TAIL_WORDS and not words.endswith("干嘛"):
+        words = words[:-1]
+    return words
 
 
 def understood(draft, final, reply):
@@ -225,11 +276,18 @@ def understood(draft, final, reply):
 
     “讲个笑·话”, “心情早样” for 咋样: context fills it in, and when it does not (“有点·傻”) she asks
     “有点什么？”, which is how a wrong guess shows. Thinking again would cost a second of silence.
+    Her name is not content: “小安妮，你” says nothing yet (12-31).
     """
-    ends = "".join(_TAIL_WORDS)
-    a, b = plain(draft).rstrip(ends), plain(final).rstrip(ends)
+    a, b = _core(plain(draft)), _core(plain(final))
     if len(a) < 3 or not reply or _ASKS_BACK.search(reply):
         return False
     if b.startswith(a) and len(b) - len(a) <= 1:
         return b[-1] not in _TURNS_IT
     return len(a) == len(b) >= 6 and sum(x != y for x, y in zip(a, b, strict=True)) == 1
+
+
+def still_fits(draft, final, thought, reply):
+    """Whether what she thought on the draft may be said to the final words."""
+    if plain(draft) != plain(final) and took_for_half(thought, reply):
+        return False
+    return same_words(draft, final) or understood(draft, final, reply)

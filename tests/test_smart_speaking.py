@@ -318,11 +318,6 @@ def test_the_runtime_marks_only_her_own_thoughts_and_names_the_author(tmp_path):
                 ("inner.thought", "inner:a", {"prompt": "你心里正有一句想说的话：好安静。"}, "smart", "今天挺安静。")):
             client._last_conversation_activity_t = -1e9
             route("a", NormalizedEvent(kind=kind, source="t", payload=payload), transport)
-            await until(lambda n=len(provider.outbound): any(
-                e["type"] == "response.create" for e in provider.outbound))
-            provider.outbound.clear()
-            for event in (created(author), *answer(author, CANNED)):
-                provider.inbound.put_nowait(event)
             await until(lambda said=said: any(e["text"] == said for e in events(client, "turn.done")))
             assert events(client, "reply.author")[-1]["model"] == author
         assert client.snapshot()["speaking_model"]["smart"] == 1

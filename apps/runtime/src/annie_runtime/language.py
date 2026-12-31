@@ -691,10 +691,8 @@ class ReplyLanguageState:
         if revision == self.revision:
             self.confirmed_revision = revision
 
-    def response_started(self):
-        if self.response is not None:  # FC continuation belongs to the same logical reply.
-            return
-        self.actual_text_language = 'unknown'
+    def _chosen(self):
+        """(language, dialect and tone for a reply that begins now, whether the prompt says so already)."""
         selected = self.selection()
         confirmed = self.confirmed_revision == self.revision
         # A direct typed-language target is known locally even while a provider
@@ -704,11 +702,20 @@ class ReplyLanguageState:
         if not confirmed and selected['source'] not in {'explicit_user', 'typed_text',
                                                         'asr_lexicon'}:
             selected = self.default_selection()
-        self.response = {**selected, 'delivery': 'contextual', **self.style_request,
-                         **({'source': 'explicit_user'} if self.style_request else {}),
-                         'revision': self.revision, 'text_started': False,
-                         'serious': self.serious_context,
-                         'input_emotion': (self.observation or {}).get('emotion', 'neutral')}
+        return selected, confirmed
+
+    def _spoken_as(self, selected):
+        return {**selected, 'delivery': 'contextual', **self.style_request,
+                **({'source': 'explicit_user'} if self.style_request else {}),
+                'serious': self.serious_context,
+                'input_emotion': (self.observation or {}).get('emotion', 'neutral')}
+
+    def response_started(self):
+        if self.response is not None:  # FC continuation belongs to the same logical reply.
+            return
+        self.actual_text_language = 'unknown'
+        selected, confirmed = self._chosen()
+        self.response = {**self._spoken_as(selected), 'revision': self.revision, 'text_started': False}
         if 'emotion' in selected:
             self._intent_emotion_pending = False
         self.application = 'current' if confirmed else 'unknown'
@@ -734,10 +741,15 @@ class ReplyLanguageState:
         detected = prose_language_hint(text)
         self.actual_text_language = detected or 'unknown'
 
-    def style_for(self, turn_id):
+    def style_for(self, turn_id, *, own_mood=False):
+        """How this turn is spoken; turn_id None is the reply about to begin. own_mood: her own
+        feeling sets the tone, so what the other person sounds like does not set it for her."""
         from annie_core.speech_style import choose_speech_style
-        data = self.styles.get(turn_id) or self.response or self.default_selection()
+        data = (self.styles.get(turn_id) or self.response
+                or (self._spoken_as(self._chosen()[0]) if turn_id is None else self.default_selection()))
         data = {'delivery': 'contextual', **data}
+        if own_mood:
+            data.pop('input_emotion', None)
         if data.get('source') == 'runtime_default':
             data = {**data, 'source': 'runtime_context'}
         return choose_speech_style(**{key: data[key] for key in (

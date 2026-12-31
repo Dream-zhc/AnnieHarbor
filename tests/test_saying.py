@@ -9,13 +9,14 @@ from annie_brain.saying import (
     NEW_COMPANY,
     ThoughtStream,
     instructions,
+    joined,
     opening,
     portrait,
     read_thought,
     remembered,
     same_words,
+    still_fits,
     tool_note,
-    understood,
 )
 from annie_core.speech_style import SpeechStyle, with_mood
 
@@ -64,24 +65,45 @@ def test_moods_are_read_from_the_closed_list():
     ("今天看着有点", "今天看着有点傻。", False),
     ("你能够", "你能干嘛？", False),
     ("", "你好", False),
+    ("也走了，十三岁", "也走了，13岁。", True),          # an amount and its figures are the same words
+    ("我住一二零八", "我住1208。", True),                # and so are figures read out one by one
+    ("两点开会", "2点开会。", True),
+    ("也走了，十三岁", "也走了，30岁。", False),
+    ("小安妮，在干", "小安妮，在干嘛呢？", False),       # 嘛 is half of 干嘛 here, not a particle
 ])
 def test_which_unfinished_transcripts_she_may_answer(draft, final, same):
     assert same_words(draft, final) is same
 
 
-@pytest.mark.parametrize("draft, final, reply, got", [
-    ("那你给我讲个笑", "那你给我讲个笑话。", "行吧，听好了。", True),
-    ("你今天心情早样啊", "你今天心情咋样啊？", "还行吧。", True),       # one misheard
-    ("你今天看着有点", "你今天看着有点傻。", "有点什么？", False),       # she did not get it, and says so
-    ("你今天看着有点", "你今天看着有点傻。", "话别说一半呀。", False),
-    ("你吃饭了", "你吃饭了没？", "我不吃饭。", False),                   # turned into a question
-    ("北京明天冷", "北京明天冷不冷？", "冷就多穿点。", False),
-    ("那咱俩", "那咱俩和好吧。", "咱俩怎么了。", False),                 # two characters: too much
-    ("讲个笑", "讲个笑话。", "", False),                                 # nothing thought out yet
-    ("你听", "你听歌", "听着呢。", False),
+@pytest.mark.parametrize("settled, tail, whole", [
+    ("也走了，十", "13岁", "也走了，13岁"),               # 12-31: the tail rewrote what was already there
+    ("一共二百", "250块", "一共250块"),
+    ("我十", "点到的", "我十点到的"),
+    ("有十", "2个", "有十2个"),                           # not the beginning of that figure: left alone
+    ("", "你好", "你好"),
 ])
-def test_one_missing_character_costs_no_second_thought(draft, final, reply, got):
-    assert understood(draft, final, reply) is got
+def test_a_number_is_not_in_the_draft_twice(settled, tail, whole):
+    assert joined(settled, tail) == whole
+
+
+@pytest.mark.parametrize("draft, final, thought, reply, got", [
+    ("那你给我讲个笑", "那你给我讲个笑话。", "", "行吧，听好了。", True),
+    ("你今天心情早样啊", "你今天心情咋样啊？", "", "还行吧。", True),       # one misheard
+    ("你今天看着有点", "你今天看着有点傻。", "", "有点什么？", False),       # she did not get it, and says so
+    ("你今天看着有点", "你今天看着有点傻。", "", "话别说一半呀。", False),
+    ("你吃饭了", "你吃饭了没？", "", "我不吃饭。", False),                   # turned into a question
+    ("北京明天冷", "北京明天冷不冷？", "", "冷就多穿点。", False),
+    ("那咱俩", "那咱俩和好吧。", "", "咱俩怎么了。", False),                 # two characters: too much
+    ("讲个笑", "讲个笑话。", "", "", False),                                 # nothing thought out yet
+    ("你听", "你听歌", "", "听着呢。", False),
+    # 12-31, real voice: her name was counted as content, and she asked for the rest of a whole sentence.
+    ("小安妮，你", "小安妮，你好呀！", "好奇：怎么话说一半就没了", "嗯？我怎么了，你说完呀。", False),
+    ("小安妮，在", "小安妮，在干嘛呢？", "开心：来人了", "在呢在呢。", False),
+    ("你说我要不要辞", "你说我要不要辞职？", "好奇：话没说完呢", "辞啥？", False),
+    ("你等一下我话还没说完", "你等一下我话还没说完！", "无奈：好好好，等你说完", "行，你说。", True),  # word for word
+])
+def test_what_she_thought_on_the_draft_is_said_only_if_it_fits(draft, final, thought, reply, got):
+    assert still_fits(draft, final, read_thought(thought) if thought else None, reply) is got
 
 
 def test_her_voice_starts_on_whole_sentences_only():

@@ -95,7 +95,7 @@ def test_typed_words_and_events_are_hers_too(tmp_path):
         for rid, text, source, said in (("r1", "在吗", "user", "在。"),
                                         ("r2", "【现场】有人碰了你的额头", "external", "哎，痒。")):
             await client.submit_text(text, source=source)
-            for event in (created(rid), *answer(rid, "您好，请问需要什么帮助呢？欢迎咨询。")):
+            for event in (created(rid), *answer(rid, "您好，请问需要什么帮助呢？欢迎咨询。")) if source == "user" else ():
                 provider.inbound.put_nowait(event)
             await until(lambda: any(e["text"] == said for e in events(client, "turn.done")))
 
@@ -352,6 +352,26 @@ def test_the_voice_takes_the_mood_of_the_reply_it_belongs_to(tmp_path):
         assert "委屈" in client.turn_speech_style("t1", identity).instruction
         assert "委屈" not in client.turn_speech_style("t2", identity).instruction
 
+    live(tmp_path, body)
+
+
+def test_her_own_tone_leads_and_the_opening_prepared_in_it_is_used(tmp_path):
+    """12-31, real voice: “你这脑袋是不是进水了？” sounded angry, so her cross answer was read out soothingly,
+    and the opening that waited ready was thrown away for having another tone (0.75 s of silence)."""
+    async def body(client, provider, writer):
+        rehearsed = []
+        client.speech = SimpleNamespace(voice_provider=None, voice="v", turn_id=None,
+                                        rehearse=lambda text, style, voice: rehearsed.append(style))
+        client.language.observation = {"emotion": "angry"}
+        client.on_opening("你才进水了呢。", read_thought("生气：一上来就骂人"))
+        client.language.response_started()
+        client._thought = ("t1", read_thought("生气：一上来就骂人"))
+        said = client.turn_speech_style("t1", client.robot.session_state())
+        assert rehearsed == [said] and "生气" in said.instruction and said.emotion == "sarcastic"
+        # The realtime model's own words carry no thought: calm towards somebody angry, as before.
+        client._thought = None
+        assert client.turn_speech_style("t2", client.robot.session_state()).emotion == "calm"
+        client.speech = None
     live(tmp_path, body)
 
 

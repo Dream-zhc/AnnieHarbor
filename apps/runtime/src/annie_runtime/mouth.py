@@ -7,6 +7,8 @@ is late or down, the held answer goes out: she never falls silent over it.
 
 * She starts thinking on the unfinished transcript, while the provider is still deciding whether
   the user has finished. The final transcript only confirms it, or sends her back to think again.
+* The camera is told the same unfinished transcript (annie_runtime.eyes). When the picture answers
+  it, she thinks again with that, which is usually over before it is her turn.
 * A fast model always writes first. Two things go to a slower one that reasons before it speaks
   (`smart`, 12-31: 4.20 against 3.92 over 115 contexts, but 3.4 s to a sentence against 0.9):
   what she says of her own accord, when nobody is waiting, and the answer to heavy talk, which her
@@ -44,6 +46,7 @@ OWN_PATIENCE_S = 8.0    # the same for a thing she says of her own accord: nobod
 FINAL_WAIT_S = 1.2      # the final transcript is this late: answer the draft
 PROVIDER_STOP_S = 1.5   # wait for a cancelled provider answer before asking for the next one
 CALL_WAIT_S = 3.0       # she has said what a tool brought: the provider may still call another this long
+LOOK_WAIT_S = 0.8       # they talk about something in front of her and the camera is still looking
 MAX_LINES = 60
 HISTORY_CHARS = 6000
 HER_ITEM = "item_her_"
@@ -89,6 +92,7 @@ class Thinking:
 @dataclass(slots=True)
 class Utterance:
     item_id: str | None
+    began: float = 0.0
     draft: str = ""
     changed: float = 0.0
     final: str | None = None
@@ -137,7 +141,8 @@ class Reply:
     taken: bool = False  # the runtime has begun to read it; until then nothing of it was spoken
     told: bool = False  # the provider was given her line in place of its own
     dropped: bool = False  # withdrawn by the runtime: nobody remembers it
-    due: str | None = None  # what the timer waits for: final | word | better | call
+    looked: bool = False  # the camera was waited for long enough
+    due: str | None = None  # what the timer waits for: final | look | word | better | call
     timer: asyncio.TimerHandle | None = None
 
 
@@ -148,8 +153,11 @@ class Mouth:
     is_crowded() -> bool               people nearby have just been talking to each other
     company() / same_company(tag)      who is there; lines said among others are left out
     clean_words(text) -> str           a misheard call by name written properly
+    who_is_near() -> str | None        seen: somebody is in front of her; talking: was a moment ago
     quiet_for() -> float | None        how long the person has not been talking
     on_draft(text, item_id)            she started thinking on an unfinished transcript
+    on_words(text, item_id, began)     the same, and the final one: for the camera
+    awaits_look(item_id, words) -> bool  the camera is still looking at what these words are about
     on_early_thought(thought, item_id) and has a first reaction to it
     on_opening(text, thought)          her first sentence is there, before it is her turn;
                                        “” when it turns out that she will not say it
@@ -179,8 +187,8 @@ class Mouth:
         self.last_messages = []  # exactly what the text model was last given, for the diagnostics drawer
         self._deleting = {}
         self._cancelled_at = -1e9
-        self.stats = {"hers": 0, "smart": 0, "first": 0, "provider": 0, "tool": 0, "aside": 0, "ahead": 0, "again": 0,
-                      "failures": 0, "last_error": None, "last_wait_ms": None}
+        self.stats = {"hers": 0, "smart": 0, "first": 0, "provider": 0, "tool": 0, "aside": 0, "ahead": 0,
+                      "again": 0, "looked": 0, "failures": 0, "last_error": None, "last_wait_ms": None}
 
     # ---- the socket the runtime sees --------------------------------------------------------
     async def open(self):
@@ -462,7 +470,7 @@ class Mouth:
             self._quiet(said)
             if said.reply is None:
                 self._drop(said.thinking)
-        self.utterance = Utterance(item_id)
+        self.utterance = Utterance(item_id, self.clock())
         if self.clock() - self.warmed_at > 60:
             self.warmed_at = self.clock()
             self._later(self._warm())
@@ -499,6 +507,7 @@ class Mouth:
         said.starts += 1
         said.thinking = self._think(said.draft, self.owner.is_crowded())
         self.owner.on_draft(said.draft, said.item_id)
+        self.owner.on_words(said.draft, said.item_id, said.began)
 
     def _speech_stopped(self, event):
         said = self.utterance
@@ -526,6 +535,8 @@ class Mouth:
             return
         self._quiet(said)
         said.final = text
+        if text:
+            self.owner.on_words(text, said.item_id, said.began)
         if not text:
             self._drop(said.thinking)
             said.thinking = None
@@ -541,6 +552,24 @@ class Mouth:
             said.thinking = self._think(None, self.owner.is_crowded())
         if said.reply is not None and said.reply.speaker is None:
             said.reply.thinking = said.thinking
+
+    def looked(self, item_id, answered):
+        """The camera has finished with what is being said. When the picture answers it, she thinks
+        again with that. False: too late, she is talking already."""
+        said = self.utterance
+        if said is None or said.item_id != item_id or said.withdrawn:
+            return False
+        reply = said.reply
+        if reply is not None and (reply.closed or reply.speaker is not None):
+            return False
+        if answered and said.thinking is not None:
+            self.stats["looked"] += 1
+            self._drop(said.thinking)
+            said.thinking = self._think(None if said.final is not None else said.draft, self.owner.is_crowded())
+            if reply is not None:
+                reply.thinking = said.thinking
+        self._advance()
+        return True
 
     # ---- thinking ---------------------------------------------------------------------------
     def _think(self, words, crowded, *, own=False):
@@ -663,6 +692,10 @@ class Mouth:
             if said is not None and said.final is None and not said.overdue:
                 self._wait(reply, "final", FINAL_WAIT_S)
                 return
+            if (said is not None and not reply.looked
+                    and self.owner.awaits_look(said.item_id, said.final or said.draft)):
+                self._wait(reply, "look", LOOK_WAIT_S)
+                return
             if think is not None and think.better is not None:
                 if self._better_is_coming(reply):
                     return
@@ -734,6 +767,9 @@ class Mouth:
             return
         if reason == "final" and reply.utterance is not None and reply.utterance.final is None:
             reply.utterance.overdue = True
+            self._advance()
+        elif reason == "look":
+            reply.looked = True
             self._advance()
         elif reason == "better" and reply.thinking is not None and reply.thinking.better is not None:
             late, reply.thinking.better = reply.thinking.better, None
@@ -883,7 +919,7 @@ class Mouth:
         text = "".join(str(part.get("text") or "") for part in item.get("content") or ()
                        if isinstance(part, dict)).strip()
         if text and item.get("role") in {"user", "assistant"}:
-            now, later = (item["role"] == "user" and saying.felt(text)) or (text, None)
+            now, later = (item["role"] == "user" and saying.felt(text, self.owner.who_is_near())) or (text, None)
             self._remember(Line(item["role"], now, item.get("id"), later=later, spoken=later is None))
 
     def _item_deleted(self, item_id):

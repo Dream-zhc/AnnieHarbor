@@ -81,6 +81,8 @@ def observation_people(observations):
             "action_detail": _phrase(item.get("action_detail"), 60),
             "holding": _phrase(item.get("holding")),
             "expression": _phrase(item.get("expression"), 16),
+            # Vision V3 reports a feeling only when it is sure; shown as it is.
+            "feeling": _phrase(item.get("feeling"), 16),
         })
     return rows
 
@@ -91,11 +93,13 @@ def _person_line(row):
         details.append("手里拿着" + row["holding"])
     if row["expression"] in _SHOWN_EXPRESSIONS:
         details.append("表情" + row["expression"])
+    if row.get("feeling"):
+        details.append(row["feeling"])
     return (row["label"] + (f"（{row['position']}）" if row["position"] else "")
             + ("：" + "，".join(details) if details else ""))
 
 
-def observation_context(people, observations, recent_changes, environment=None):
+def observation_context(people, observations, recent_changes, environment=None, scene=None):
     """The robot's view, its gaze target first; never a user turn.
 
     Names come from the smoothed people; an object is placed next to someone
@@ -118,6 +122,8 @@ def observation_context(people, observations, recent_changes, environment=None):
             objects.append(name + (f"（{near}身边）" if near else ""))
     if objects:
         parts.append("物品：" + "、".join(objects))
+    if scene:
+        parts.append("画面：" + scene.rstrip("。"))
     if recent_changes:
         parts.append("刚才：" + "、".join(recent_changes))
     header = f"【眼前画面，{len(people)}人】" if len(people) > 1 else "【眼前画面】"
@@ -297,7 +303,8 @@ class RoomMonitor:
             person = {"who": row["label"], "recognized": known,
                       "looking_at_you": bool(row["gaze"])}
             for key, field in (("where", "position"), ("doing", "action"),
-                               ("detail", "action_detail"), ("holding", "holding")):
+                               ("detail", "action_detail"), ("holding", "holding"),
+                               ("seems", "feeling")):
                 if row.get(field):
                     person[key] = row[field]
             if row.get("expression") in _SHOWN_EXPRESSIONS:
@@ -413,14 +420,17 @@ class RoomMonitor:
             item for item in self._observation_changes[-3:]
             if now - item[0] <= OBSERVATION_CHANGE_TTL_SECONDS]
         recent = [text for _, text in self._observation_changes]
+        scene = _phrase(message.get("scene"), VIEW_DESCRIPTION_LIMIT)  # Vision V3: the picture in words
+        if _phrase(message.get("change"), 80):
+            recent.append(_phrase(message["change"], 80).rstrip("。"))
         # Material: who is there, who the robot looks at, recent arrivals/departures.
         key = (tuple((row["subject_id"] or "", row["label"]) for row in people),
                next((row["subject_id"] or row["label"] for row in people if row["gaze"]), None),
-               tuple(recent))
+               tuple(recent), scene)
         if (key != self._observation_key or self._observation_context_at is None
                 or now - self._observation_context_at >= OBSERVATION_MINOR_REFRESH_SECONDS):
             self.visual_context = observation_context(
-                people, observations, recent, self._environment)[:VISUAL_CONTEXT_LIMIT]
+                people, observations, recent, self._environment, scene)[:VISUAL_CONTEXT_LIMIT]
             self._observation_key = key
             self._observation_context_at = now
             self.observation_updates += 1

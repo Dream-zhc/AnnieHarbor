@@ -25,6 +25,7 @@ _NEAR = {"舍不得": "不舍", "松了口气": "开心", "高兴": "开心", "�
 HEAVY = frozenset({"心疼", "难过", "担心"})
 ASIDE = "旁人"
 MAX_THOUGHT_CHARS = 90  # longer than this without a closing 】 is not a thought
+MAX_ACTING_CHARS = 20  # the same for a stage direction in round brackets
 
 BODY = ("你叫{name}，是固定在展台桌面上的半身机器人姑娘。有脸有嘴有眉眼，会笑会皱眉会脸红；"
         "看得见面前的人，被碰到哪儿都知道，闻得到有味道但分不出是什么；没有手，走不了，不吃不喝，分不出冷热。\n")
@@ -61,8 +62,12 @@ _FELT_LINKS = "先想想你们刚才说到哪：是约好的信号就照办，�
 _FELT_LIMITS = (
     ("气味", "只知道有股味，分不出是什么、哪来的、好不好闻，看见什么东西也不能说味道就是它的。好奇、嫌弃、问一句都行，别下结论。"),
     ("凑到", "刚说过要讲悄悄话、要给你看什么，TA就是冲这个来的：别躲别赶，让TA说、让TA看。没来由地凑上来，才按你的脾气来。"),
-    ("", "你知道碰了哪儿、多重，不知道是谁、为什么，也不会疼不会痒。" + _FELT_LINKS + "别报碰了哪儿，别解释。"),
+    ("", "{who}你知道碰了哪儿、多重，不知道为什么，也不会疼不会痒。" + _FELT_LINKS + "别报碰了哪儿，别解释。"),
 )
+# Told only that she does not know who it was, she called out “谁呀” to the person she was talking to
+# and looking at, in 16 of 52 touches (12-31); with this, in none, and judges liked the lines better.
+_FELT_BY = {"seen": "碰你的就是你面前正看着的这个人，TA这会儿拿着什么、在干什么你都看得见。",
+            "talking": "碰你的多半就是正跟你说话的这个人。", None: "你没看见是谁碰的。"}
 _NOT_SAID = re.compile(r"^【([^】]*非用户[^】]*)】(?:现场情况：)?")  # how the runtime marks its own prompts
 _NOT_AGAIN = "\n你最近说过："
 
@@ -93,8 +98,9 @@ def instructions(who, facts, *, crowded=False):
     return who + facts + (THINK_FIRST_CROWDED if crowded else THINK_FIRST)
 
 
-def felt(prompt):
+def felt(prompt, near=None):
     """An event as (what she is told now, what stays of it in the talk); None for anything else.
+    near: seen, somebody is in front of her; talking, somebody was a moment ago.
 
     The realtime model keeps the full prompt. She sees her own earlier lines, so the list of what
     not to repeat stays out as well."""
@@ -109,7 +115,7 @@ def felt(prompt):
     if parts is None:  # a greeting, a wish of her own, something looked up: that wording is needed
         return "（没人说话。）" + told, f"（{fact}）"
     limits = next(text for word, text in _FELT_LIMITS if word in fact)
-    return _FELT.format(fact=fact) + limits + parts[1], f"（没人说话。{fact}）"
+    return _FELT.format(fact=fact) + limits.replace("{who}", _FELT_BY[near]) + parts[1], f"（没人说话。{fact}）"
 
 
 def tool_note(name, arguments, output):
@@ -142,13 +148,15 @@ def read_thought(raw):
 
 
 class ThoughtStream:
-    """Splits her writing, token by token, into the thought and what is said out loud."""
+    """Splits her writing, token by token, into the thought and what is said out loud. A stage
+    direction in round brackets (“求婚？！（眼睛睁大）”, 12-31) is neither: her voice would read it."""
 
     def __init__(self):
         self.thought = None
         self._held = ""
         self._inside = False
         self._started = False
+        self._acting = None  # an open round bracket and what followed it
 
     def feed(self, delta):
         out = []
@@ -162,6 +170,15 @@ class ThoughtStream:
                         self._held = self._held[:MAX_THOUGHT_CHARS]
                         if char in "\n。！？":
                             self._close()
+            elif self._acting is not None:
+                self._acting += char
+                if char in "）)":
+                    self._acting = None
+                elif len(self._acting) > MAX_ACTING_CHARS:  # words after all
+                    out.append(self._acting[1:])
+                    self._acting = None
+            elif char in "（(":
+                self._acting = char
             elif char == "【":
                 self._inside, self._held = True, ""
             elif char != "】" and (self._started or not char.isspace()):

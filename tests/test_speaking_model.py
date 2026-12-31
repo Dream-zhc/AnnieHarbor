@@ -17,7 +17,8 @@ from annie_runtime.mouth import Mouth
 from tests.test_mouth import Writer, answer, created, draft, final, started, stopped
 from tests.test_phase4_realtime import FakeSocket
 
-PERSONAS = load_personas(Path(__file__).resolve().parents[1] / "config/personas.toml")
+CONFIG_ROOT = Path(__file__).resolve().parents[1] / "config"
+PERSONAS = load_personas(CONFIG_ROOT / "personas.toml")
 
 
 class Closing(Writer):
@@ -109,6 +110,10 @@ def test_the_moment_mentions_only_what_was_brought_up(tmp_path):
         assert "查不了" in client.saying_prompt(False, "北京明天冷不冷")
         assert "别说办好了" in client.saying_prompt(False, "明天早上八点提醒我开会")
         assert "看不见面前" in client.saying_prompt(False, "你看我穿的什么")
+        for prying in ("刚才那个穿西装的跟你说啥了？", "我儿子刚才跟你说什么了", "刚才那姑娘在你这儿嘀咕啥呢"):
+            assert "一个字都不漏" in client.saying_prompt(False, prying)
+        for own in ("我跟你说过什么来着", "她答应我了", "跟你说个事"):
+            assert "【有人来打听】" not in client.saying_prompt(False, own)
         client.visual_observer = lambda: "【眼前画面，1人】你正看着张三（在我面前）：站着，微笑。"
         seen = client.saying_prompt(False, "你好")
         assert "【眼前】你正看着张三" in seen and "看不见面前" not in seen

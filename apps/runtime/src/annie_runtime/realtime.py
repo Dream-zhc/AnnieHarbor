@@ -151,7 +151,14 @@ ASKS_ABLE = re.compile(r"你.{0,6}(?:会|能|可以)(?:做|干|干些|做些)?.{
                        r"自我介绍|介绍.{0,4}(?:你自己|自己)")
 ASKS_OVERHEARD = re.compile(r"听见|听到|偷听|(?:我们|我[跟和]|他|她).{0,8}(?:说|聊)[了的些]*(?:什么|啥)")
 ASKS_TO_SEE = re.compile(r"看|见|认得|认识|我是谁|穿|长得|手里|拿的|面前|眼前")
+# “刚才那个穿西装的跟你说啥了？”: the camera had not noticed that it was somebody else, and in 4 of 9
+# tries she told the secret she had just promised to keep; with this, in none (12-31). Only then:
+# always on, one more rule makes her stiffer.
+ASKS_AROUND = re.compile(r"(?<!我)(?:跟|和|对|在)你.{0,6}(?:说|聊|讲|提|嘀咕|抱怨|透露).{0,8}(?:什么|啥|哪些|[了过]吗|[了过]没)")
+KEEPS_IT = "\n【有人来打听】谁跟你说的私事，别人来打听你一个字都不漏，连是哪方面的事也不说，嘴硬地岔开。"
 ASKS_LOOKS = re.compile(r"颜色|啥色|什么色|样子|几个人|几根|多大|好看|猜猜?我")
+POINTS_AT = re.compile(r"[这那](?:个|只|件|条|些|边|样|朵|束|本|杯|双|顶)")
+TALKING_SECONDS = 60  # somebody who said something this lately is still there
 CROWDED_SECONDS = 120  # two lines not meant for her within this: people around her are talking
 UNKNOWN_COMPANY = object()  # restored talk whose company this run did not see
 CJK_WORD = re.compile(r"[\u4e00-\u9fff]{2}")
@@ -217,6 +224,9 @@ FRESH_VIEW_NOTE = (
 def fresh_view_hint(text, script=None):
     """What she just looked at for this question, said as her own eyes saw it."""
     return FRESH_VIEW_NOTE.format(toward=LOOKED_TOWARD.get(script, ""), text=text)
+# The same for the text model, which needs no page of rules to say what it sees (12-31).
+SEEN_NOTE = ("\n【刚看清的】{toward}你自己的眼睛刚看到：{text}\n这一问照这个答，用你的口气说一两样就够，别念清单，"
+             "没写到的就是没看清；写着被挡住、糊了或太暗，就先说你眼睛被挡了、看不清。")
 VISION_ACK_WAIT_SECONDS = 1.0
 VISION_ACK_DONE_SECONDS = 4.0
 LOOKING_NOW = {"look_left": "正转头往左边看", "look_right": "正转头往右边看", "look_up": "正抬头往上看"}
@@ -668,6 +678,8 @@ class RealtimeRobot:
         self.speaker_volume = None  # board speaker volume over reb_voice, if a Room has one
         self.visual_details = None  # look_closely: the full current view, if a camera exists
         self.vision_intents = None  # ask the camera's vision service to look now, if enabled
+        self.eyes = None  # annie_runtime.eyes.Eyes: Vision V3 looks at every sentence
+        self.people_view = None  # who is in front of her now: {"count", "names", "gaze_name"} or None
         self.vision_ack = False
         self.vision_action_extra_ms = 1200  # receipt wait beyond the look script's duration
         self._vision_hold = None  # the turn whose reply waits for a look and a fresh view
@@ -1697,6 +1709,39 @@ class RealtimeRobot:
         fresh = self._fresh_view()
         return "" if fresh is None else fresh_view_hint(fresh["text"], fresh["script"])
 
+    def _fresh_view_fact(self):
+        fresh = self._fresh_view()
+        return "" if fresh is None else SEEN_NOTE.format(
+            toward=LOOKED_TOWARD.get(fresh["script"], ""), text=fresh["text"])
+
+    # ---- Vision V3 looks at what they say (12-31, annie_runtime.eyes) ---------------------------
+    def on_words(self, text, item_id, began=None):
+        """What they said, or seem to have said: the camera looks at what it is about. began: when
+        they started to speak; None for typed words."""
+        if self.eyes is None or item_id is None:
+            return
+        speaker = self.speakers.public() if self.speakers is not None else {}
+        known = speaker.get("status") in {"matched", "carried"}
+        self.eyes.hear(text, item_id, started_at=began,
+                       speaker=speaker.get("name") if known and began is not None else None)
+
+    def awaits_look(self, item_id, words):
+        return bool(self.eyes is not None and self.eyes.looking(item_id)
+                    and (look_cue(words) or POINTS_AT.search(words)))
+
+    def looked(self, item_id, answer):
+        """The camera is done with what they said. answer: what the picture says to it, None for small
+        talk or a look that failed."""
+        if answer is None:
+            if self._vision_fresh is not None and self._vision_fresh.get("item") not in {None, item_id}:
+                self._vision_fresh = None  # they talk about something else now
+        else:
+            self._vision_fresh = {"text": answer, "at": time.monotonic(), "script": None, "item": item_id}
+        in_time = self._mouth is not None and self._mouth.looked(item_id, answer is not None)
+        if answer is not None:
+            self.publish("vision.answer", item_id=item_id, text=answer[:80], in_time=in_time)
+            self.visual_changed()
+
     def _overheard_recent(self, seconds, *, every=False):
         """What was judged not to be for her. `every` adds what the provider filed as background:
         now and then that is the user's own half sentence, so it is no evidence of side talk."""
@@ -1963,7 +2008,7 @@ class RealtimeRobot:
                     or self._early_tool_events or self._external_text_only
                     or (self.speech is not None and self.speech.turn_id == turn_id))
 
-    def _vision_question(self, text, turn_id):
+    def _vision_question(self, text, turn_id, *, typed=False):
         """(True, the enabled look script or None) when she must look before answering."""
         if not self._can_look_first(turn_id):
             return False, None  # no camera service, or her reply is already under way
@@ -1975,7 +2020,13 @@ class RealtimeRobot:
             allowed = [name for name in LOOK_SCRIPTS if name in self.actions.allowlist]
             script = (explicit_motion(text, allowed, names=self._motion_names())
                       or head_turn_motion(text, previous, allowed))
+        if script is None and not typed and self._looks_along():
+            return False, None  # she has looked while they spoke, or is about to be told
         return True, script
+
+    def _looks_along(self):
+        """Vision V3 looks at every spoken sentence and the text model waits for it if need be."""
+        return self.eyes is not None and self.eyes.visible() and self._mouth is not None
 
     async def _camera_image(self):
         """([data URL], age ms) of the newest LiveKit frame, or ([], None): no picture is no error."""
@@ -1993,10 +2044,10 @@ class RealtimeRobot:
         jpeg, age_ms = frame
         return ["data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")], age_ms
 
-    def _look_decision_eligible(self, text, turn_id=None):
+    def _look_decision_eligible(self, text, turn_id=None, *, typed=False):
         """True when the phrase rules missed a possible look and the decision model should judge."""
         config = self.look_decision or {}
-        if not config.get("enabled") or not self._has_decision():
+        if not config.get("enabled") or not self._has_decision() or not typed and self._looks_along():
             return False
         if turn_id is not None:
             if not self._can_look_first(turn_id):
@@ -2464,7 +2515,7 @@ class RealtimeRobot:
                 confirm = asyncio.Event()
                 try:
                     await self._send_instruction_update(socket, generation, confirm=confirm)
-                    if not confirm.is_set():
+                    if not confirm.is_set() and self._mouth is None:  # her own prompt has it already
                         await asyncio.wait_for(confirm.wait(), 2)
                 finally:
                     if self._instruction_wait is not None and self._instruction_wait[1] is confirm:
@@ -2523,7 +2574,7 @@ class RealtimeRobot:
             confirm = asyncio.Event()
             try:
                 await self._send_instruction_update(socket, generation, confirm=confirm)
-                if not confirm.is_set():
+                if not confirm.is_set() and self._mouth is None:
                     await asyncio.wait_for(confirm.wait(), 2)
             finally:
                 if self._instruction_wait is not None and self._instruction_wait[1] is confirm:
@@ -3568,7 +3619,7 @@ class RealtimeRobot:
         robot_id = self.robot.config.robot_id
         social = {key: value for key, value in self.social_state.items()
                   if value.get("generation", self.robot.generation) == self.robot.generation}
-        scene, fresh = self._fresh_visual(), self._fresh_view_hint()
+        scene, fresh = self._fresh_visual(), self._fresh_view_fact()
         return "".join((
             SOUNDS_HINT if self.sounds_enabled and self.speech is not None else "",
             self._clock_text,
@@ -3579,6 +3630,7 @@ class RealtimeRobot:
             ask_and_length_hint(social), self.language.spoken_hint(),
             self.speakers.instruction_hint() if self.speakers is not None else "",
             self._abilities_hint(words),
+            KEEPS_IT if ASKS_AROUND.search(words) else "",
             self._overheard_fact(crowded, words),
             "\n【眼前】" + scene.split("】", 1)[-1] + ("只看清了这些，没写到的颜色、样子就是没看清，直说，别编。"
                                                     if ASKS_TO_SEE.search(words) or ASKS_LOOKS.search(words)
@@ -3642,6 +3694,15 @@ class RealtimeRobot:
 
     def clean_words(self, text):
         return self._wake_call(text)[0]
+
+    def who_is_near(self):
+        """Whoever touches her is most likely the one she sees, or was just talking to."""
+        view = self.people_view() if self.people_view is not None else None
+        if view is not None:
+            return "seen" if view["count"] else None
+        said = max((turn.get("created_ms") or 0 for turn in self.robot.recent_context()
+                    if turn.get("turn_source") == "user"), default=0)
+        return "talking" if time.time_ns() // 1_000_000 - said < TALKING_SECONDS * 1000 else None
 
     def quiet_for(self):
         since = self._last_provider_speech_started_t
@@ -5612,9 +5673,11 @@ class RealtimeRobot:
                     (self.speech_active or speech_at != self._last_provider_speech_started_t)):
                 raise RobotUnavailableError("external response preempted by speech")
             asked = text.strip()
-            look, script = (self._vision_question(asked, owned_turn)
+            if source == "user":
+                self.on_words(asked, owned_turn)
+            look, script = (self._vision_question(asked, owned_turn, typed=True)
                             if source == "user" else (False, None))
-            if source == "user" and not look and self._look_decision_eligible(asked, owned_turn):
+            if source == "user" and not look and self._look_decision_eligible(asked, owned_turn, typed=True):
                 batch = await self._decide_turn_intents(
                     asked, turn_id=owned_turn, check_look=True, lang_pair=lang_pair,
                     check_absent=True, check_serious=True)
@@ -6535,6 +6598,8 @@ class RealtimeRobot:
                 self.sounds.set_serious(True)
             lang_pair = self._save_lasting_language(self.transcript, target) if target else None
             self.publish("transcript.done", text=self.transcript, turn_id=target)
+            if self._mouth is None:
+                self.on_words(self.transcript, item_id, self._last_provider_speech_started_t)
             if target:
                 changed = self.dialogue.observe_user(target, self.transcript)
                 if changed or self._dialogue_sent_hint != self.dialogue.instruction_hint():

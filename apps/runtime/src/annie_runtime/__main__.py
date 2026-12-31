@@ -18,6 +18,7 @@ from urllib.request import ProxyHandler, build_opener
 
 import uvicorn
 from annie_adapters import load_robots, load_room_server, resolve_database
+from annie_adapters.vision_v3 import VisionV3Client
 from annie_brain.dialogue_voice import imported_voice
 from annie_brain.persona import load_personas
 from annie_web import create_app
@@ -507,6 +508,25 @@ def vision_intent_options(vision: dict, environ, robot_ids=()) -> dict:
     }
 
 
+def vision_v3_clients(vision: dict, environ, robot_ids) -> dict:
+    """robot_id -> connection to Vision V3 (robot_vision_v3), the service behind the robots' cameras:
+    runtime_defaults [vision.v3] and .env (docs/规范/视觉端V3接入.md).
+
+    Without an address it stays off. ANNIE_VISION_V3_ENABLED=0/1 overrides the file, and
+    ANNIE_VISION_V3_ROBOTS names the robots whose cameras V3 has, if not all of them."""
+    url = environ.get("ANNIE_VISION_V3_URL", "").strip()
+    enabled = environ.get("ANNIE_VISION_V3_ENABLED",
+                          "1" if vision.get("v3", {}).get("enabled", False) else "0") == "1"
+    if not url or not enabled:
+        return {}
+    named = [item.strip() for item in environ.get("ANNIE_VISION_V3_ROBOTS", "").split(",") if item.strip()]
+    unknown = [robot_id for robot_id in named if robot_id not in robot_ids]
+    if unknown:
+        raise ValueError(f"ANNIE_VISION_V3_ROBOTS 里没有这个机器人：{'、'.join(unknown)}")
+    token = environ.get("ANNIE_VISION_V3_TOKEN", "").strip() or None
+    return {robot_id: VisionV3Client(url, robot_id, token=token) for robot_id in named or robot_ids}
+
+
 def main():
     root = Path(__file__).resolve().parents[4]
     parser = argparse.ArgumentParser(description="Annie Harbor — Phase 4 workbench and Runtime")
@@ -698,6 +718,8 @@ def main():
                          provider_defaults["llm"], root, os.environ),
         **vision_intent_options(runtime_defaults["vision"], os.environ,
                                 [robot.robot_id for robot in robots]),
+        vision_v3=vision_v3_clients(runtime_defaults["vision"], os.environ,
+                                    [robot.robot_id for robot in robots if robot.enabled]),
     )
     try:
         runtime.preflight()

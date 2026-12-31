@@ -3,6 +3,7 @@ what she says of her own accord (12-31). Scripted provider and writers, no netwo
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import annie_runtime.mouth as mouth_module
@@ -235,6 +236,23 @@ def test_an_event_is_told_in_a_line_and_kept_as_less():
     assert "也不能说味道就是它的" in felt("【外部事件，非用户发言】" + gas)[0]
     said = "\n你最近说过：「哎。」。这次换个说法，不要重复这些话。"
     assert felt(touch() + said) == (now, later)  # she sees her own lines
+
+
+def test_whoever_touches_her_is_the_one_she_sees_or_was_talking_to(tmp_path):
+    told = {near: felt(touch(), near)[0] for near in ("seen", "talking", None)}
+    assert "就是你面前正看着的这个人" in told["seen"] and "多半就是正跟你说话" in told["talking"]
+    assert "没看见是谁" in told[None] and len(set(told.values())) == 3
+    assert all("{" not in text and "没人说话" in text for text in told.values())
+
+    async def body(client, provider, writer):
+        assert client.who_is_near() is None
+        client.robot.context_cache.append({"turn_source": "user", "created_ms": time.time_ns() // 1_000_000})
+        assert client.who_is_near() == "talking"
+        client.people_view = lambda: {"count": 0, "names": [], "gaze_name": None}
+        assert client.who_is_near() is None  # she looks, and nobody is there
+        client.people_view = lambda: {"count": 2, "names": [], "gaze_name": None}
+        assert client.who_is_near() == "seen"
+    live(tmp_path, body)
 
 
 @pytest.mark.parametrize("prompt,kept", [

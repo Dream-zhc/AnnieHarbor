@@ -992,6 +992,7 @@ class HarborRuntime:
         vision_look_decision: dict | None = None,
         camera_frames: dict | None = None,
         livekit: dict | None = None,
+        vision_v3: dict | None = None,
     ):
         if not configs or len({c.robot_id for c in configs}) != len(configs):
             raise ValueError("at least one config and unique robot_id values required")
@@ -1242,6 +1243,9 @@ class HarborRuntime:
             client.visual_observer = (
                 lambda robot_id=robot_id: self._current_visual(robot_id)
             )
+            client.people_view = (
+                lambda robot_id=robot_id: self.room_monitors[robot_id].people_view()
+            )
         if self.memory:
             for client in self.realtime.values():
                 client.memory = self.memory
@@ -1381,7 +1385,14 @@ class HarborRuntime:
                                    habit_quiet_ms=int(habituation["quiet_seconds"] * 1000))
         # "记住我/忘掉我" in conversation, on each robot's own camera service.
         self.faces = None
+        # robot_id -> annie_adapters.vision_v3.VisionV3Client: her camera's service, when it is V3
+        self.vision_v3 = {robot_id: v3 for robot_id, v3 in (vision_v3 or {}).items() if robot_id in self.realtime}
+        self.eyes = {}
         registries = dict(face_registries or {})
+        if self.vision_v3:
+            from annie_adapters.vision_v3 import V3Faces
+
+            registries = {**{robot_id: V3Faces(v3) for robot_id, v3 in self.vision_v3.items()}, **registries}
         if face_api_urls:
             from annie_adapters.face_registry import FaceRegistry
 
@@ -1460,6 +1471,14 @@ class HarborRuntime:
         self.vision_intents = None
         self.vision_look_decision = None
         self.camera_frames = {}  # robot_id -> LiveKitFrames for the look decision's picture
+        for robot_id, v3 in self.vision_v3.items():
+            from annie_runtime.eyes import Eyes
+
+            client = self.realtime[robot_id]
+            client.eyes = self.eyes[robot_id] = Eyes(
+                robot_id, v3, on_looked=client.looked,
+                on_view=lambda message, robot_id=robot_id: self._seen(robot_id, message, "vision-v3"))
+            client.visual_details = lambda robot_id=robot_id: self._current_view_details(robot_id)
         if room_server is not None:
             from annie_adapters.playback import RoomEventListener
 
@@ -1522,8 +1541,8 @@ class HarborRuntime:
                 self.vision_intents = VisionIntents(
                     {robot_id: (room_action_factory or RoomTtsPublisher)(
                         room_server, self.robots[robot_id].config.room_id, channel="main")
-                     for robot_id in cameras},
-                    route=vision_intent_route, deadline_ms=vision_intent_deadline_ms)
+                     for robot_id in cameras if robot_id not in self.eyes},
+                    route=vision_intent_route, deadline_ms=vision_intent_deadline_ms, eyes=self.eyes)
                 for robot_id in cameras:
                     self.realtime[robot_id].vision_intents = self.vision_intents
                     self.realtime[robot_id].vision_action_extra_ms = vision_intent_action_extra_ms
@@ -1550,7 +1569,7 @@ class HarborRuntime:
             if vision_intent_enabled:
                 # Exported logs carry no /health: say at startup who looks before answering.
                 logger.info("vision_intent_config robots=%s route=%s deadline_ms=%s tts=%s ack=%s",
-                            ",".join(sorted(self.vision_intents.publishers))
+                            ",".join(sorted((*self.vision_intents.publishers, *self.eyes)))
                             if self.vision_intents else "none",
                             vision_intent_route, vision_intent_deadline_ms, bool(tts_voice),
                             vision_intent_ack)
@@ -2022,13 +2041,17 @@ class HarborRuntime:
             client.accept_language_id(message)
 
     def _room_visual_event(self, robot_id, message):
+        eyes = self.eyes.get(robot_id)
+        if eyes is None or not eyes.visible():  # one service describes the picture at a time
+            self._seen(robot_id, message, f"room:{self.room_monitors[robot_id].room_id}:visualllm")
+
+    def _seen(self, robot_id, message, transport):
         monitor = self.room_monitors[robot_id]
         if monitor.on_visual(message):
             self.idle.observe_visual(
                 robot_id,
                 message if monitor.visual_facts_accepted else {},
             )
-            transport = f"room:{monitor.room_id}:visualllm"
             for arrival in monitor.known_arrivals:
                 # Settled by the runtime's smoothing; the policy decides to greet.
                 self.events.route(robot_id, NormalizedEvent(
@@ -2039,19 +2062,17 @@ class HarborRuntime:
             if client is not None:
                 client.visual_changed()
 
-    def _current_visual(self, robot_id):
+    def _has_view(self, robot_id):
+        eyes = self.eyes.get(robot_id)
         listeners = self.playback_listeners.get(robot_id, ())
         visual = next((item for item in listeners if item.channel == "visualllm"), None)
-        return self.room_monitors[robot_id].current_visual(
-            connected=bool(visual and visual.connected),
-        )
+        return bool(eyes is not None and eyes.visible() or visual and visual.connected)
+
+    def _current_visual(self, robot_id):
+        return self.room_monitors[robot_id].current_visual(connected=self._has_view(robot_id))
 
     def _current_view_details(self, robot_id):
-        listeners = self.playback_listeners.get(robot_id, ())
-        visual = next((item for item in listeners if item.channel == "visualllm"), None)
-        if not (visual and visual.connected):
-            return None
-        return self.room_monitors[robot_id].view_details()
+        return self.room_monitors[robot_id].view_details() if self._has_view(robot_id) else None
 
     def room_observations(self, robot_id):
         monitor = self.room_monitors[robot_id]
@@ -2144,6 +2165,8 @@ class HarborRuntime:
             self.d3.start()
         for frames in self.camera_frames.values():
             frames.start()
+        for v3 in self.vision_v3.values():
+            v3.start()
         for connection in self.room_connections.values():
             connection.start()
         for connections in self.playback_listeners.values():
@@ -2246,6 +2269,8 @@ class HarborRuntime:
                 await self.vision_intents.close()
             for frames in self.camera_frames.values():
                 await frames.close()
+            for eyes in self.eyes.values():
+                await eyes.close()
             if self.weather is not None:
                 await self.weather.close()
             if self.faces is not None:
@@ -2962,10 +2987,11 @@ class HarborRuntime:
             "weather": {"configured": self.weather is not None, "source": "amap"},
             "faces": {"configured_robots": sorted(self.faces.registries) if self.faces else []},
             "vision_intent": {
-                "configured_robots": (sorted(self.vision_intents.publishers)
+                "configured_robots": (sorted((*self.vision_intents.publishers, *self.vision_intents.eyes))
                                       if self.vision_intents else []),
                 "route": self.vision_intents.route if self.vision_intents else None,
             },
+            "vision_v3": {robot_id: eyes.snapshot() for robot_id, eyes in sorted(self.eyes.items())},
             "vision_look_decision": {
                 **(self.vision_look_decision or {"enabled": False}),
                 "camera_frames": {robot_id: frames.snapshot()

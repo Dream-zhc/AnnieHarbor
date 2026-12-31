@@ -46,6 +46,14 @@ def test_a_thought_that_never_closes_does_not_leak():
     assert "想" not in said
 
 
+@pytest.mark.parametrize("size", [1, 4, 99])
+def test_what_she_would_act_out_is_not_said(size):
+    assert split("【惊讶：大事】求婚？！（眼睛睁大）那你去呀。", size)[1] == "求婚？！那你去呀。"
+    assert split("【开心：嗯】(笑)行。（歪头", size)[1] == "行。"
+    long = "【平静：嗯】票价（周一到周五是六十块钱，周末是八十，学生半价还送一杯水）嘛。"
+    assert split(long, size)[1].endswith("学生半价还送一杯水）嘛。")  # that long, it is part of the sentence
+
+
 def test_moods_are_read_from_the_closed_list():
     assert read_thought("对我，心疼：听着就累").mood == "心疼"
     assert read_thought("舍不得：这就走啦").mood == "不舍"

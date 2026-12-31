@@ -86,6 +86,15 @@ class Owner:
     def on_opening(self, text, thought):
         self.openings.append(text)
 
+    def on_words(self, text, item_id, began):
+        pass
+
+    def awaits_look(self, item_id, words):
+        return False
+
+    def who_is_near(self):
+        return None
+
 
 def started(item):
     return {"type": "input_audio_buffer.speech_started", "item_id": item}

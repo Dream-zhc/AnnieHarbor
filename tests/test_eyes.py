@@ -3,9 +3,15 @@ before it is her turn (12-31). Messages are shaped as in docs/PROTOCOL_V3.md of 
 branch claude/practical-allen-7sw22h (0f83d5f). A scripted V3 and writer, no network."""
 
 import asyncio
+import base64
+import contextlib
 import json
+import shutil
+import ssl
+import subprocess
 import time
 
+import annie_adapters.vision_v3 as v3_module
 import annie_runtime.eyes as eyes_module
 import annie_runtime.mouth as mouth_module
 import pytest
@@ -328,7 +334,7 @@ def test_the_wire_as_v3_speaks_it():
             assert not await v3.tell("早", "u0") and (await v3.direct("ask_vision", seconds=1))["error"] == "unreachable"
             v3.start()
             await until(lambda: people)
-            assert requests == [("/ws/v3/brain/a", "Bearer t0ken")] and v3.visible()
+            assert requests == [("/ws/v3/brain/a?gaze_hz=4", "Bearer t0ken")] and v3.visible()
             assert await v3.tell("这是什么", "u1", started_ago_ms=900, ended_ago_ms=0, speaker="小明")
             assert await v3.tell("嗯", "u2")
             await until(lambda: len(looks) == 2)
@@ -365,6 +371,76 @@ def test_a_robot_v3_does_not_know_is_not_asked_for_every_second():
     asyncio.run(run())
 
 
+def test_a_line_that_died_without_a_word_is_noticed_and_made_anew(monkeypatch):
+    """Over the internet a router forgets the connection: nobody closes it, and nothing arrives any more."""
+    monkeypatch.setattr(v3_module, "PING_SECONDS", .05)
+    monkeypatch.setattr(v3_module, "PONG_SECONDS", .1)
+
+    async def run():
+        lines = []
+
+        async def behind_the_router(reader, writer):
+            line = {"dead": False}
+            lines.append(line)
+            there = await asyncio.open_connection("127.0.0.1", port)
+
+            async def pass_on(source, target):
+                with contextlib.suppress(OSError):
+                    while data := await source.read(4096):
+                        if not line["dead"]:
+                            target.write(data)
+            await asyncio.gather(pass_on(reader, there[1]), pass_on(there[0], writer))
+
+        async def service(socket):
+            await socket.send(json.dumps({"type": "gaze_target", "robot_id": "a", "gaze_target": gaze()}))
+            await socket.wait_closed()
+
+        async with serve(service, "127.0.0.1", 0, close_timeout=.1) as server:
+            port = server.sockets[0].getsockname()[1]
+            router = await asyncio.start_server(behind_the_router, "127.0.0.1", 0)
+            v3 = VisionV3Client(f"ws://127.0.0.1:{router.sockets[0].getsockname()[1]}", "a", retry_seconds=(.01,))
+            assert v3.snapshot()["rtt_ms"] is None
+            v3.start()
+            await until(lambda: v3.snapshot()["rtt_ms"])  # what the way there and back costs
+            lines[0]["dead"] = True
+            await until(lambda: len(lines) == 2 and v3.messages == 2, 5)  # a second goes to saying goodbye
+            await v3.close()
+            router.close()
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="makes its certificates with openssl")
+def test_v3_at_a_bare_address_is_known_by_its_certificate(tmp_path):
+    def made(name):
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                        "-days", "2", "-subj", "/CN=v3", "-addext", "subjectAltName=IP:127.0.0.1",
+                        "-keyout", tmp_path / f"{name}.key", "-out", tmp_path / f"{name}.pem"],
+                       check=True, capture_output=True)
+        line = base64.b64encode(ssl.PEM_cert_to_DER_cert((tmp_path / f"{name}.pem").read_text())).decode()
+        return line, tmp_path / f"{name}.pem", tmp_path / f"{name}.key"
+
+    async def run():
+        (hers, *files), (other, *_rest) = made("v3"), made("somebody")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*files)
+        async with serve(lambda socket: socket.wait_closed(), "127.0.0.1", 0, ssl=context) as server:
+            url = f"wss://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            for certificate, error in ((hers, None), (other, "SSLCertVerificationError"), (None, "SSLCertVerificationError")):
+                v3 = VisionV3Client(url, "a", token="t0ken", certificate=certificate, retry_seconds=(5,))
+                v3.start()
+                await until(lambda v3=v3: v3.connected or v3.error)
+                assert (v3.connected, v3.error) == (error is None, error)
+                await v3.close()
+        for wrong_url, wrong in ((url, hers[:-9]), (url, "不是证书"), (url.replace("wss", "ws"), hers)):
+            with pytest.raises(ValueError, match="ANNIE_VISION_V3_CERT"):
+                VisionV3Client(wrong_url, "a", certificate=wrong)
+        client = vision_v3_clients({"v3": {"enabled": True}}, {
+            "ANNIE_VISION_V3_URL": url, "ANNIE_VISION_V3_CERT": f" {hers} "}, ["a"])["a"]
+        trusted = client.tls["ssl"]
+        assert trusted.check_hostname and trusted.cert_store_stats()["x509"] == 1  # nobody else
+    asyncio.run(run())
+
+
 def test_faces_are_learnt_and_forgotten_by_v3():
     async def run():
         v3 = FakeV3()
@@ -397,7 +473,8 @@ def test_an_address_switches_it_on():
     assert vision_v3_clients(vision, {}, ["a"]) == {}
     assert vision_v3_clients(vision, {**url, "ANNIE_VISION_V3_ENABLED": "0"}, ["a"]) == {}
     both = vision_v3_clients(vision, {**url, "ANNIE_VISION_V3_TOKEN": "t"}, ["a", "b"])
-    assert both["b"].url == "ws://v3:8780/ws/v3/brain/b" and both["b"].headers == {"Authorization": "Bearer t"}
+    assert both["b"].url == "ws://v3:8780/ws/v3/brain/b?gaze_hz=4" and both["b"].tls == {}
+    assert both["b"].headers == {"Authorization": "Bearer t"}
     assert list(vision_v3_clients(vision, {**url, "ANNIE_VISION_V3_ROBOTS": "b"}, ["a", "b"])) == ["b"]
     for wrong in ({"ANNIE_VISION_V3_URL": "192.168.1.5:8780"}, {"ANNIE_VISION_V3_URL": "ws://v3:8780/ws/v3/brain/a"},
                   {**url, "ANNIE_VISION_V3_ROBOTS": "annie-z"}):

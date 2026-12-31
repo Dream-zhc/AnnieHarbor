@@ -10,8 +10,10 @@ What it means for her is decided in annie_runtime.eyes.
 """
 
 import asyncio
+import base64
 import json
 import logging
+import ssl
 import time
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -23,6 +25,8 @@ RETRY_SECONDS = (1, 2, 4, 8, 15)
 UNKNOWN_RETRY_SECONDS = 60  # V3 does not know this robot or the token is wrong: that takes a person
 VISIBLE_SECONDS = 5  # connected but silent this long: the camera sends no picture
 SEND_SECONDS = 2
+PING_SECONDS, PONG_SECONDS = 5, 8  # over the internet a line may die silently: noticed in 13 s, not in 40
+GAZE_HZ = 4  # of 15 frames a second; she takes in one (annie_runtime.eyes), the rest only fills the line
 MAX_MESSAGE_BYTES = 1 << 20
 
 
@@ -34,19 +38,31 @@ def websocket_base(url):
     parsed = urlparse(text)
     if (parsed.scheme not in {"ws", "wss"} or not parsed.hostname or parsed.path or parsed.query
             or parsed.username or parsed.password):
-        raise ValueError("ANNIE_VISION_V3_URL 应形如 ws://<V3主机>:8780，不带路径、参数和密码")
+        raise ValueError("ANNIE_VISION_V3_URL 应形如 ws://<V3主机>:8780 或 wss://<V3公网IP>:8780，不带路径、参数和密码")
     return text
+
+
+def only_trusting(certificate):
+    """V3 at a bare address has a certificate that nobody vouches for. Its `make-cert` prints that
+    certificate as one line; she is given the line and accepts nothing else."""
+    try:
+        return ssl.create_default_context(cadata=base64.b64decode(certificate, validate=True))
+    except (ValueError, ssl.SSLError):
+        raise ValueError("ANNIE_VISION_V3_CERT 不完整：把 V3 的 make-cert 打印的那一行整行粘过来") from None
 
 
 class VisionV3Client:
     """on_people(gaze_target) and on_look(feedback) are called with the inner part of each message;
     a sentence V3 did not look at comes back through on_look with status "skipped"."""
 
-    def __init__(self, url, robot_id, *, token=None, connect=room_connect,
+    def __init__(self, url, robot_id, *, token=None, certificate=None, connect=room_connect,
                  retry_seconds=RETRY_SECONDS, clock=time.monotonic):
         self.robot_id = robot_id
-        self.url = f"{websocket_base(url)}/ws/v3/brain/{robot_id}"
+        self.url = f"{websocket_base(url)}/ws/v3/brain/{robot_id}?gaze_hz={GAZE_HZ}"
         self.headers = {"Authorization": f"Bearer {token}"} if token else None
+        if certificate and not self.url.startswith("wss://"):
+            raise ValueError("填了 ANNIE_VISION_V3_CERT，ANNIE_VISION_V3_URL 就要写 wss://，不然没有加密")
+        self.tls = {"ssl": only_trusting(certificate)} if certificate else {}
         self.connect, self.retry_seconds, self.clock = connect, retry_seconds, clock
         self.on_people = self.on_look = None
         self.connected = False
@@ -73,8 +89,9 @@ class VisionV3Client:
                     and self.clock() - self.seen_at < VISIBLE_SECONDS)
 
     def snapshot(self):
-        return {"connected": self.connected, "visible": self.visible(),
-                "messages": self.messages, "error": self.error}
+        latency = getattr(self.socket, "latency", 0)  # 0 until the first ping has come back
+        return {"connected": self.connected, "visible": self.visible(), "messages": self.messages,
+                "rtt_ms": round(latency * 1000, 1) if latency else None, "error": self.error}
 
     # ---- out ----------------------------------------------------------------------------------
     async def tell(self, text, utterance_id, *, started_ago_ms=None, ended_ago_ms=None,
@@ -118,10 +135,12 @@ class VisionV3Client:
         while True:
             before, refused = self.messages, False
             try:
-                async with self.connect(self.url, additional_headers=self.headers,
-                                        max_size=MAX_MESSAGE_BYTES) as socket:
+                async with self.connect(self.url, additional_headers=self.headers, max_size=MAX_MESSAGE_BYTES,
+                                        ping_interval=PING_SECONDS, ping_timeout=PONG_SECONDS,
+                                        close_timeout=1, **self.tls) as socket:
                     self.socket, self.connected, self.error = socket, True, None
-                    log.info("vision_v3 robot=%s connected", self.robot_id)
+                    log.info("vision_v3 robot=%s connected encrypted=%s", self.robot_id,
+                             self.url.startswith("wss://"))
                     async for raw in socket:
                         self._receive(raw)
                 self.error = "closed"

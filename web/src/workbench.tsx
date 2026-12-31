@@ -3,6 +3,7 @@ import {Bot} from 'lucide-react';
 import {DeveloperDrawer,State} from './developer-drawer';
 import {gsap} from 'gsap';
 import {useGSAP} from '@gsap/react';
+import {NOTE_KINDS,authorLabel,replyNotes} from './reply-author';
 import {api,robotPath,textRequest,type TextWriter,eventBelongsToSession,type Health,type Session,type RealtimeEvent,type RealtimeEvents,type RealtimeDiagnostics,type PersonaProfile} from './api';
 import {MicrophoneControls,RoomSpeakerPanel} from './audio-panels';
 import {LatencyTag} from './latency-hud';
@@ -572,8 +573,8 @@ export function Workbench(){
           const controls=scoped.filter(item=>item.kind==='playback.hold_requested'||
             item.kind==='playback.resume_requested'||item.kind==='event.policy'||
             item.kind==='task.status'||item.kind==='action.state'||item.kind==='tool.call'||
-            item.kind==='text_writer.fallback'||(realtime.text_writer&&(
-              item.kind==='llm.request_started'||item.kind==='turn.done'))||isVisionEvent(item.kind));
+            item.kind==='text_writer.fallback'||((realtime.text_writer||realtime.speaking_model)&&
+              NOTE_KINDS.has(item.kind))||isVisionEvent(item.kind));
           if(developerOpenRef.current||controls.length)
             setRealtimeEvents(prev=>[...prev,...(developerOpenRef.current?scoped:controls)].slice(-100));
           for(const item of scoped){
@@ -860,12 +861,7 @@ export function Workbench(){
   const lastUserText=history?.turns?.at(-1)?.user_text;
   const lastAssistantReply=history?.turns?.at(-1)?.assistant_spoken_text||history?.turns?.at(-1)?.assistant_generated_text;
   const fallbackTurns=new Set(realtimeEvents.filter(item=>item.kind==='text_writer.fallback').map(item=>item.turn_id));
-  const writers=new Map<string,string>(),firstTextMs=new Map<string,number>();
-  if(realtime?.text_writer)for(const item of realtimeEvents){
-    if(!item.turn_id)continue;
-    if(item.kind==='llm.request_started'&&item.model)writers.set(item.turn_id,item.model);
-    if(item.kind==='turn.done'&&typeof item.first_text_ms==='number')firstTextMs.set(item.turn_id,item.first_text_ms);
-  }
+  const notes=replyNotes(realtime?.text_writer||realtime?.speaking_model?realtimeEvents:[]);
   const liveVision=liveTurn?turnVision(liveTurn.turnId,realtimeEvents,diagnostics):null;
 
   return <div className="app-shell cockpit-shell" ref={root}>
@@ -1221,6 +1217,7 @@ export function Workbench(){
                     liveTurn?.turnId===turn.turn_id?previewTranscript||liveTurn.userText:''
                 );
                 const vision=turnVision(turn.turn_id,realtimeEvents,diagnostics);
+                const note=notes.get(turn.turn_id);
                 return <div className="exchange" key={turn.turn_id}>
                   {persona.switched&&<div className="persona-divider" role="separator"><span>切换为「{persona.label}」</span></div>}
                   {turn.turn_source!=='external'&&<div className="message-row me"><div className="message-content"><span className="message-author">你{turn.updated_ms&&<time className="message-timestamp"> · {formatTimestamp(turn.updated_ms)}</time>}</span><div className="bubble me-bubble">{user||'语音转写中…'}</div></div></div>}
@@ -1248,12 +1245,9 @@ export function Workbench(){
                         key={index}>{part}</div>)}
                     <span className="message-foot">
                       {fallbackTurns.has(turn.turn_id)?<span>本轮转由 Realtime 回复</span>:
-                        writers.has(turn.turn_id)&&<span title={writers.get(turn.turn_id)}>
-                          {writers.get(turn.turn_id)===realtime?.text_writer?(realtime?.text_writer==='qwen4-max'?'Qwen4-Max':realtime?.text_writer):
-                            writers.get(turn.turn_id)?.includes('realtime')?'Realtime':writers.get(turn.turn_id)}
-                        </span>}
-                      {writers.has(turn.turn_id)&&firstTextMs.has(turn.turn_id)&&
-                        <span>首字 {Math.round(firstTextMs.get(turn.turn_id)!)} ms · </span>}
+                        note?.model&&<span title={note.model}>{authorLabel(note.model,realtime?.speaking_model?.smart_model)}</span>}
+                      {note?.model&&note.firstTextMs!==undefined&&<span>首字 {Math.round(note.firstTextMs)} ms · </span>}
+                      {note?.mood&&<span title="开口前先在心里想的一句，不会说出来">心里：{note.mood}{note.thought&&` · ${note.thought}`}</span>}
                       {streaming&&<i className="streaming-pulse-dot" aria-hidden="true"/>}
                       {vision?.state==='looking'&&!reply?'正在看画面…':
                         streaming?'正在生成':playbackLabel(turn,speech?.state==='not_configured')}

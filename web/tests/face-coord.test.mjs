@@ -85,6 +85,34 @@ test('someone who turns away is waited for, someone who walks out of the picture
     'a detector that misses every fifth frame changes nothing');
 });
 
+test('“no face” thirty times a second does not argue with a description of someone far away',()=>{
+  const none={...SAMPLE,detected:false,bbox:undefined};
+  const alive=new AliveEngine(0,()=>0.5);
+  let flips=0,was=null,arrivals=0;
+  const watch=(from,to,send)=>{
+    for(let frame=Math.round(from*60);frame<to*60;frame++){
+      const t=frame/60;
+      if(frame%60===0)alive.observeRoom('visualllm',text('在左边，离我比较远'),t);
+      if(frame%2===0)alive.observeRoom('facecoord',send(t),t);
+      const d=alive.step(t,idle);
+      if(d.cue.play?.moment==='friend')arrivals++;
+      if(was!==null&&d.facing!==was)flips++;
+      was=d.facing;
+    }
+  };
+  watch(0,20,()=>none);
+  assert.deepEqual([flips,was,arrivals],[0,true,1],'someone is there the whole time');
+  // 走到近前由坐标接手；从画面边上走了，仍然按坐标算走了，不等描述慢一拍的「还在」。
+  watch(20,26,()=>at(0.3));
+  watch(26,27,()=>at(0.95));
+  assert.equal(flips,0);
+  watch(27,28.2,()=>none);
+  assert.equal(was,false,'the face she was following is gone');
+  flips=0;
+  watch(28.2,40,()=>none);
+  assert.deepEqual([flips,was],[1,true],'the description still sees them further off: back to that, and steady');
+});
+
 /** 真实动作层跑一段，返回逐帧的视线（头 + 眼，度）。 */
 function gaze(seconds,where){
   let seed=7;const random=()=>(seed=(seed*48271)%2147483647)/2147483647;

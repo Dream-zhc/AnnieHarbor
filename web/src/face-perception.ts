@@ -543,6 +543,8 @@ export class AliveEngine{
       if(fact.v3){this.v3At=nowSec;this.v3Near=fact.v3.near;this.v3Distance=fact.v3.distance;}
       // 远距或侧身时 visualdata 的人脸检测仍会高频发 tracks: []（未检出近景正脸），不能把 visualllm 报的人形在场清零。
       if(fact.source==='face_tracks'&&fact.people===0&&llmFresh)return;
+      // 逐帧坐标报「没看见脸」同理：只有正跟着的那张脸不见了才算走，别的来源看见的远处的人不归它管。
+      if(fact.coord===null&&!this.exact&&(llmFresh||this.v3Near>0&&nowSec-this.v3At<V3_FRESH_S))return;
       if(fact.coord){
         const near=fact.coord.distance;
         this.distance=live?this.distance+(near-this.distance)*(1-Math.exp((this.exactAt-nowSec)/0.4)):near;

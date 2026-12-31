@@ -4,7 +4,7 @@ import {readFile,access} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import http from 'node:http';
-import {api,robotPath,sessionKey,eventBelongsToSession} from '../src/api.ts';
+import {api,robotPath,sessionKey,eventBelongsToSession,textRequest} from '../src/api.ts';
 import {pcmFrame} from '../src/pcm-format.ts';
 import {createMicPcmPump} from '../src/mic-pump.ts';
 
@@ -49,6 +49,19 @@ test('memory management remains reachable in the active workbench',async()=>{
   assert.match(source,/onClick=\{\(\)=>setMemoryOpen\(true\)\}/);
   assert.match(source,/memoryOpen&&session&&<MemoryPanel/);
   assert.match(source,/chatId=\{session\.chat_id\} generation=\{session\.generation\}/);
+});
+
+test('typed replies only request a writer when the selected robot offers one',async()=>{
+  const text='你还记得咱们刚才的约定吗？';
+  assert.deepEqual(textRequest(text,undefined,'realtime'),{text});
+  assert.deepEqual(textRequest(text,'qwen4-max'),{text,writer:'qwen4'});
+  assert.deepEqual(textRequest(text,'kimi-k3.1-pro'),{text,writer:'qwen4'});
+  assert.deepEqual(textRequest(text,'qwen4-max','realtime'),{text,writer:'realtime'});
+  const source=await readFile(path.join(web,'src/workbench.tsx'),'utf8');
+  assert.match(source,/realtime\?\.text_writer&&<div className="composer-writer"/);
+  assert.match(source,/setWriter\('qwen4'\);[^}]*}.*robotId,session\?\.chat_id/);
+  assert.match(source,/textRequest\(content,realtime\.text_writer,writer\)/);
+  assert.match(source,/onFillText=\{fillToolRequest\}/);
 });
 
 test('robot and session routing preserves all isolation dimensions',()=>{

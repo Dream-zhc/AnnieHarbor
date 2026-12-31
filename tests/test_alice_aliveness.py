@@ -15,8 +15,6 @@ from annie_brain.alice_aliveness import (
     MIN_MS,
     AliceAffect,
     AliceDiaryNote,
-    CuriosityItem,
-    DailyMind,
     InnerThought,
     PaletteMood,
     PersonAttachment,
@@ -541,6 +539,7 @@ def test_inner_life_service_instant_hurt_lock_and_4turn_alice_reflection(tmp_pat
 
 def test_annie_register_palette_has_all_twelve_registers_and_zero_sticky_catchphrases():
     from pathlib import Path
+
     from annie_brain.persona import load_personas
 
     profiles = load_personas(Path(__file__).resolve().parents[1] / "config" / "personas.toml")
@@ -558,5 +557,5 @@ def test_annie_register_palette_has_all_twelve_registers_and_zero_sticky_catchph
     # Explicit brush-off and rude dismissal trigger immediate synchronous signals.
     rude = detect_turn_tone_signals("你嘴怎么这么欠啊，真够烦的，滚一边去")
     assert rude.stop is True and rude.hush is True and rude.tone == "hostile"
-    aloof = detect_turn_tone_signals("哦")
+    aloof = detect_turn_tone_signals("懒得理你")
     assert aloof.aloof is True and aloof.tone == "cold"

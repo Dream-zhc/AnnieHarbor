@@ -5,6 +5,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from annie_core import InputRejectedError, RobotQueueFullError, RobotUnavailableError
 from fastapi import FastAPI, HTTPException, Request
@@ -26,6 +27,10 @@ class TurnInput(BaseModel):
         if not value:
             raise ValueError("text must not be blank")
         return value
+
+
+class RealtimeTextInput(TurnInput):
+    writer: Literal["qwen4", "realtime"] | None = None
 
 
 class TextViewedInput(BaseModel):
@@ -599,10 +604,10 @@ def create_app(runtime, dashboard_dir: Path) -> FastAPI:
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.post("/api/robots/{robot_id}/realtime/text")
-    async def realtime_text(robot_id: str, body: TurnInput):
+    async def realtime_text(robot_id: str, body: RealtimeTextInput):
         require_robot(robot_id)
         try:
-            return await runtime.realtime_text(robot_id, body.text)
+            return await runtime.realtime_text(robot_id, body.text, writer=body.writer)
         except RobotUnavailableError as exc:
             raise HTTPException(409, str(exc)) from exc
 

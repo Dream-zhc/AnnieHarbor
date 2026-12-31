@@ -354,6 +354,18 @@ def test_a_dialect_request_keeps_the_personality_and_names_it():
 def test_a_cloned_voice_keeps_the_model_it_was_cloned_for():
     old = command("run-task", "t", voice="qwen-audio-3.0-tts-flash-annie-x", model="qwen-audio-3.1-tts-plus")
     assert old["payload"]["model"] == "qwen-audio-3.0-tts-flash"
+    v31 = command("run-task", "t", voice="qwen-audio-3.1-tts-plus-annie-x", model="qwen-audio-4-tts")
+    assert v31["payload"]["model"] == "qwen-audio-3.1-tts-plus"
+    assert v31["payload"]["parameters"]["instruction"]  # 3.1 keeps the short-sentence guard
+    v4 = command("run-task", "t", voice="qwen-audio-4-tts-annie-x", model="qwen-audio-3.1-tts-plus")
+    assert v4["payload"]["model"] == "qwen-audio-4-tts"
+    assert "instruction" not in v4["payload"]["parameters"]
+    assert v4["payload"]["parameters"]["volume"] == 48
+    v4_styled = command("run-task", "t", voice="longanhuan_v4", model="qwen-audio-4-tts",
+                        instruction="轻快地说", volume=55)
+    assert v4_styled["payload"]["model"] == "qwen-audio-4-tts"
+    assert v4_styled["payload"]["parameters"]["instruction"] == "轻快地说"
+    assert v4_styled["payload"]["parameters"]["volume"] == 48
     system = command("run-task", "t", voice="longanhuan_v3.1", model="qwen-audio-3.1-tts-plus")
     assert system["payload"]["model"] == "qwen-audio-3.1-tts-plus"
     assert command("run-task", "t", voice="longanhuan_v3.1")["payload"]["model"] == "qwen-audio-3.1-tts-plus"

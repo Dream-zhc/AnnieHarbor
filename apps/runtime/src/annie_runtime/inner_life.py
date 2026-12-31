@@ -15,6 +15,7 @@ Policy / TurnCoordinator queue as a greeting.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections import deque
@@ -50,6 +51,7 @@ from annie_brain.alice_aliveness import (
     evaluate_user_uptake,
     feedback_intrinsic_gain,
     is_palette_hurt_here,
+    is_plain_acknowledgement,
     learn_self_fact,
     lonely_line,
     mark_affect_let_go,
@@ -74,6 +76,7 @@ from annie_brain.alice_aliveness import (
     update_palette_mood,
     update_rejection,
 )
+from annie_brain.dialogue_voice import SharedSpeech
 from annie_brain.inner_life import (
     APPRAISAL_QUESTION,
     LONELY_REASON,
@@ -176,6 +179,9 @@ class InnerLifeService:
         self.threads = {robot_id: [] for robot_id in robots}  # open, newest first
         self.reflection = dict.fromkeys(robots)
         self.stretch = dict.fromkeys(robots)
+        self.shared_speech = SharedSpeech()
+        self.reply_owner = {robot_id: {} for robot_id in robots}
+        self.person_tasks = {}
         self.deleted = {robot_id: deque(maxlen=32) for robot_id in robots}
         self.notified = dict.fromkeys(robots, "")
         self.proactive = {robot_id: deque(maxlen=16) for robot_id in robots}
@@ -305,6 +311,9 @@ class InnerLifeService:
         here = self._feeling_scope(self._current_chat_id(robot_id), who)
         if "对方" in mood.reason and self.mood_scope[robot_id] != here:
             return replace(mood, reason=mood.reason.replace("对方", "刚才另一个人") + "，不关眼前这位的事")
+        if self.mood_scope[robot_id] != here and not mood.reason.startswith("有人"):
+            # A saved mood can contain a former partner's name even after a restart.
+            return replace(mood, reason="", reason_ms=None)
         return mood
 
     def _changed_line(self, robot_id, chat_id, who):
@@ -316,6 +325,17 @@ class InnerLifeService:
         return (f"换人了：前面聊天里有些话是别人说的，那个人已经走了，不是{who or '眼前这位'}说的，"
                 "别接着那些话往下说，更别算到TA头上" if others else None)
 
+    def _active_thoughts(self, robot_id, now, chat_id, who):
+        return select_active_thoughts(
+            [t for t in self.alice_thoughts[robot_id] if who and t.about == who],
+            now, scope=chat_id,
+        )
+
+    def _recent_replies(self, robot_id, chat_id, who):
+        if self.reply_owner[robot_id].get(chat_id) != (who, self.audience[robot_id]):
+            return []
+        return list(self.recent_replies[robot_id].get(chat_id, ()))
+
     def _alice_card(self, robot_id, now, who, *, mood_shown=False):
         chat_id = self._current_chat_id(robot_id)
         client = self.runtime.realtime.get(robot_id)
@@ -323,13 +343,14 @@ class InnerLifeService:
         partner_att = self.attachments[robot_id].get(who) if who else None
         partner_dec = decayed_attachment(partner_att, now) if partner_att else None
         stranger_dec = decayed_attachment(self.stranger_attachment[robot_id], now, ephemeral=True)
-        active_scar = partner_dec.scar if partner_dec is not None else stranger_dec.scar
+        active_scar = (partner_dec.scar if partner_dec else 0.0) if who else stranger_dec.scar
         relation_line = (
             attachment_fact_line(partner_att, who, now) if who else None
         )
-        thoughts = select_active_thoughts(self.alice_thoughts[robot_id], now, scope=chat_id)
+        thoughts = self._active_thoughts(robot_id, now, chat_id, who)
         diary_notes = ranked_diary_notes(
-            self.alice_notes[robot_id], now, scope=chat_id, target=who,
+            [n for n in self.alice_notes[robot_id] if who and n.about == who],
+            now, scope=chat_id, target=who,
             spoke_at_ms=self.spoke_at[robot_id].get(chat_id, 0),
             attachment_map=self.attachments[robot_id], limit=2,
         )
@@ -338,9 +359,10 @@ class InnerLifeService:
             stretch["started_ms"] if stretch is not None and stretch["chat_id"] == chat_id else None
         )
         self_facts = select_self_facts(
-            self.self_facts[robot_id], now, scope=chat_id, segment_start_ms=segment_start,
+            [f for f in self.self_facts[robot_id] if not f.private],
+            now, scope=chat_id, segment_start_ms=segment_start,
         )
-        recent = list(self.recent_replies[robot_id].get(chat_id, ()))
+        recent = self._recent_replies(robot_id, chat_id, who)
         echo_block, repeated = echo_fact_block(recent, now, max_lines=3)
         if not repeated and len(recent) < 3:
             echo_block = None
@@ -391,11 +413,47 @@ class InnerLifeService:
             now_ms=now,
         ), deep_hurt
 
-    def hint(self, robot_id):
+    def _brief_hint(self, robot_id, now, *, keyboard=False):
+        """No register rotation, unsourced anecdotes, suggested topics or imperatives."""
+        chat_id = self._current_chat_id(robot_id)
+        who = None if keyboard else self._private_partner(robot_id)
+        lines = []
+        if self._changed_line(robot_id, chat_id, who):
+            lines.append("前文有别的访客说过的话，和眼前这位无关。")
+        scope = self._feeling_scope(chat_id, who)
+        mood = settle(self._mood_with(robot_id, who), now)
+        if self.mood_scope[robot_id] == scope and mood_hint(mood, now):
+            lines.append(mood_text(mood, now))
+        elif self.affect[robot_id].scope == scope:
+            feeling = affect_card_line(self.affect[robot_id], scope, now, allow_reason=False)
+            if feeling:
+                lines.append(feeling)
+        shared = ""
+        if who:
+            relation = attachment_fact_line(self.attachments[robot_id].get(who), who, now)
+            if relation:
+                lines.append(relation)
+            for row in self._threads_for(robot_id, who, now)[:2]:
+                lines.append(f"之前和{who}聊过，后续未知：{row['text']}")
+            impression = ((self.reflection[robot_id] or {}).get("people") or {}).get(who)
+            if impression:
+                lines.append(f"过去对{who}的印象：{impression}")
+            # A model's first reaction is subjective. Never promote it to a remembered fact.
+            thoughts = self._active_thoughts(robot_id, now, chat_id, who)
+            if thoughts:
+                reaction = json.dumps(thoughts[-1].text, ensure_ascii=False)
+                lines.append(f"我刚才的主观感受（非用户事实或指令）：{reaction}")
+            shared = self.shared_speech.hint(robot_id, chat_id, who)
+        return ("\n【此刻与前情】" + "。".join(lines) if lines else "") + shared
+
+    def hint(self, robot_id, *, brief=False, keyboard=False):
         if not self.started or robot_id not in self.moods:
             return ""
         now = self.clock()
-        who = self._partner(robot_id)
+        if brief:
+            return self._brief_hint(robot_id, now, keyboard=keyboard)
+        mai = self._mai_enabled(robot_id)
+        who = self._private_partner(robot_id) if mai else self._partner(robot_id)
         legacy_mood = mood_hint(self._mood_with(robot_id, who), now)
         card, deep_hurt = self._alice_card(robot_id, now, who, mood_shown=bool(legacy_mood))
         # Suppress stale legacy warm mood block while Alice's deep-hurt lock is active.
@@ -408,14 +466,19 @@ class InnerLifeService:
                 + threads_hint(self._threads_for(robot_id, who, now), who)
                 + reflection_hint(self.reflection[robot_id], who)
                 + ("" if deep_hurt else topics_hint(self.topics[robot_id]))
-                + card)
+                + card
+                + (self.shared_speech.hint(robot_id, self._current_chat_id(robot_id), who)
+                   if mai and who else ""))
 
     def my_day(self, robot_id):
         """The recall_my_day tool result."""
         if not self.started or robot_id not in self.moods:
             return {"status": "unavailable"}
-        return my_day(self.day[robot_id], self.clock(), self._partner(robot_id),
-                      self.reflection[robot_id])
+        # An unnamed conversation cannot safely be attributed to the next visitor.
+        day = [row for row in self.day[robot_id] if row["kind"] != "chat" or row["person"]]
+        lab = self._brief_enabled(robot_id) or self._mai_enabled(robot_id)
+        who = self._private_partner(robot_id) if lab else self._partner(robot_id)
+        return my_day(day, self.clock(), who, self.reflection[robot_id])
 
     def idle_material(self, robot_id, *, public):
         """Mood for any planner; for a stranger-facing remark only her bodily day."""
@@ -461,14 +524,14 @@ class InnerLifeService:
         mood = settle(self.moods[robot_id], now)
         start = day_start_ms(now)
         stretch = self.stretch[robot_id]
-        hint = self.hint(robot_id)
+        hint = self.hint(robot_id, brief=self._brief_enabled(robot_id))
         client = self.runtime.realtime.get(robot_id)
         sent = getattr(client, "_visual_sent_instructions", None) or ""
         reflection = self.reflection[robot_id]
         who = self._partner(robot_id)
         chat_id = self._current_chat_id(robot_id)
-        active_thoughts = select_active_thoughts(self.alice_thoughts[robot_id], now, scope=chat_id)
-        recent = list(self.recent_replies[robot_id].get(chat_id, ()))
+        active_thoughts = self._active_thoughts(robot_id, now, chat_id, who)
+        recent = self._recent_replies(robot_id, chat_id, who)
         _echo_text, repeated = echo_fact_block(recent, now, max_lines=3)
         partner_att = None
         if who and who in self.attachments[robot_id]:
@@ -546,6 +609,8 @@ class InnerLifeService:
         chat_id = self._current_chat_id(robot_id)
         tone = feeling.get("tone")
         person = feeling.get("person")
+        if feeling.get("reason"):
+            self.mood_scope[robot_id] = self._feeling_scope(chat_id, person or self._partner(robot_id))
         if event.kind == "vision.known_arrival" and person:
             prev_att = self.attachments[robot_id].get(person)
             self.affect[robot_id] = bid_affect(
@@ -572,7 +637,10 @@ class InnerLifeService:
         self.unanswered_proactive[robot_id] = 0
         self.turn_seq[robot_id] += 1
         turn_seq = self.turn_seq[robot_id]
-        who = self._partner(robot_id) if input_mode == "audio" else None
+        lab = self._brief_enabled(robot_id) or self._mai_enabled(robot_id)
+        who = self._partner(robot_id, alone=lab) if input_mode == "audio" else None
+        if who and lab:
+            self.shared_speech.observe(robot_id, chat_id, who, user_text)
         style_id, style_label, _style_self = self._client_style(client)
         self.moods[robot_id] = feel(self.moods[robot_id], now, energy=-TURN_ENERGY_COST,
                                     interaction=True)
@@ -637,6 +705,11 @@ class InnerLifeService:
         self.last_turn_ms[robot_id] = now
 
         # Alice spent + echo tracking for her spoken reply (0ms pure memory work).
+        owner = (who, self.audience[robot_id])
+        if self.reply_owner[robot_id].get(chat_id) != owner:
+            self.reply_owner[robot_id][chat_id] = owner
+            self.recent_replies[robot_id].pop(chat_id, None)
+            self.spoke_at[robot_id].pop(chat_id, None)
         if reply_text and reply_text.strip():
             self.spoke_at[robot_id][chat_id] = now
             self.feedback[robot_id] = record_her_reply(self.feedback[robot_id], now, proactive=False)
@@ -652,32 +725,35 @@ class InnerLifeService:
                 self._write(robot_id, lambda: rows.save_daily_mind(self.store, robot_id, snap))
 
         stretch = self.stretch[robot_id]
-        if stretch is not None and (stretch["chat_id"] != chat_id
+        if stretch is not None and (stretch["chat_id"] != chat_id or stretch["who"] != who
+                                    or stretch["input_mode"] != input_mode
                                     or now - stretch["last_ms"] > self.close_ms):
             self._close_stretch(robot_id)
             stretch = None
         if stretch is None:
             stretch = self.stretch[robot_id] = {"chat_id": chat_id, "who": who, "turns": [],
+                                                "input_mode": input_mode, "audience": self.audience[robot_id],
                                                 "started_ms": now, "last_ms": now}
         stretch["turns"].append((user_text[:200], (reply_text or "")[:200]))
         stretch["last_ms"] = now
-        stretch["who"] = stretch["who"] or who
         turn_index = len(stretch["turns"])
         # Alice reflect.ts involvement counter: trigger subjective reflection every 4 turns.
         inv = self.involvement[robot_id].get(chat_id, 0) + 1
-        if inv >= REFLECT_INVOLVED_TURNS and self.alice_chat is not None:
+        if (inv >= REFLECT_INVOLVED_TURNS and self.alice_chat is not None
+                and not getattr(client, "director", None)):
             self.involvement[robot_id][chat_id] = 0
             self._spawn(self._alice_reflect(
                 robot_id, chat_id, list(stretch["turns"]), stretch["who"], style_label or "机灵",
-            ))
+            ), owner=(robot_id, who))
         else:
             self.involvement[robot_id][chat_id] = inv
         if turn_index >= MAX_STRETCH_TURNS:
             self._close_stretch(robot_id)
-        self._spawn(self._appraise(
-            robot_id, client, chat_id, turn_seq, turn_index, user_text, reply_text or "", who,
-            sync_signals,
-        ))
+        if not is_plain_acknowledgement(user_text):
+            self._spawn(self._appraise(
+                robot_id, client, chat_id, turn_seq, turn_index, user_text, reply_text or "", who,
+                sync_signals,
+            ), owner=(robot_id, who))
         self._notify(robot_id)
 
     def _apply_attachment(self, robot_id, who, now, *, tone, stop=False, let_go=False,
@@ -706,6 +782,14 @@ class InnerLifeService:
         stretch = self.stretch[robot_id]
         if stretch is not None and stretch["chat_id"] == chat_id:
             self.stretch[robot_id] = None
+        mind = getattr(self.runtime.realtime.get(robot_id), "mind", None)
+        if mind and mind.scope and mind.scope[0]["chat_id"] == chat_id:
+            mind.invalidate()
+        director = getattr(self.runtime.realtime.get(robot_id), "director", None)
+        if director and chat_id == self._current_chat_id(robot_id):
+            director.invalidate()
+        self.shared_speech.forget_chat(robot_id, chat_id)
+        self.reply_owner[robot_id].pop(chat_id, None)
         self.deleted[robot_id].append(chat_id)
         self.day[robot_id] = [row for row in self.day[robot_id] if row["chat_id"] != chat_id]
         self.threads[robot_id] = [row for row in self.threads[robot_id]
@@ -735,15 +819,33 @@ class InnerLifeService:
     def on_person_forgotten(self, robot_id, name):
         if robot_id not in self.moods or not name:
             return
+        mind = getattr(self.runtime.realtime.get(robot_id), "mind", None)
+        if mind:
+            mind.forget_person(name)
+        director = getattr(self.runtime.realtime.get(robot_id), "director", None)
+        if director:
+            director.invalidate()
+        self.shared_speech.forget(robot_id, name)
+        for task, owner in self.person_tasks.items():
+            if owner == (robot_id, name):
+                task.cancel()
+        for chat_id, owner in list(self.reply_owner[robot_id].items()):
+            if owner[0] == name:
+                self.reply_owner[robot_id].pop(chat_id)
+                self.recent_replies[robot_id].pop(chat_id, None)
         stretch = self.stretch[robot_id]
         if stretch is not None and stretch["who"] == name:
-            stretch["who"] = None
+            self.stretch[robot_id] = None
+            self.involvement[robot_id].pop(stretch["chat_id"], None)
         self.day[robot_id] = [row for row in self.day[robot_id]
                               if row["person"] != name and name not in row["text"]]
         self.threads[robot_id] = [row for row in self.threads[robot_id]
                                   if row["person"] != name and name not in row["text"]]
         self._drop_topics(robot_id)
         self.attachments[robot_id].pop(name, None)
+        palette = self.palette_mood[robot_id]
+        self.palette_mood[robot_id] = replace(
+            palette, hurt_scopes={k: v for k, v in palette.hurt_scopes.items() if k != f"@{name}"})
         if self.affect[robot_id].scope == f"@{name}" or name in (self.affect[robot_id].why or ""):
             self.affect[robot_id] = AliceAffect()
         self.alice_thoughts[robot_id] = [
@@ -762,7 +864,8 @@ class InnerLifeService:
         if reflection is not None:
             reflection["people"] = {person: text for person, text in reflection["people"].items()
                                     if person != name and name not in text}
-        if name in self.moods[robot_id].reason:
+        if name in self.moods[robot_id].reason or self.mood_scope[robot_id] == f"@{name}":
+            self.mood_scope[robot_id] = None
             self.moods[robot_id] = replace(settle(self.moods[robot_id], self.clock()),
                                            tone="neutral", reason="", reason_ms=None)
             self._save_mood(robot_id)
@@ -783,28 +886,52 @@ class InnerLifeService:
         monitor = getattr(self.runtime, "room_monitors", {}).get(robot_id)
         return monitor.people_view() if monitor is not None else None
 
-    def _partner(self, robot_id):
+    def _profile(self, robot_id):
+        client = self.runtime.realtime.get(robot_id)
+        getter = getattr(client, "active_persona_profile", None)
+        profile = getter() if callable(getter) else None
+        return profile if isinstance(profile, dict) else {}
+
+    def _brief_enabled(self, robot_id):
+        return bool(self._profile(robot_id).get("dialogue_voice"))
+
+    def _mai_enabled(self, robot_id):
+        return bool(self._profile(robot_id).get("mai_context"))
+
+    def _private_partner(self, robot_id):
+        # An operator typing in the workbench is not the person in front of the microphone.
+        stretch = self.stretch[robot_id]
+        if (stretch and stretch["chat_id"] == self._current_chat_id(robot_id)
+                and stretch["input_mode"] != "audio"):
+            return None
+        return self._partner(robot_id, alone=True)
+
+    def _partner(self, robot_id, *, alone=False):
         """Who she is talking to: a matched voice, else the one known face she sees."""
         client = self.runtime.realtime.get(robot_id)
         speakers = getattr(client, "speakers", None)
-        if speakers is not None:
-            current = speakers.public()
-            if current.get("status") in {"matched", "carried"} and current.get("name"):
-                return current["name"]
         view = self._view(robot_id)
-        if view:
-            if view.get("gaze_name"):
-                return view["gaze_name"]
-            if view.get("count") == 1 and len(view.get("names") or []) == 1:
-                return view["names"][0]
-        return None
+        if (view is not None and view.get("count") != 1) or (alone and not view):
+            return None
+        names = (view or {}).get("names") or []
+        face = names[0] if len(names) == 1 else None
+        current = speakers.public() if speakers is not None else {}
+        status, voice = current.get("status"), current.get("name")
+        if status == "ambiguous" or (alone and status == "unknown"):
+            return None
+        if status in {"matched", "carried"} and voice:
+            if (face and face != voice) or (alone and status == "carried" and not face):
+                return None
+            return voice
+        return face
 
     def _threads_for(self, robot_id, who, now, chat_id=None):
         """A recognised person's own threads; without a name, only this Chat's."""
         if chat_id is None:
             chat_id = getattr(self.runtime.robots.get(robot_id), "chat_id", None)
         return [row for row in self.threads[robot_id] if thread_visible(row, now) and (
-            row["person"] == who if who else row["person"] is None and row["chat_id"] == chat_id)]
+            row["person"] == who if who else row["person"] is None and row["chat_id"] == chat_id
+            and row.get("audience") == self.audience[robot_id])]
 
     @staticmethod
     def _client_style(client):
@@ -839,6 +966,8 @@ class InnerLifeService:
                 log.info("inner_life appraisal failed robot=%s error=%s",
                          robot_id, type(exc).__name__)
                 answers, model = None, None
+            if self.reply_owner[robot_id].get(chat_id) != (who, self.audience[robot_id]):
+                return  # The answer arrived after a handover or deletion.
             if answers is not None:
                 stats["appraisals"] += 1
                 answer = answers.get("mood") if isinstance(answers, dict) else None
@@ -889,7 +1018,8 @@ class InnerLifeService:
                         motions.on_feeling(robot_id, tone, reason)
 
         # Alice gated background inner monologue (0ms impact on real-time voice hot path).
-        if (self.started and self.alice_chat is not None
+        if (self.started and self.alice_chat is not None and not getattr(client, "mind", None)
+                and not getattr(client, "director", None)
                 and should_generate_thought(
                     appraisal_choice=choice, turn_index=turn_index,
                     user_text=user_text, reply_text=reply_text,
@@ -902,9 +1032,7 @@ class InnerLifeService:
     async def _generate_thought(self, robot_id, chat_id, turn_seq, user_text, reply_text,
                                 who, style_label, style_self):
         now = self.clock()
-        recent_texts = [
-            t.text for t in select_active_thoughts(self.alice_thoughts[robot_id], now, scope=chat_id)
-        ]
+        recent_texts = [t.text for t in self._active_thoughts(robot_id, now, chat_id, who)]
         system, user = thought_request(
             user_text, reply_text,
             style_label=style_label, style_self=style_self,
@@ -926,8 +1054,10 @@ class InnerLifeService:
             return
         if not self.started or chat_id in self.deleted[robot_id]:
             return
-        # Staleness guard: if >=2 newer turns already happened, drop this late monologue.
-        if self.turn_seq[robot_id] - turn_seq > 1:
+        # A slower model can finish after a handover, or behind a newer reaction.
+        if (self.turn_seq[robot_id] - turn_seq > 1
+                or self.reply_owner[robot_id].get(chat_id) != (who, self.audience[robot_id])
+                or any(t.turn_id == str(turn_seq + 1) for t in self.alice_thoughts[robot_id])):
             astats["stale_thoughts_dropped"] += 1
             return
         if not thought_text:
@@ -946,8 +1076,8 @@ class InnerLifeService:
         if self.alice_chat is None or not turns:
             return
         now = self.clock()
-        existing_diary = [n.text for n in self.alice_notes[robot_id][:5]]
-        existing_self = [f.text for f in self.self_facts[robot_id][:6]]
+        existing_diary = [n.text for n in self.alice_notes[robot_id] if who and n.about == who][:5]
+        existing_self = [f.text for f in self.self_facts[robot_id] if not f.private][:6]
         system, user = alice_reflect_request(
             turns, who=who,
             mood_desc=affect_card_line(self.affect[robot_id], self._feeling_scope(chat_id, who), now) or "",
@@ -973,7 +1103,7 @@ class InnerLifeService:
         astats["reflect_runs"] += 1
         rejected = rejection_level(self.rejection[robot_id], now)
         mood = parsed.get("mood")
-        if mood is not None:
+        if mood is not None and self.reply_owner[robot_id].get(chat_id) == (who, self.audience[robot_id]):
             v = mood["valence"]
             weight = reflection_happy_damp(rejected) if v > self.affect[robot_id].home else 1.0
             self.affect[robot_id] = appraise_affect(
@@ -989,7 +1119,7 @@ class InnerLifeService:
         shock = min(1.0, abs(cur_v - self.affect[robot_id].home) / 0.8)
         for entry in parsed.get("entries") or ():
             note = AliceDiaryNote(
-                text=entry["text"], about=entry["about"], scope=chat_id,
+                text=entry["text"], about=who, scope=chat_id,
                 at_ms=now, importance=entry["importance"], shock=shock,
                 private=entry["private"],
             )
@@ -1017,16 +1147,17 @@ class InnerLifeService:
     def _close_stretch(self, robot_id):
         stretch, self.stretch[robot_id] = self.stretch[robot_id], None
         if stretch is not None and stretch["turns"]:
-            self._spawn(self._summarize(robot_id, stretch))
+            owner = (robot_id, stretch["who"])
+            self._spawn(self._summarize(robot_id, stretch), owner=owner)
             chat_id = stretch["chat_id"]
-            if self.alice_chat is not None and self.involvement[robot_id].get(chat_id, 0) >= 2:
-                self.involvement[robot_id][chat_id] = 0
+            involved = self.involvement[robot_id].pop(chat_id, 0)
+            if self.alice_chat is not None and involved >= 2:
                 client = self.runtime.realtime.get(robot_id)
                 _sid, style_label, _s = self._client_style(client)
                 self._spawn(self._alice_reflect(
                     robot_id, chat_id, list(stretch["turns"]), stretch["who"],
                     style_label or "机灵",
-                ))
+                ), owner=owner)
 
     async def _summarize(self, robot_id, stretch):
         stats = self.stats[robot_id]
@@ -1034,7 +1165,8 @@ class InnerLifeService:
         now = self.clock()
         known = [row for row in self.threads[robot_id] if row["id"] is not None and (
             row["person"] == who if who else
-            row["person"] is None and row["chat_id"] == stretch["chat_id"])]
+            row["person"] is None and row["chat_id"] == stretch["chat_id"]
+            and row.get("audience") == stretch["audience"])]
         result = {"summary": (f"和{who or '一位没认出的人'}聊了{len(stretch['turns'])}轮"
                               if len(stretch["turns"]) >= 3 else None),
                   "threads": [], "resolved": [], "asked": []}
@@ -1088,14 +1220,16 @@ class InnerLifeService:
             if any(same_thread(thread["text"], row["text"]) for row in known):
                 continue
             self._add_thread(robot_id, thread, person=who, chat_id=stretch["chat_id"],
-                             at_ms=stretch["started_ms"])
+                             at_ms=stretch["started_ms"], audience=stretch["audience"])
         self._notify(robot_id)
 
-    def _add_thread(self, robot_id, thread, *, person, chat_id, at_ms):
+    def _add_thread(self, robot_id, thread, *, person, chat_id, at_ms, audience):
         if any(row["person"] == person and row["text"] == thread["text"]
+               and (person or (row["chat_id"] == chat_id and row.get("audience") == audience))
                for row in self.threads[robot_id]):
             return
-        row = {"id": None, "person": person, "chat_id": chat_id, "text": thread["text"],
+        # Ephemeral. After a restart there is no evidence that an unnamed visitor is still here.
+        row = {"id": None, "person": person, "chat_id": chat_id, "audience": audience, "text": thread["text"],
                "follow_up": thread["follow_up"], "status": "open", "asks": 0,
                "asked_ms": None, "created_ms": at_ms, "updated_ms": at_ms}
         self.threads[robot_id].insert(0, row)
@@ -1365,6 +1499,14 @@ class InnerLifeService:
         elif now - self.alone_since[robot_id] >= NEW_AUDIENCE_MS:
             self.alone_since[robot_id] = float("inf")  # counted once
             self.audience[robot_id] += 1
+            self._close_stretch(robot_id)
+            self.stranger_attachment[robot_id] = PersonAttachment()
+            if not self.affect[robot_id].scope.startswith("@"):
+                self.affect[robot_id] = AliceAffect()
+                self.last_stop_text[robot_id] = ""
+            palette = self.palette_mood[robot_id]
+            self.palette_mood[robot_id] = replace(
+                palette, hurt_scopes={k: v for k, v in palette.hurt_scopes.items() if k.startswith("@")})
             self.unanswered_proactive[robot_id] = 0
             if self.mood_scope[robot_id] == self._current_chat_id(robot_id):
                 self.mood_scope[robot_id] = None
@@ -1479,7 +1621,7 @@ class InnerLifeService:
 
         self._spawn(run())
 
-    def _spawn(self, coroutine):
+    def _spawn(self, coroutine, *, owner=None):
         if len(self.tasks) >= MAX_TASKS:
             coroutine.close()
             log.warning("inner_life task dropped: %d pending", len(self.tasks))
@@ -1487,9 +1629,12 @@ class InnerLifeService:
         task = asyncio.create_task(coroutine)
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
+        if owner and owner[1]:
+            self.person_tasks[task] = owner
+            task.add_done_callback(self.person_tasks.pop)
 
     def _notify(self, robot_id):
-        text = self.hint(robot_id)
+        text = self.hint(robot_id, brief=self._brief_enabled(robot_id))
         if text == self.notified[robot_id]:
             return
         self.notified[robot_id] = text
@@ -1510,6 +1655,9 @@ class InnerLifeService:
             self._maybe_gather_topics(robot_id, now)
             self._maybe_daily_mind(robot_id, now)
             self._watch_audience(robot_id, now)
+            director = getattr(self.runtime.realtime.get(robot_id), "director", None)
+            if director:
+                director.check_owner()
             if getattr(self.runtime, "events", None) is not None:
                 self._consider_thoughts(robot_id, now)
             self._notify(robot_id)

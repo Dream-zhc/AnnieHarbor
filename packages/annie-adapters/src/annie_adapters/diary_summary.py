@@ -27,7 +27,7 @@ class DiarySummarizer:
                 "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}]}
-        if self.model.startswith("qwen3"):
+        if self.model.startswith(("qwen3", "qwen4")):
             body["enable_thinking"] = False
         response = await self.client.post(self.url, json=body,
                                           headers={"Authorization": f"Bearer {self.key}"})

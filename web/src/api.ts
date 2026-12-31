@@ -21,7 +21,7 @@ export type PreflightStatus='ok'|'warn'|'fail'|'off';
 export type PreflightCheck={key:string;label:string;status:PreflightStatus;summary:string;detail?:Record<string,unknown>};
 export type PreflightRobot={robot_id:string;room_id:string;overall:'ready'|'degraded'|'blocked';can_demo:boolean;counts:Record<PreflightStatus,number>;checks:PreflightCheck[]};
 export type PreflightReport={checked_at_ms:number;overall:'ready'|'degraded'|'blocked';can_demo:boolean;summary:string;counts:Record<PreflightStatus,number>;global_checks:PreflightCheck[];robots:PreflightRobot[]};
-export type Robot = {robot_id:string;room_id:string;persona_id:string;state:string;last_input?:string;last_reply?:string;error?:string;completed?:number;cancelled?:number;queue_depth?:number;realtime?:{ready:boolean;state:string;error?:string|null;model?:string;primary_model?:string;fallback_model?:string|null;model_degraded?:boolean;model_failover?:RealtimeModelFailover;wakeword?:WakeState;response_id?:string|null;speech_active?:boolean;provider_session_id?:string|null;provider_history_turns?:number;provider_history_turns_confirmed?:number|null;restore_char_budget?:number;session_frames_sent?:number;speech_started_count?:number;transcripts_completed?:number;invalid_turns?:number;last_provider_speech_ms?:number|null;last_provider_transcript_ms?:number|null;last_asr_first_delta_ms?:number|null;asr_delta_count?:number;last_turn_timeline?:TurnTimeline|null;latency_percentiles?:LatencyPercentiles;speech_output?:SpeechStatus;restored_context?:RestoredContext|null;persona_snapshot?:PersonaSnapshot|null;decision?:DecisionStatus}};
+export type Robot = {robot_id:string;room_id:string;persona_id:string;state:string;last_input?:string;last_reply?:string;error?:string;completed?:number;cancelled?:number;queue_depth?:number;realtime?:{ready:boolean;text_writer?:string;state:string;error?:string|null;model?:string;primary_model?:string;fallback_model?:string|null;model_degraded?:boolean;model_failover?:RealtimeModelFailover;wakeword?:WakeState;response_id?:string|null;speech_active?:boolean;provider_session_id?:string|null;provider_history_turns?:number;provider_history_turns_confirmed?:number|null;restore_char_budget?:number;session_frames_sent?:number;speech_started_count?:number;transcripts_completed?:number;invalid_turns?:number;last_provider_speech_ms?:number|null;last_provider_transcript_ms?:number|null;last_asr_first_delta_ms?:number|null;asr_delta_count?:number;last_turn_timeline?:TurnTimeline|null;latency_percentiles?:LatencyPercentiles;speech_output?:SpeechStatus;restored_context?:RestoredContext|null;persona_snapshot?:PersonaSnapshot|null;decision?:DecisionStatus}};
 export type Session = {robot_id:string;room_id:string;chat_id:string;persona_id:string;persona_revision:number;session_epoch:number;generation:number};
 export type Health = {ready:boolean;status:string;pid:number;robots:Robot[];capabilities:Record<string,string>;performance?:{cpu_percent:number|null;rss_peak_mb:number|null;loop_lag_ms:number|null;loop_lag_max_ms:number|null;samples:number;memory_source:string};storage?:{trace_dropped:number;trace_queue_depth:number;trace_queue_capacity:number;ledger_queue_depth:number;ledger_queue_capacity:number;ledger_error:string|null;error:string|null}};
 export type RealtimeEvent={
@@ -42,6 +42,11 @@ export type RealtimeEvent={
   route?:string|null;chars?:number;total_ms?:number|null;
 };
 export type RealtimeEvents={events:RealtimeEvent[];gap:boolean;latest:number};
+export type TextWriter = 'qwen4' | 'realtime';
+export function textRequest(text:string, configuredWriter:string|undefined, writer:TextWriter='qwen4'){
+  return configuredWriter ? {text,writer} : {text};
+}
+
 export const robotPath = (id:string) => `/api/robots/${encodeURIComponent(id)}`;
 export async function api<T>(path:string, method='GET', body?:unknown, signal?:AbortSignal,acceptedStatuses:number[]=[]):Promise<T> {
   const response=await fetch(path,{method,headers:body===undefined?{}:{'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal});

@@ -732,9 +732,14 @@ THOUGHT_CHARS = 80
 SEGMENT_GAP_MS = 30 * MIN_MS
 
 _BLAND_ACK_RE = re.compile(
-    r"^(?:嗯+|哦+|噢+|啊+|好+|好的|行|对|是的|可以|还行|ok|okay|哈+)[。.!！~～…,，\s]*$",
+    r"^(?:嗯+|哦+|噢+|啊+|好+|好的|行吧?|对|是的|可以|还行|ok|okay|哈+)[。.!！~～…,，\s]*$",
     re.I,
 )
+
+
+def is_plain_acknowledgement(text: str) -> bool:
+    """The mood appraiser sees just one exchange, too little to infer a snub."""
+    return bool(_BLAND_ACK_RE.fullmatch(text.strip()))
 
 
 @dataclass(frozen=True)
@@ -768,7 +773,7 @@ def should_generate_thought(
     skipping only 1-word bland acknowledgements (Alice inner.ts parity).
     """
     cleaned = str(user_text or "").strip()
-    if len(cleaned) < 2 or _BLAND_ACK_RE.fullmatch(cleaned):
+    if len(cleaned) < 2 or is_plain_acknowledgement(cleaned):
         return False
     if not str(reply_text or "").strip():
         return False
@@ -1120,7 +1125,9 @@ _EXPLICIT_HUSH_RE = re.compile(
     _LEAD + r"(?:少说(?:点|两句)|别插话|话(?:真|太|好)?多|(?:怪|有点|真够?|好|太)?(?:烦人|吵|烦)(?:死了|的)?$)"
 )
 _CLAUSE_RE = re.compile(r"[，。！!？?；;、\s]+")
-_EXPLICIT_ALOOF_RE = re.compile(r"^(?:行了随便吧?|随便你?|哦+|嗯+|行吧|懒得理你|算了不聊了)[。.!！~～\s]*$")
+# “嗯” can accept an offer or ask for quiet. Neither a short answer nor
+# agreement (“行吧”) on its own is evidence of rejection.
+_EXPLICIT_ALOOF_RE = re.compile(r"^(?:行了随便吧?|懒得理你|算了不聊了)[。.!！~～\s]*$")
 # “我爸有病住院了” and “垃圾桶在哪” are not insults; “傻瓜” is mostly fond.
 _INSULT = r"(?:蠢|笨死|傻[逼子]|垃圾(?![桶分袋车站])|废物(?!利用)|智障|有病(?![历人房毒情])|神经病)"
 _EXPLICIT_HOSTILE_RE = re.compile(

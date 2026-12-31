@@ -963,6 +963,9 @@ class HarborRuntime:
         auto_expression_enabled: bool = False,
         expression_threshold: float = 0.55,
         ambient_enabled: bool = False,
+        director_factory=None,
+        text_writer_factory=None,
+        mind_factory=None,
         inner_life_enabled: bool = False,
         inner_life_summarizer=None,
         inner_life_alice_chat=None,
@@ -1399,6 +1402,17 @@ class HarborRuntime:
                 close_seconds=inner_life_close_seconds, keep_days=inner_life_keep_days)
             for client in self.realtime.values():
                 client.inner_life = self.inner_life
+        if text_writer_factory is not None:
+            for client in self.realtime.values():
+                client.text_writer = text_writer_factory()
+        if mind_factory is not None:
+            if self.memory is not None:
+                self.memory.scoped = True
+            for client in self.realtime.values():
+                client.mind = mind_factory(client)
+        if director_factory is not None:
+            for client in self.realtime.values():
+                client.director = director_factory(client)
         # Exhibition knowledge cards (0ms local BM25) + bounded dual-speed background web lookup.
         self.lookup = None
         if lookup_enabled:
@@ -2204,6 +2218,12 @@ class HarborRuntime:
                 await self.motions.close()
             for realtime in self.realtime.values():
                 await realtime.stop()
+                if realtime.director:
+                    await realtime.director.close()
+                if realtime.text_writer:
+                    await realtime.text_writer.close()
+                if realtime.mind:
+                    await realtime.mind.close()
             if self.voices is not None:
                 await self.voices.close()
             for task in tuple(self.voice_tasks):
@@ -2609,10 +2629,10 @@ class HarborRuntime:
             self.realtime[robot_id].start()
         return self.robots[robot_id].snapshot.to_dict()
 
-    async def realtime_text(self, robot_id: str, text: str):
+    async def realtime_text(self, robot_id: str, text: str, *, writer=None):
         if robot_id not in self.realtime:
             raise RobotUnavailableError("Realtime is not configured; set DASHSCOPE_API_KEY")
-        return await self.realtime[robot_id].submit_text(text)
+        return await self.realtime[robot_id].submit_text(text, writer=writer)
 
     def viewed_text_turn(self, robot_id: str, turn_id: str, identity: dict):
         if robot_id not in self.realtime:

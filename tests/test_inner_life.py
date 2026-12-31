@@ -454,6 +454,8 @@ def test_touch_and_conversation_reach_the_session_instructions(tmp_path):
                            realtime_key="fake", realtime_socket_factory=EchoSocket,
                            decision_client=decision, addressee_enabled=True,
                            inner_life_enabled=True)
+        # A calm Annie still reports fatigue at night. Exercise the daytime baseline.
+        rt.inner_life.clock = lambda: MORNING
         client = await ready(rt)
         try:
             sent = [p["session"]["instructions"] for p in client.socket.outbound

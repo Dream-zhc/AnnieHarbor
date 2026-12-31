@@ -12,12 +12,13 @@ from websockets.protocol import State
 from annie_adapters.net import cloud_proxy, room_connect
 
 MODEL = "qwen-audio-3.1-tts-plus"
-# One wire protocol for all four. A cloned voice only works with the model it
+# One wire protocol for all five. A cloned voice only works with the model it
 # was cloned for, whose name begins its ID; system voices take the configured one.
-MODELS = ("qwen-audio-3.1-tts-plus", "qwen-audio-3.1-tts-flash",
+MODELS = ("qwen-audio-4-tts", "qwen-audio-3.1-tts-plus", "qwen-audio-3.1-tts-flash",
           "qwen-audio-3.0-tts-plus", "qwen-audio-3.0-tts-flash")
 # The service defaults to volume 50; above 48 cloned voices hard-clip on loud lines
-# (11-05 measurement, 3.0-flash and 3.1-plus clones alike), while 48 stays clean.
+# (11-05 measurement, 3.0-flash and 3.1-plus clones alike; 12-31 verified 4-tts clones
+# also clip at 50 and stay clean at 48), while 48 stays clean.
 MAX_VOLUME = 48
 DEFAULT_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
 # With no instruction a Chinese sentence sometimes came back as a bare “啊”/“哦” or only
@@ -69,8 +70,10 @@ def command(action: str, task_id: str, *, text: str = "", voice: str = "", sampl
     if style is not None:
         controls = {"instruction": style.instruction, "rate": style.rate,
                     "pitch": style.pitch, "volume": style.volume}
-    if action == "run-task" and not controls["instruction"] and (
-            style is None or style.language in {"zh", "yue"}):
+    resolved_model = (voice_model(voice, MODEL if model is None else validate_model(model))
+                      if action == "run-task" else None)
+    if (action == "run-task" and resolved_model != "qwen-audio-4-tts"
+            and not controls["instruction"] and (style is None or style.language in {"zh", "yue"})):
         controls["instruction"] = NEUTRAL_INSTRUCTION
     if controls["instruction"] is not None:
         validate_instruction(controls["instruction"])
@@ -84,7 +87,7 @@ def command(action: str, task_id: str, *, text: str = "", voice: str = "", sampl
         controls["volume"] = MAX_VOLUME if volume is None else min(volume, MAX_VOLUME)
         payload = {
             "task_group": "audio", "task": "tts", "function": "SpeechSynthesizer",
-            "model": voice_model(voice, MODEL if model is None else validate_model(model)),
+            "model": resolved_model,
             "parameters": {
                 "text_type": "PlainText", "voice": voice, "format": "pcm",
                 "sample_rate": sample_rate, "enable_ssml": one_shot,

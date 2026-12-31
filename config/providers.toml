@@ -7,6 +7,18 @@ api_key_env = "DASHSCOPE_API_KEY"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 chat_completions_url = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 
+# 只供对话盲评和显式开启的异步思考对照，不替换 Realtime 或语音链。
+[llm.dialogue_lab]
+baseline = "deepseek-v4.1-flash-1214"
+challenger = "qwen4-max"
+judge = "kimi-k3.1-pro"
+# 独立文字入口最多等待本地记忆的时间。前台从不等待后台模型。
+recall_budget_ms = 60
+quick_seconds = 5
+reflect_idle_seconds = 15
+reflect_seconds = 12
+cue_ttl_seconds = 90
+
 # Realtime 主脑（ASR/smart_turn/对话/Function Calling）。ANNIE_REALTIME_MODEL 可临时覆盖。
 # 只允许同一 wire 协议族：qwen-audio-3.0-realtime-flash / 3.0-realtime-plus / 3.1-realtime-flash / 3.1-realtime-plus。
 # 2026-10-13 实测 3.1-plus：语音首响与 3.0-flash 持平，上下文与工具使用更好；证据见 docs/开发记录/2026-10-13/。

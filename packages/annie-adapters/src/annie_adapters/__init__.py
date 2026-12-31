@@ -688,6 +688,9 @@ class RuntimeStore:
                 db.execute("ALTER TABLE conversation_turns ADD COLUMN input_mode TEXT NOT NULL DEFAULT 'unknown'")
             if "external_prompt" not in turn_columns:
                 db.execute("ALTER TABLE conversation_turns ADD COLUMN external_prompt TEXT")
+            if "memory_owner" not in turn_columns:
+                # NULL is legacy. Only completed, attributed turns can be recalled in the lab.
+                db.execute("ALTER TABLE conversation_turns ADD COLUMN memory_owner TEXT")
             if "persona_style" not in turn_columns:
                 # Earlier turns cannot be proved in one style: they carry no label.
                 db.execute("ALTER TABLE conversation_turns ADD COLUMN persona_style TEXT")
@@ -1050,8 +1053,8 @@ class RuntimeStore:
                 """INSERT INTO conversation_turns
                 (turn_id,robot_id,room_id,chat_id,persona_id,persona_revision,
                 session_epoch,generation,user_text,turn_source,input_mode,external_prompt,
-                status,created_ms,updated_ms,persona_style)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                status,created_ms,updated_ms,persona_style,memory_owner)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     turn["turn_id"],
                     turn["robot_id"],
@@ -1069,6 +1072,7 @@ class RuntimeStore:
                     turn["created_ms"],
                     turn["updated_ms"],
                     turn.get("persona_style"),
+                    "pending" if turn.get("private_memory") else None,
                 ),
             )
 
@@ -1084,11 +1088,16 @@ class RuntimeStore:
         cancelled: bool = False,
         cancel_source: str | None = None,
         updated_ms: int,
+        memory_owner: str | None = None,
     ):
+        if status != "completed" or interrupted or cancelled:
+            memory_owner = None
         with self.connect() as db:
             db.execute(
                 """UPDATE conversation_turns SET
                 status=?,
+                memory_owner=CASE WHEN memory_owner='pending' THEN COALESCE(?, 'unattributed')
+                                  ELSE COALESCE(memory_owner, ?) END,
                 assistant_planned_text=COALESCE(?,assistant_planned_text),
                 assistant_generated_text=COALESCE(?,assistant_generated_text),
                 interrupted=?,
@@ -1098,6 +1107,7 @@ class RuntimeStore:
                 WHERE robot_id=? AND turn_id=?""",
                 (
                     status,
+                    memory_owner, memory_owner,
                     planned_text,
                     generated_text,
                     int(interrupted),
@@ -1108,6 +1118,11 @@ class RuntimeStore:
                     turn_id,
                 ),
             )
+
+    def clear_mind_owner(self, robot_id, owner):
+        with self.connect() as db:
+            db.execute("UPDATE conversation_turns SET memory_owner='forgotten' WHERE robot_id=? AND memory_owner=?",
+                       (robot_id, owner))
 
     def set_conversation_turn_user_text(self, robot_id: str, turn_id: str, text: str, updated_ms: int):
         """Backfill ASR final text when it arrives after response text begins."""
@@ -1264,6 +1279,7 @@ class RuntimeStore:
                         ('stable_asr_prefix','valid_smart_turn','meaningful_ambient'))
                   )
                   AND turn_source='user' AND TRIM(user_text) <> ''
+                  AND memory_owner IS NULL
                 ORDER BY id DESC LIMIT ?""",
                 (robot_id, chat_id, persona_id, limit),
             ).fetchall()
@@ -1280,6 +1296,16 @@ class RuntimeStore:
 
     def delete_conversation(self, robot_id: str, chat_id: str, persona_id: str):
         with self.connect() as db:
+            # Long-term rows outlive the Chat. Do not let a missing source turn
+            # turn a once-attributed record into a global legacy fact.
+            db.execute(
+                """UPDATE long_term_memories SET fact_key='mind_' || id
+                   WHERE robot_id=? AND (kind='semantic' OR persona_id=?) AND fact_key NOT GLOB 'mind_*'
+                     AND source_turn_id IN (
+                       SELECT turn_id FROM conversation_turns
+                       WHERE robot_id=? AND chat_id=? AND persona_id=? AND memory_owner IS NOT NULL
+                     )""", (robot_id, persona_id, robot_id, chat_id, persona_id),
+            )
             deleted_turns = db.execute(
                 "DELETE FROM conversation_turns WHERE robot_id=? AND chat_id=? AND persona_id=?",
                 (robot_id, chat_id, persona_id),
@@ -1328,7 +1354,7 @@ class RuntimeStore:
             ).fetchone() is None:
                 return None  # Deleted Chat cannot be recreated by an old extraction.
             row = db.execute(
-                """SELECT id,version,status,source_created_ms FROM chat_memories
+                """SELECT id,version,status,source_created_ms,source_turn_id FROM chat_memories
                 WHERE robot_id=? AND persona_id=? AND chat_id=? AND fact_key=?""",
                 (robot_id, persona_id, chat_id, key),
             ).fetchone()
@@ -1337,6 +1363,11 @@ class RuntimeStore:
                 return None
             if row is not None and source_turn_id is None:
                 raise ValueError("chat memory key exists; use the correction endpoint")
+            if row is not None and db.execute(
+                """SELECT 1 FROM conversation_turns WHERE robot_id=? AND turn_id IN (?,?)
+                   AND memory_owner IS NOT NULL""", (robot_id, row["source_turn_id"], source_turn_id)
+            ).fetchone():
+                return None  # Only versioned correction may edit an attributed fact.
             ident, version = (row["id"], row["version"] + 1) if row else (uuid4().hex, 1)
             db.execute(
                 """INSERT INTO chat_memories

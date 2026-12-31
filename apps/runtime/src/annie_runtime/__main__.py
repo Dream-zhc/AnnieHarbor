@@ -18,6 +18,7 @@ from urllib.request import ProxyHandler, build_opener
 
 import uvicorn
 from annie_adapters import load_robots, load_room_server, resolve_database
+from annie_brain.dialogue_voice import imported_voice
 from annie_brain.persona import load_personas
 from annie_web import create_app
 
@@ -218,6 +219,118 @@ def d3_options(decision: dict, environ) -> dict:
     }
 
 
+def director_mode(environ):
+    mode = environ.get("ANNIE_REALTIME_DIRECTOR", "off")
+    if mode not in ("off", "solo", "quick", "deep"):
+        raise ValueError("ANNIE_REALTIME_DIRECTOR 只支持 off、solo、quick 或 deep")
+    return mode
+
+
+def director_factory(llm, environ):
+    mode = director_mode(environ)
+    if mode == "off":
+        return None
+    from annie_adapters.mind_background import MindBackground
+
+    from annie_runtime.voice_director import PROMPTS, VoiceDirector
+
+    style = environ.get("ANNIE_DIRECTOR_STYLE", "classic")
+    if style not in PROMPTS:
+        raise ValueError("ANNIE_DIRECTOR_STYLE 只支持 " + "、".join(PROMPTS))
+    if mode == "solo":
+        return lambda client: VoiceDirector(client, mode, style=style)
+    key = environ.get("DASHSCOPE_API_KEY")
+    if not key:
+        raise ValueError("ANNIE_REALTIME_DIRECTOR quick/deep 需要 DASHSCOPE_API_KEY")
+    models = llm["dialogue_lab"]
+    timeout = models["reflect_seconds" if mode == "deep" else "quick_seconds"]
+
+    def build(client):
+        worker = MindBackground(llm["chat_completions_url"], key, models["challenger"])
+        return VoiceDirector(client, mode, worker, timeout=timeout, style=style)
+
+    return build
+
+
+def dialogue_profiles(root: Path, environ) -> dict:
+    profiles = load_personas(root / "config/personas.toml")
+    experiment = director_mode(environ) != "off" or environ.get("ANNIE_ASYNC_MIND") == "1"
+    mode = "1" if experiment else environ.get("ANNIE_DIALOGUE_LAB", "0")
+    keyboard = environ.get("ANNIE_TEXT_CHAT") == "qwen4"
+    if mode in ("0", "") and not keyboard:
+        return profiles
+    if mode == "mai":
+        for profile in profiles.values():
+            profile["mai_context"] = True
+    elif mode not in ("0", "", "1"):
+        raise ValueError("ANNIE_DIALOGUE_LAB 只支持 0、mai 或 1")
+    if mode == "1":
+        with (root / "config/dialogue_lab.toml").open("rb") as file:
+            voices = tomllib.load(file)["voices"]
+        for style_id, profile in profiles.items():
+            profile["dialogue_voice"] = voices.get(style_id) or imported_voice(profile)
+    if path := environ.get("ANNIE_MAIPROMPT_FILE", "").strip():
+        from annie_brain.maiprompt import load_imported_persona
+
+        style_id, profile = load_imported_persona(root / Path(path).expanduser())
+        label = profile["label"]
+        if style_id in profiles or any(
+            label in p["label"] or p["label"] in label for p in profiles.values()
+        ):
+            raise ValueError("导入性格与现有性格重名，请用 --label 另取名字")
+        profiles[style_id] = dict(profile, dialogue_voice=imported_voice(profile))
+    return profiles
+
+
+def text_writer_factory(llm, environ):
+    """Optional writer for the workbench. Shares active persona, memory and public chat."""
+    mode = environ.get("ANNIE_TEXT_CHAT", "realtime")
+    if mode == "realtime":
+        return None
+    if mode != "qwen4":
+        raise ValueError("ANNIE_TEXT_CHAT 只支持 realtime 或 qwen4")
+    key = environ.get("DASHSCOPE_API_KEY")
+    if not key:
+        raise ValueError("ANNIE_TEXT_CHAT=qwen4 需要 DASHSCOPE_API_KEY")
+    model = (environ.get("ANNIE_TEXT_MODEL") or "").strip() or llm["dialogue_lab"]["challenger"]
+    from annie_adapters.mind_reply import MindReply
+
+    return lambda: MindReply(llm["chat_completions_url"], key, model)
+
+
+def mind_factory(llm, environ):
+    """Explicit lab only. No foreground HTTP work for Room audio or external events."""
+    if environ.get("ANNIE_ASYNC_MIND") != "1":
+        return None
+    from annie_adapters.mind_background import MindBackground
+    from annie_adapters.mind_reply import MindReply
+
+    from annie_runtime.async_mind import AsyncMind
+
+    key = environ.get("DASHSCOPE_API_KEY")
+    if not key:
+        raise ValueError("ANNIE_ASYNC_MIND 需要 DASHSCOPE_API_KEY")
+    models = llm["dialogue_lab"]
+    choice = environ.get("ANNIE_MIND_TEXT", "deepseek")
+    if choice not in ("deepseek", "qwen4"):
+        raise ValueError("ANNIE_MIND_TEXT 只支持 deepseek 或 qwen4")
+    evidence = choice == "qwen4"
+    writer_model = models["challenger" if evidence else "baseline"]
+    url = llm["chat_completions_url"]
+    background = environ.get("ANNIE_MIND_BACKGROUND", "both")
+    if background not in ("off", "quick", "both"):
+        raise ValueError("ANNIE_MIND_BACKGROUND 只支持 off、quick 或 both")
+
+    def build(client):
+        worker = None if background == "off" else MindBackground(url, key, models["challenger"])
+        return AsyncMind(client, MindReply(url, key, writer_model), worker, evidence=evidence,
+                         idle_seconds=models["reflect_idle_seconds"] if background == "both" else 0,
+                         quick_timeout=models["quick_seconds"], deep_timeout=models["reflect_seconds"],
+                         recall_ms=models["recall_budget_ms"], cue_ttl=models["cue_ttl_seconds"])
+
+    return build
+
+
 def inner_life_options(inner_life: dict, llm: dict, environ) -> dict:
     """HarborRuntime kwargs for her mood and day: runtime_defaults [inner_life] and .env.
 
@@ -236,8 +349,12 @@ def inner_life_options(inner_life: dict, llm: dict, environ) -> dict:
         summarizer = DiarySummarizer(
             environ["DASHSCOPE_API_KEY"], model=diary.get("model", "qwen3.8-flash"),
             base_url=llm["base_url"], timeout_ms=int(diary.get("timeout_ms", 8000)))
+        model = main_llm.get("model", "qwen3.8-flash")
+        if (environ.get("ANNIE_DIALOGUE_LAB") in ("mai", "1")
+                and environ.get("ANNIE_LAB_QWEN4") == "1"):
+            model = llm["dialogue_lab"]["challenger"]
         alice_chat = DiarySummarizer(
-            environ["DASHSCOPE_API_KEY"], model=main_llm.get("model", "qwen3.8-flash"),
+            environ["DASHSCOPE_API_KEY"], model=model,
             base_url=llm["base_url"], timeout_ms=5000)
     return {
         "inner_life_enabled": enabled,
@@ -445,7 +562,10 @@ def main():
             "ANNIE_REALTIME_RESTORE_CHAR_BUDGET",
             runtime_defaults["conversation"].get("realtime_restore_char_budget", 3000),
         )),
-        persona_profiles=load_personas(root / "config/personas.toml"),
+        persona_profiles=dialogue_profiles(root, os.environ),
+        director_factory=director_factory(provider_defaults["llm"], os.environ),
+        text_writer_factory=text_writer_factory(provider_defaults["llm"], os.environ),
+        mind_factory=mind_factory(provider_defaults["llm"], os.environ),
         realtime_key=os.environ.get("DASHSCOPE_API_KEY") or None,
         wake_detector=wake_detector,
         wake_wait_ms=int(runtime_defaults["duplex"]["wake_wait_ms"]),
@@ -482,11 +602,11 @@ def main():
             "1" if runtime_defaults.get("voice_mimic", {}).get("enabled", False) else "0") == "1",
         tts_mixed_mode_enabled=os.environ.get("ANNIE_TTS_MIXED_MODE_ENABLED", "0") == "1",
         tts_voice=(
-            provider_defaults["tts"]["qwen_audio"]["voice"]
+            os.environ.get("ANNIE_TTS_VOICE") or provider_defaults["tts"]["qwen_audio"]["voice"]
             if os.environ.get("ANNIE_TTS_ENABLED") == "1" else None
         ),
         tts_model=(
-            provider_defaults["tts"]["qwen_audio"].get("model")
+            os.environ.get("ANNIE_TTS_MODEL") or provider_defaults["tts"]["qwen_audio"].get("model")
             if os.environ.get("ANNIE_TTS_ENABLED") == "1" else None
         ),
         tts_url=os.environ.get("ANNIE_TTS_URL") or None,

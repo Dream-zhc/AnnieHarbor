@@ -73,6 +73,19 @@ COLUMNS = ("id,robot_id,persona_id,kind,fact_key,text,source_turn_id,source_crea
            "version,status,updated_ms,index_state,importance,hits,hit_days,last_hit_ms,"
            "superseded_by,origin")
 
+# The ledger owns attribution, including the 'forgotten' marker. The reserved
+# prefix keeps a private fact out of legacy recall even after deleting its Chat.
+_LEGACY_FACT = """m.fact_key NOT GLOB 'mind_*' AND NOT EXISTS (
+    SELECT 1 FROM conversation_turns t
+    WHERE t.turn_id=m.source_turn_id AND t.memory_owner IS NOT NULL)"""
+_OWNED_TURN = """t.robot_id=:robot AND t.persona_id=:persona AND t.chat_id=:chat
+    AND t.memory_owner=:owner AND t.turn_source='user' AND t.status='completed'
+    AND t.cancelled=0 AND t.interrupted=0 AND trim(t.user_text)<>''"""
+_OWNED_FACT = f"""EXISTS (SELECT 1 FROM conversation_turns t
+    WHERE t.turn_id=m.source_turn_id AND {_OWNED_TURN})"""
+_LONG_SCOPE = "m.robot_id=:robot AND (m.kind='semantic' OR m.persona_id=:persona)"
+_CHAT_SCOPE = "m.robot_id=:robot AND m.persona_id=:persona AND m.chat_id=:chat"
+
 _EMPTY_FACT_KEY = re.compile(
     r"^(?:no[-_]?extractable(?:[-_]?content)?|no[-_]?memory|no[-_]?fact|"
     r"no[-_]?extraction|empty[-_]?memory|none|null|placeholder|no[-_]?durable[-_]?fact)$", re.I,
@@ -182,7 +195,8 @@ def ground_fondness(ops, said):
 
 
 def is_conversation_episode(row):
-    return row["kind"] == "episodes" and row["fact_key"].startswith(CONVERSATION_KEY + "_")
+    return (row["kind"] == "episodes"
+            and row["fact_key"].removeprefix("mind_").startswith(CONVERSATION_KEY + "_"))
 
 
 def ground_said(ops, user_lines, *, require_all=False):
@@ -237,22 +251,44 @@ def ready_batch(rows, now, idle_ms, max_turns):
     return rows, rows[-1]["id"]
 
 
-def conversations(rows):
+def _valid_owner(owner):
+    return owner == "text" or (isinstance(owner, str) and owner.startswith("person:")
+                               and bool(owner[7:].strip()))
+
+
+def _matches_mode(owner, scoped):
+    return _valid_owner(owner) if scoped else owner is None
+
+
+def conversations(rows, *, scoped=False):
     """[(persona, chat, turns, last user row)]; turns are (created_ms, user_text, reply)."""
     groups = {}
     for row in rows:
         if row["status"] == "running":
             continue
+        owner = row.get("memory_owner")
+        if not _matches_mode(owner, scoped):
+            continue
+        if scoped and (row["status"] != "completed" or not _said(row) or row.get("interrupted")
+                       or row.get("cancelled")):
+            continue
         user = row["user_text"].strip() if _said(row) else ""
         reply = (row.get("assistant_spoken_text") or row.get("assistant_generated_text") or "").strip()
         if not user and not reply:
             continue
-        group = groups.setdefault((row["persona_id"], row["chat_id"]), {"turns": [], "source": None})
+        if scoped and row.get("input_mode") == "audio":
+            reply = (row.get("assistant_spoken_text") or "").strip()
+        key = (row["persona_id"], row["chat_id"], owner)
+        group = groups.setdefault(key, {"turns": [], "source": None, "quote_turns": []})
         group["turns"].append((row["created_ms"], user, reply))
         if user:
-            group["source"] = row
+            if scoped:
+                group["quote_turns"].append(row["turn_id"])
+                group["source"] = {**row, "quote_turns": group["quote_turns"][-DIALOGUE_LIMIT:]}
+            else:
+                group["source"] = row
     return [(persona, chat, group["turns"][-DIALOGUE_LIMIT:], group["source"])
-            for (persona, chat), group in groups.items() if group["source"] is not None]
+            for (persona, chat, _owner), group in groups.items() if group["source"] is not None]
 
 
 def _public(row, now):
@@ -287,6 +323,7 @@ class MemoryService:
         self._changed_ms = {}
         self._locks = {robot: asyncio.Lock() for robot in self.robot_ids}
         self._indexes = {}
+        self.scoped = False
         self._generations = dict.fromkeys(self.robot_ids, 0)
 
     def _changed(self, robot):
@@ -334,10 +371,33 @@ class MemoryService:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    @staticmethod
+    def _facts(db, scope, *, local=False, applying=False):
+        """The same boundary for prompts, similarity, edits and tombstones.
+
+        Only the workbench's explicit management lists bypass this filter.
+        """
+        if local:
+            where = _CHAT_SCOPE + " AND (expires_at_ms IS NULL OR expires_at_ms>:now)"
+            query = f"SELECT m.*, 'chat' AS kind FROM chat_memories m WHERE {where}"
+        else:
+            query = f"SELECT {COLUMNS} FROM long_term_memories m WHERE {_LONG_SCOPE}"
+        query += " AND " + (_LEGACY_FACT if scope["owner"] is None else _OWNED_FACT)
+        if applying and not local:
+            query += " AND m.status IN ('active','deleted')"
+        else:
+            query += " AND m.status='active' ORDER BY m.updated_ms DESC LIMIT :lim"
+        rows = db.execute(query, {**scope, "now": now_ms(), "lim": INDEX_LIMIT})
+        return [dict(row) for row in rows if applying or not is_meta_memory(row["fact_key"], row["text"])]
+
+    def _legacy_rows(self, robot, persona, chat=None):
+        with self._connect() as db:
+            scope = dict(robot=robot, persona=persona, chat=chat, owner=None)
+            return self._facts(db, scope, local=chat is not None)
+
     def _build_index(self, robot, persona):
         now = now_ms()
-        rows = [row for row in self._rows(robot, persona, ("active",))
-                if not is_meta_memory(row["fact_key"], row["text"])]
+        rows = self._legacy_rows(robot, persona)
         live = [row for row in rows if not faded(row, now)]
         return {"built_ms": now, "live_rows": live,
                 "full": MemoryIndex(rows), "live": MemoryIndex(live)}
@@ -345,14 +405,17 @@ class MemoryService:
     async def _index(self, robot, persona):
         """BM25 over the active facts; `live` leaves out the faded ones."""
         key = (robot, persona)
-        cached = self._indexes.get(key)
-        if cached is not None and now_ms() - cached["built_ms"] < INDEX_TTL_MS:
-            return cached
-        generation = self._generations.get(robot, 0)
-        entry = await asyncio.to_thread(self._build_index, robot, persona)
-        if generation == self._generations.get(robot, 0):
-            self._indexes[key] = entry
-        return entry
+        # A concurrent edit invalidates the result for this reader as well as the cache.
+        for _ in range(3):
+            cached = self._indexes.get(key)
+            if cached is not None and now_ms() - cached["built_ms"] < INDEX_TTL_MS:
+                return cached
+            generation = self._generations.get(robot, 0)
+            entry = await asyncio.to_thread(self._build_index, robot, persona)
+            if generation == self._generations.get(robot, 0):
+                self._indexes[key] = entry
+                return entry
+        raise RuntimeError("memory changed repeatedly during index build")
 
     async def list(self, robot, persona, include_deleted=False):
         memory_namespace(robot, persona, "persona")
@@ -407,7 +470,10 @@ class MemoryService:
         """What a Realtime session opens with: this chat's constraints, then the memory summary
         and the facts newer than it, or the weightiest facts while no summary is current."""
         entry = await self._index(robot, persona)
-        chats = await self.chat_list(robot, persona, chat)
+        memory_namespace(robot, persona, "persona")
+        if not isinstance(chat, str) or not chat.strip():
+            raise ValueError("chat_id required")
+        chats = await asyncio.to_thread(self._legacy_rows, robot, persona, chat)
         summary = await self._summary(robot, persona)
         now = now_ms()
         usable, newer = summary_fit(summary, entry["live_rows"])
@@ -416,8 +482,7 @@ class MemoryService:
         paragraph = summary["text"] if usable else ""
         longs = sorted(newer if usable else entry["live_rows"], key=lambda row: -weight(row, now))
         groups = (
-            ("这次聊天", [row for row in chats
-                       if not is_meta_memory(row["fact_key"], row["text"])][:BOOTSTRAP_CHAT_FACTS]),
+            ("这次聊天", chats[:BOOTSTRAP_CHAT_FACTS]),
             ("", longs[:BOOTSTRAP_LONG_FACTS]),
         )
         used, lines, expiries = len(paragraph.encode("utf-8")), {"这次聊天": [], "": []}, []
@@ -530,14 +595,15 @@ class MemoryService:
                       "score": round(hit["score"], 2), "why": hit["why"]} for hit in hits],
         })
 
-    def _mark_hits(self, robot, ids, now):
+    def _mark_hits(self, robot, versions, now):
         today = (now + BEIJING_OFFSET_MS) // DAY_MS
         with self._connect() as db:
             db.executemany(
                 """UPDATE long_term_memories SET hits=hits+1,
                    hit_days=hit_days+(last_hit_ms IS NULL OR (last_hit_ms+?)/?<?),
-                   last_hit_ms=? WHERE robot_id=? AND id=? AND status='active'""",
-                [(BEIJING_OFFSET_MS, DAY_MS, today, now, robot, ident) for ident in ids],
+                   last_hit_ms=? WHERE robot_id=? AND id=? AND version=? AND status='active'""",
+                [(BEIJING_OFFSET_MS, DAY_MS, today, now, robot, ident, version)
+                 for ident, version in versions],
             )
 
     async def _hit(self, robot, hits, now):
@@ -551,23 +617,90 @@ class MemoryService:
             row["hits"] = (row.get("hits") or 0) + 1
             row["last_hit_ms"] = now
         try:
-            await asyncio.to_thread(self._mark_hits, robot, [hit["row"]["id"] for hit in hits], now)
+            versions = [(hit["row"]["id"], hit["row"]["version"]) for hit in hits]
+            await asyncio.to_thread(self._mark_hits, robot, versions, now)
         except Exception as exc:
             log.warning("memory hit update failed robot=%s: %s", robot, type(exc).__name__)
+
+    @staticmethod
+    def _valid_source(db, scope):
+        return db.execute(
+            f"SELECT 1 FROM conversation_turns t WHERE t.turn_id=:turn AND {_OWNED_TURN}",
+            scope,
+        ).fetchone() is not None
+
+    def _owned_rows(self, robot, persona, chat, owner, turn=None):
+        if not _valid_owner(owner):
+            return []
+        scope = dict(robot=robot, persona=persona, chat=chat, owner=owner)
+        with self._connect() as db:
+            if turn is not None and not self._valid_source(db, {**scope, "turn": turn}):
+                return None
+            return self._facts(db, scope, local=True) + self._facts(db, scope)
+
+    def _current_hits(self, robot, persona, chat, owner, hits):
+        # Ledger unbinding and Chat deletion can commit independently of
+        # MemoryService's generation counter while ranking or counting a hit.
+        scope = dict(robot=robot, persona=persona, chat=chat, owner=owner, now=now_ms())
+        with self._connect() as db:
+            for hit in hits:
+                row = hit["row"]
+                table, where = "long_term_memories", _LONG_SCOPE
+                if row["kind"] == "chat":
+                    table = "chat_memories"
+                    where = _CHAT_SCOPE + " AND (expires_at_ms IS NULL OR expires_at_ms>:now)"
+                if not db.execute(
+                    f"""SELECT 1 FROM {table} m WHERE m.id=:id AND m.version=:version
+                        AND m.status='active' AND {where} AND {_OWNED_FACT}""",
+                    {**scope, "id": row["id"], "version": row["version"]},
+                ).fetchone():
+                    return False
+        return True
+
+    async def scoped_recall(self, robot, persona, chat, owner, query, *, previous="", recent=(), tool=False):
+        from annie_brain.mind_memory import select
+
+        if not _valid_owner(owner) or not isinstance(query, str) or not query.strip():
+            return []
+        generation = self._generations[robot]
+        now = now_ms()
+
+        def search():
+            rows = self._owned_rows(robot, persona, chat, owner)
+            if tool:
+                rows = [row for row in rows if row["kind"] != "chat"]
+            return select(rows, query, now, previous=previous, recent=recent, tool=tool)
+
+        hits = await asyncio.to_thread(search)
+        if generation != self._generations[robot]:
+            return []
+        longs = [hit for hit in hits if hit["row"]["kind"] != "chat"]
+        if longs:
+            await self._hit(robot, longs, now)
+        if hits and not await asyncio.to_thread(self._current_hits, robot, persona, chat, owner, hits):
+            return []
+        if generation != self._generations[robot]:
+            return []
+        self.recall_turns[robot] += 1
+        self._log_recall(robot, persona, query, hits, now, "mind")
+        return hits
 
     async def recall_hint(self, robot, persona, query, previous=""):
         """Old facts the user's words point at, as an instruction block for the next reply."""
         if not isinstance(query, str) or not query.strip():
             return ""
         entry = await self._index(robot, persona)
+        generation = self._generations.get(robot, 0)
         now = now_ms()
         hits = await asyncio.to_thread(recall, entry["live"], query[:300], now,
                                        previous=previous or "")
         if robot in self.recall_turns:
             self.recall_turns[robot] += 1
-        self._log_recall(robot, persona, query, hits, now, "turn")
-        if hits:
+        if hits and generation == self._generations.get(robot, 0):
             await self._hit(robot, hits, now)
+        if generation != self._generations.get(robot, 0):
+            return ""
+        self._log_recall(robot, persona, query, hits, now, "turn")
         return recall_hint(hits, now)
 
     async def recall(self, robot, persona, query):
@@ -576,12 +709,15 @@ class MemoryService:
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 300:
             raise ValueError("invalid memory query")
         entry = await self._index(robot, persona)
+        generation = self._generations.get(robot, 0)
         now = now_ms()
         hits = await asyncio.to_thread(entry["full"].search, query, now, limit=EVIDENCE_LIMIT,
                                        min_score=TOOL_MIN_SCORE)
-        self._log_recall(robot, persona, query, hits, now, "tool")
-        if hits:
+        if hits and generation == self._generations.get(robot, 0):
             await self._hit(robot, hits, now)
+        if generation != self._generations.get(robot, 0):
+            hits = []
+        self._log_recall(robot, persona, query, hits, now, "tool")
         return {"status": "ok", "evidence": [
             {"id": row["id"], "version": row["version"], "kind": row["kind"],
              "fact_key": row["fact_key"], "text": row["text"],
@@ -597,7 +733,8 @@ class MemoryService:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                """SELECT id,version,status,source_created_ms FROM long_term_memories
+                f"""SELECT id,version,status,source_created_ms,({_LEGACY_FACT}) AS legacy
+                   FROM long_term_memories m
                    WHERE robot_id=? AND persona_id=? AND kind=? AND fact_key=?""",
                 (robot, actual_persona, kind, key),
             ).fetchone()
@@ -609,6 +746,13 @@ class MemoryService:
             if row is not None and row["status"] == "deleted":
                 return None
             if row is not None and source_created_ms <= row["source_created_ms"]:
+                return None
+            # A key alone never authorizes taking over another owner's row or
+            # detaching its provenance. Owned corrections use change(id, version).
+            if row is not None and (not row["legacy"] or db.execute(
+                "SELECT 1 FROM conversation_turns WHERE turn_id=? AND memory_owner IS NOT NULL",
+                (source_turn_id,),
+            ).fetchone()):
                 return None
             ident, version = (row["id"], row["version"] + 1) if row else (uuid4().hex, 1)
             db.execute(
@@ -650,13 +794,24 @@ class MemoryService:
                 MANUAL_IMPORTANCE if importance is None else float(importance),
             )
 
-    def _change(self, robot, persona, ident, version, text, source_turn_id):
+    def _change(self, robot, persona, ident, version, text, source_turn_id, owner=None, chat=None):
+        # Workbench edits have no source turn. Realtime must prove ownership
+        # again under the write lock, even if it saw the row a moment ago.
+        where = _LONG_SCOPE
+        if owner is not None or chat is not None:
+            if not self.scoped or not _valid_owner(owner) or not chat:
+                raise KeyError(ident)
+            where += " AND " + _OWNED_FACT
+            source_turn_id = None  # the current turn may still be running or get interrupted
+        elif source_turn_id is not None:
+            if self.scoped:
+                raise KeyError(ident)
+            where += " AND " + _LEGACY_FACT
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                """SELECT version,status FROM long_term_memories
-                   WHERE id=? AND robot_id=? AND (kind='semantic' OR persona_id=?)""",
-                (ident, robot, persona),
+                f"SELECT version,status FROM long_term_memories m WHERE m.id=:id AND {where}",
+                dict(id=ident, robot=robot, persona=persona, chat=chat, owner=owner),
             ).fetchone()
             if row is None:
                 raise KeyError(ident)
@@ -667,7 +822,8 @@ class MemoryService:
             if text:
                 # A fact a person corrected is theirs: consolidation never revises it.
                 db.execute(
-                    """UPDATE long_term_memories SET text=?,version=version+1,source_turn_id=?,
+                    """UPDATE long_term_memories SET text=?,version=version+1,
+                       source_turn_id=COALESCE(?,source_turn_id),
                        source_created_ms=?,updated_ms=?,origin='manual',superseded_by=NULL
                        WHERE id=?""",
                     (text, source_turn_id, now, now, ident),
@@ -680,13 +836,14 @@ class MemoryService:
                 )
         return version + 1
 
-    async def change(self, robot, persona, ident, version, text=None, *, source_turn_id=None):
+    async def change(self, robot, persona, ident, version, text=None, *, source_turn_id=None,
+                     owner=None, chat=None):
         if text is not None and not 1 <= len(text.strip()) <= 300:
             raise ValueError("invalid memory text")
         async with self._locks[robot]:
             next_version = await self._canonical_write(
                 robot, self._change, robot, persona, ident, version,
-                text.strip() if text else None, source_turn_id,
+                text.strip() if text else None, source_turn_id, owner, chat,
             )
         return {"id": ident, "version": next_version,
                 "status": "active" if text else "deleted",
@@ -724,6 +881,8 @@ class MemoryService:
 
     def _insert(self, db, robot, persona, kind, text, importance, source, now, *, prefix="auto"):
         ident = uuid4().hex
+        if self.scoped:
+            prefix = "mind_" + prefix
         row = {"id": ident, "robot_id": robot, "persona_id": "" if kind == "semantic" else persona,
                "kind": kind, "fact_key": f"{prefix}_{ident[:16]}", "text": text,
                "source_turn_id": source["turn_id"], "source_created_ms": source["created_ms"],
@@ -752,6 +911,9 @@ class MemoryService:
                 return "blocked", row
         twin = next((row for row in rows if row is not skip and row["status"] == "active"
                      and alike(row)), None)
+        if (twin is not None and twin["text"] != text
+                and source["created_ms"] < twin["source_created_ms"]):
+            return "blocked", twin
         if twin is not None and (twin["text"] == text or twin["origin"] == "manual"
                                  and similarity(twin["text"], text) >= 0.9):
             twin["importance"] = max(importance_of(twin), importance)
@@ -775,16 +937,31 @@ class MemoryService:
         rows.append(row)
         return "added", row
 
-    def _apply_one(self, db, robot, persona, op, rows, source, now):
+    def _apply_one(self, db, robot, persona, op, rows, source, now, invalidated=()):
         entry = {"op": op["op"], "kind": op["kind"], "text": op["text"],
                  "importance": op["importance"]}
         text = None if op.get("ungrounded") else prepare_consolidated_fact(op["kind"], op["text"])
         if text is None:
             return {**entry, "result": "rejected"}
         entry["text"] = text
-        target = next((row for row in rows if row["id"] == op["target"]
-                       and row["status"] == "active" and row["origin"] != "manual"
-                       and not is_conversation_episode(row)), None)
+        # An add can repeat the old wording even after a correction replaced it entirely.
+        if op["target"] is None and any(
+            old["text"] == text or (not is_conversation_episode(old)
+                                    and similarity(old["text"], text) >= SAME_FACT)
+            for old in invalidated
+        ):
+            return {**entry, "result": "blocked"}
+        target = None
+        if op["target"] is not None:
+            target = next((row for row in rows if row["id"] == op["target"]), None)
+            # Revalidate the exact version shown to the model inside the write transaction.
+            # A lost target must never turn a stale update into an independent new fact.
+            if (target is None or target["status"] != "active"
+                    or target["version"] != op.get("target_version", target["version"])
+                    or source["created_ms"] < target["source_created_ms"]):
+                return {**entry, "result": "blocked", "target": op["target"]}
+            if target["origin"] == "manual" or is_conversation_episode(target):
+                target = None  # Protected evidence can support a separate fact.
         if op["op"] == "update" and target is not None:
             if any(row["status"] == "deleted" and row["text"] and
                    similarity(row["text"], text) >= SAME_FACT for row in rows):
@@ -803,9 +980,9 @@ class MemoryService:
         result, row = self._learn(db, robot, persona, kind, text, op["importance"], rows, source,
                                   now, skip=target,
                                   conversation=bool(op.get("conversation")) and kind == "episodes")
-        if op["op"] != "outdated" or target is None:
+        if op["op"] != "outdated" or target is None or result == "blocked":
             return {**entry, "result": result, "id": row["id"]}
-        newer = None if result == "blocked" else row["id"]
+        newer = row["id"]
         target.update(status="outdated", superseded_by=newer, version=target["version"] + 1,
                       updated_ms=now)
         db.execute(
@@ -815,63 +992,122 @@ class MemoryService:
         )
         return {**entry, "result": "outdated", "id": newer, "target": target["id"]}
 
-    def _apply(self, robot, persona, chat, ops, source):
-        """Write one conversation's ops: [{op, kind, text, importance, result, id, target}]."""
+    def _apply_chat(self, db, scope, op, existing, source, now, blocked):
+        entry = {"op": "add", "kind": "chat", "text": op["text"], "importance": op["importance"]}
+        # Aliases only address long-term facts. A targeted edit cannot create a chat copy.
+        if op["target"] is not None:
+            return {**entry, "result": "blocked", "target": op["target"]}
+        text = None if op.get("ungrounded") else prepare_consolidated_fact("chat", op["text"])
+        if text is None:
+            return {**entry, "result": "rejected"}
+        entry["text"] = text
+        if any(similarity(row["text"], text) >= SAME_FACT for row in blocked):
+            return {**entry, "result": "blocked"}
+        if any(similarity(row["text"], text) >= SAME_FACT for row in existing):
+            return {**entry, "result": "known"}
+        ident = uuid4().hex
+        key = ("mind_auto_" if self.scoped else "auto_") + ident[:16]
+        saved = db.execute(
+            """INSERT INTO chat_memories
+               (id,robot_id,persona_id,chat_id,fact_key,text,source_turn_id,
+                source_created_ms,version,status,updated_ms)
+               SELECT :id,:robot,:persona,:chat,:key,:text,turn_id,:created,1,'active',:now
+               FROM conversation_turns WHERE robot_id=:robot AND persona_id=:persona
+                 AND chat_id=:chat AND turn_id=:turn AND status='completed'""",
+            {**scope, "id": ident, "key": key, "text": text, "created": source["created_ms"], "now": now},
+        ).rowcount
+        if saved:
+            existing.append({"text": text})
+        return {**entry, "result": "added" if saved else "skipped", "id": ident if saved else None}
+
+    @staticmethod
+    def _link_quotes(db, scope, ops, source):
+        """Resolve the quote to the actual turn, not the last turn of the batch."""
+        turn_ids = source.get("quote_turns") or [source["turn_id"]]
+        params = {f"q{i}": turn for i, turn in enumerate(turn_ids)}
+        slots = ", ".join(f":{key}" for key in params)
+        rows = db.execute(
+            f"""SELECT t.turn_id,t.created_ms,t.user_text FROM conversation_turns t
+                WHERE {_OWNED_TURN} AND t.turn_id IN ({slots})
+                ORDER BY t.id DESC""", {**scope, **params},
+        ).fetchall()
+        linked = []
+        for op in ops:
+            match = next((r for r in rows if quoted_in_lines([r["user_text"]], op.get("said"))), None)
+            if match is None:
+                linked.append({**op, "ungrounded": True})
+            else:
+                linked.append({**op, "source": match})
+        return linked
+
+    def _apply(self, robot, persona, chat, ops, source, related=()):
+        """Commit all operations under the same source and version checks."""
+        owner = source.get("memory_owner")
+        if not ops or not _matches_mode(owner, self.scoped):
+            return []
         now = now_ms()
-        results = []
+        scope = dict(robot=robot, persona=persona, chat=chat, owner=owner, turn=source["turn_id"])
         ops = [{**op, "kind": safe_consolidated_scope(op["kind"], op["text"])}
                if op["op"] == "add" else op for op in ops]
-        longs = [op for op in ops if op["kind"] != "chat"]
-        if longs:
-            with self._connect() as db:
-                db.execute("BEGIN IMMEDIATE")
-                rows = [dict(row) for row in db.execute(
-                    f"""SELECT {COLUMNS} FROM long_term_memories
-                        WHERE robot_id=? AND (kind='semantic' OR persona_id=?)
-                        AND status IN ('active','deleted')""",
-                    (robot, persona),
-                )]
-                results = [self._apply_one(db, robot, persona, op, rows, source, now)
-                           for op in longs]
-        existing = None
-        for op in ops:
-            if op["kind"] != "chat":
-                continue
-            entry = {"op": "add", "kind": "chat", "text": op["text"], "importance": op["importance"]}
-            text = None if op.get("ungrounded") else prepare_consolidated_fact("chat", op["text"])
-            if text is None:
-                results.append({**entry, "result": "rejected"})
-                continue
-            if existing is None:
-                existing = self.store.list_chat_memories(robot, persona, chat, False)
-            if any(similarity(row["text"], text) >= SAME_FACT for row in existing):
-                results.append({**entry, "text": text, "result": "known"})
-                continue
-            saved = self.store.put_chat_memory(
-                robot, persona, chat, f"auto_{uuid4().hex[:16]}", text,
-                source["turn_id"], source["created_ms"], None,
-            )
-            if saved is not None:
-                existing.append({"text": text})
-            results.append({**entry, "text": text, "result": "added" if saved else "skipped",
-                            "id": saved[0] if saved else None})
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # A person or Chat can have been forgotten while the model was busy.
+            if self.scoped:
+                if not self._valid_source(db, scope):
+                    return []
+                ops = self._link_quotes(db, scope, ops, source)
+            elif db.execute(
+                "SELECT 1 FROM conversation_turns WHERE turn_id=:turn AND memory_owner IS NOT NULL",
+                scope,
+            ).fetchone():
+                return []
+            longs = [op for op in ops if op["kind"] != "chat"]
+            chats = [op for op in ops if op["kind"] == "chat"]
+            rows = self._facts(db, scope, applying=True)
+            existing = self._facts(db, scope, local=True, applying=True) if chats or self.scoped else []
+            active = {(r["id"], r["version"]) for r in rows if r["status"] == "active"}
+            active.update((r["id"], r["version"]) for r in existing)
+            invalidated = [r for r in related if (r["id"], r["version"]) not in active]
+            results = [self._apply_one(db, robot, persona, op, rows, op.get("source", source),
+                                       now, invalidated) for op in longs]
+            if chats:
+                blocked = invalidated + [r for r in rows if r["status"] == "deleted" and r["text"]]
+                for op in chats:
+                    evidence = op.get("source", source)
+                    origin = {**scope, "turn": evidence["turn_id"]}
+                    results.append(self._apply_chat(db, origin, op, existing, evidence, now, blocked))
         return results
 
     async def _consolidate(self, robot, persona, chat, turns, source):
         started = now_ms()
-        entry = await self._index(robot, persona)
+        owner = source.get("memory_owner")
+        if not _matches_mode(owner, self.scoped):
+            return
+        owned = None
+        if self.scoped:
+            owned = await asyncio.to_thread(self._owned_rows, robot, persona, chat, owner, source["turn_id"])
+            if owned is None:
+                return
+            index = await asyncio.to_thread(MemoryIndex, [r for r in owned if r["kind"] != "chat"])
+        else:
+            index = (await self._index(robot, persona))["full"]
         user_lines = [user for _created, user, _reply in turns if user]
         said = "\n".join(user_lines)
         related = [hit["row"] for hit in await asyncio.to_thread(
-            entry["full"].search, said[-2000:], started,
+            index.search, said[-2000:], started,
             limit=RELATED_LIMIT, min_score=RELATED_MIN_SCORE,
         )]
-        system, user, aliases = consolidate_request(turns, related, started)
+        system, user, aliases = consolidate_request(turns, related, started, scoped=self.scoped)
+        versions = {row["id"]: row["version"] for row in related}
         reply = await self.chat.complete(system, user, max_tokens=CONSOLIDATE_TOKENS)
-        ops = ground_said(ground_fondness(parse_ops(reply, aliases), said), user_lines)
+        ops = ground_said(ground_fondness(parse_ops(reply, aliases), said), user_lines,
+                          require_all=self.scoped)
+        for op in ops:
+            if op["target"] is not None:
+                op["target_version"] = versions[op["target"]]
         async with self._locks[robot]:
             results = await self._canonical_write(
-                robot, self._apply, robot, persona, chat, ops, source,
+                robot, self._apply, robot, persona, chat, ops, source, owned if owned is not None else related,
                 changed=lambda items: any(item["result"] in CHANGES for item in items),
             )
         self.consolidations[robot].appendleft({
@@ -896,7 +1132,8 @@ class MemoryService:
                 return []
             rows = db.execute(
                 """SELECT id,turn_id,chat_id,persona_id,user_text,assistant_generated_text,
-                   assistant_spoken_text,turn_source,status,created_ms,updated_ms
+                   assistant_spoken_text,turn_source,status,created_ms,updated_ms,memory_owner,input_mode,
+                   interrupted,cancelled
                    FROM conversation_turns WHERE robot_id=? AND id>? ORDER BY id LIMIT ?""",
                 (robot, progress["turn_row_id"], PENDING_LIMIT),
             ).fetchall()
@@ -927,7 +1164,7 @@ class MemoryService:
                     await asyncio.sleep(POLL_SECONDS)
                     continue
                 chosen, last_id = batch
-                for persona, chat, turns, source in conversations(chosen):
+                for persona, chat, turns, source in conversations(chosen, scoped=self.scoped):
                     await self._consolidate(robot, persona, chat, turns, source)
                 await asyncio.to_thread(self._advance, robot, last_id)
                 failures = 0

@@ -3378,7 +3378,7 @@ details summary::-webkit-details-marker {
 
 .jump-latest {
   position: absolute;
-  bottom: 140px;
+  bottom: calc(100% + 6px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 10;
@@ -3619,6 +3619,7 @@ details summary::-webkit-details-marker {
 
 /* Composer Bar - Integrated Command Dock */
 .composer {
+  position: relative;
   flex: 0 0 auto;
   padding: 8px 16px 12px;
   border-top: 1px solid var(--border-card);
@@ -3669,6 +3670,17 @@ details summary::-webkit-details-marker {
 }
 .composer textarea::placeholder {
   color: #64748b;
+}
+.composer-writer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--text-sub);
+  font-size: 12px;
+}
+.composer-writer span {
+  flex: 1 1 220px;
 }
 .composer-actions {
   display: flex;
@@ -5216,39 +5228,56 @@ pre {
 
 /* Responsive Rules */
 @media (max-width: 1024px) {
-  .cockpit-layout {
-    grid-template-columns: minmax(0, 1fr);
-    overflow-y: auto;
+  .cockpit-topbar {
+    flex: none;
+    height: auto;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 12px;
   }
+  .cockpit-brand { min-width: 0; }
+  .top-robot-switch { margin: 0 0 0 auto; flex-wrap: wrap; }
+  .topbar-right {
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .room-observations { flex-wrap: wrap; padding: 4px 8px; }
   .cockpit-workspace {
     height: auto;
-    min-height: calc(100dvh - 48px);
+    max-height: none;
+  }
+  /* One full conversation first. The status panels follow in the same scroll area. */
+  .cockpit-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(100%, max-content);
+    grid-auto-rows: max-content;
+    overflow-y: auto;
   }
   .cockpit-stage {
-    min-height: 480px;
+    grid-row: 1;
+    height: auto;
+    max-height: none;
   }
   .cockpit-hud {
+    height: auto;
     overflow-y: visible;
   }
+  .stage-header { flex-wrap: wrap; gap: 6px; }
+  .stage-header-tools { justify-content: flex-start; }
+  /* Keep long history inside its own scroller without squeezing out the composer. */
+  .messages { contain: size; min-height: 140px; }
 }
 @media (max-width: 640px) {
-  .cockpit-topbar {
-    padding: 6px 12px;
-    min-height: auto;
-    flex-wrap: wrap;
-  }
-  .cockpit-brand strong {
-    font-size: 12px;
-  }
-  .top-robot-switch {
-    order: 3;
-    width: 100%;
-    justify-content: flex-start;
-    padding-top: 3px;
-  }
-  .cockpit-workspace {
-    padding: 6px;
-  }
+  .cockpit-brand strong { font-size: 12px; }
+  .topbar-right .action-pill { padding: 4px 8px; }
+  .cockpit-workspace { padding: 6px; }
+  .stage-header, .composer { padding: 8px; }
+  .stage-header-left { gap: 5px; }
+  .stage-status-cluster, .persona-live-switch { flex-wrap: wrap; }
+  .messages { padding: 10px 12px; }
+  .composer-writer span { flex-basis: 160px; }
   .live-cockpit-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-auto-flow: row dense;

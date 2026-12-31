@@ -34,6 +34,14 @@ _SAY = (
 )
 
 
+def sensor_prompt_parts(text: str) -> tuple[str, str] | None:
+    """Separate an admitted event's physical fact and repeat policy from its default wording."""
+    fact, marker, invitation = text.partition(_MINE)
+    if not marker or _SAY not in invitation:
+        return None
+    return fact, invitation.partition(_SAY)[2]
+
+
 def touch_phrase(payload: dict) -> tuple[str | None, str]:
     """(body part or None, "轻轻按了你的额头") for a touch/pressure report."""
     sensor_id, name = payload.get("id"), payload.get("name")

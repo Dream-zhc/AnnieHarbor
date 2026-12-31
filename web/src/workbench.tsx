@@ -3,7 +3,7 @@ import {Bot} from 'lucide-react';
 import {DeveloperDrawer,State} from './developer-drawer';
 import {gsap} from 'gsap';
 import {useGSAP} from '@gsap/react';
-import {api,robotPath,eventBelongsToSession,type Health,type Session,type RealtimeEvent,type RealtimeEvents,type RealtimeDiagnostics,type PersonaProfile} from './api';
+import {api,robotPath,textRequest,type TextWriter,eventBelongsToSession,type Health,type Session,type RealtimeEvent,type RealtimeEvents,type RealtimeDiagnostics,type PersonaProfile} from './api';
 import {MicrophoneControls,RoomSpeakerPanel} from './audio-panels';
 import {LatencyTag} from './latency-hud';
 import {RoleLanguagePreference,SpeechExpressionPanel} from './speech-expression';
@@ -346,6 +346,7 @@ export function Workbench(){
   },[]);
 
   const [text,setText]=useState('');
+  const [writer,setWriter]=useState<TextWriter>('qwen4');
   const [pending,setPending]=useState(false);
   const [createOpen,setCreateOpen]=useState(false);
   const [draftChat,setDraftChat]=useState('');
@@ -541,6 +542,7 @@ export function Workbench(){
     session?.session_epoch,session?.generation]);
 
   useEffect(()=>{
+    setWriter('qwen4');
     setRealtimeEvents([]);setLiveTurn(null);setLiveText('');setPreviewTranscript('');
     setPendingAsr('');setAmbientPreview('');setAsrStage('idle');setFirstAsrDeltaMs(null);
     setFinalTranscript(null);setAmbient([]);setDecisions([]);setLastFirstText(null);eventCursor.current=0;
@@ -570,7 +572,8 @@ export function Workbench(){
           const controls=scoped.filter(item=>item.kind==='playback.hold_requested'||
             item.kind==='playback.resume_requested'||item.kind==='event.policy'||
             item.kind==='task.status'||item.kind==='action.state'||item.kind==='tool.call'||
-            isVisionEvent(item.kind));
+            item.kind==='text_writer.fallback'||(realtime.text_writer&&(
+              item.kind==='llm.request_started'||item.kind==='turn.done'))||isVisionEvent(item.kind));
           if(developerOpenRef.current||controls.length)
             setRealtimeEvents(prev=>[...prev,...(developerOpenRef.current?scoped:controls)].slice(-100));
           for(const item of scoped){
@@ -776,6 +779,11 @@ export function Workbench(){
     finally{setPending(false);}
   }
 
+  function fillToolRequest(content:string){
+    if(realtime?.text_writer)setWriter('realtime');
+    setText(content);
+  }
+
   async function sendText(){
     if(!robotId||pending||!text.trim()||!realtime?.ready)return;
     const id=robotId,ticket=selection.current,content=text.trim();
@@ -784,7 +792,7 @@ export function Workbench(){
     setShowJump(false);
     if(scrollPanel.current)scrollPanel.current.scrollTop=scrollPanel.current.scrollHeight;
     try{
-      await api(robotPath(id)+'/realtime/text','POST',{text:content});
+      await api(robotPath(id)+'/realtime/text','POST',textRequest(content,realtime.text_writer,writer));
       if(ticket===selection.current){
         setText('');
         followLatest.current=true;
@@ -851,6 +859,13 @@ export function Workbench(){
 
   const lastUserText=history?.turns?.at(-1)?.user_text;
   const lastAssistantReply=history?.turns?.at(-1)?.assistant_spoken_text||history?.turns?.at(-1)?.assistant_generated_text;
+  const fallbackTurns=new Set(realtimeEvents.filter(item=>item.kind==='text_writer.fallback').map(item=>item.turn_id));
+  const writers=new Map<string,string>(),firstTextMs=new Map<string,number>();
+  if(realtime?.text_writer)for(const item of realtimeEvents){
+    if(!item.turn_id)continue;
+    if(item.kind==='llm.request_started'&&item.model)writers.set(item.turn_id,item.model);
+    if(item.kind==='turn.done'&&typeof item.first_text_ms==='number')firstTextMs.set(item.turn_id,item.first_text_ms);
+  }
   const liveVision=liveTurn?turnVision(liveTurn.turnId,realtimeEvents,diagnostics):null;
 
   return <div className="app-shell cockpit-shell" ref={root}>
@@ -1183,7 +1198,7 @@ export function Workbench(){
                   <span className="hero-chip">⚡ 状态：{realtime?.ready?'在线双工':'连接中'}</span>
                 </div>
                 <div className="hero-prompt-suggestions">
-                  <button type="button" className="hero-prompt-pill" onClick={()=>setText('你好呀小安妮，今天天气怎么样？')}>
+                  <button type="button" className="hero-prompt-pill" onClick={()=>fillToolRequest('你好呀小安妮，今天天气怎么样？')}>
                     💬 “你好呀小安妮，今天天气怎么样？”
                   </button>
                   <button type="button" className="hero-prompt-pill" onClick={()=>setText('你能听到我说话吗？')}>
@@ -1232,6 +1247,13 @@ export function Workbench(){
                       <div className="bubble agent-bubble" style={index?{marginTop:8}:undefined}
                         key={index}>{part}</div>)}
                     <span className="message-foot">
+                      {fallbackTurns.has(turn.turn_id)?<span>本轮转由 Realtime 回复</span>:
+                        writers.has(turn.turn_id)&&<span title={writers.get(turn.turn_id)}>
+                          {writers.get(turn.turn_id)===realtime?.text_writer?(realtime?.text_writer==='qwen4-max'?'Qwen4-Max':realtime?.text_writer):
+                            writers.get(turn.turn_id)?.includes('realtime')?'Realtime':writers.get(turn.turn_id)}
+                        </span>}
+                      {writers.has(turn.turn_id)&&firstTextMs.has(turn.turn_id)&&
+                        <span>首字 {Math.round(firstTextMs.get(turn.turn_id)!)} ms · </span>}
                       {streaming&&<i className="streaming-pulse-dot" aria-hidden="true"/>}
                       {vision?.state==='looking'&&!reply?'正在看画面…':
                         streaming?'正在生成':playbackLabel(turn,speech?.state==='not_configured')}
@@ -1256,6 +1278,7 @@ export function Workbench(){
                         <span className="turn-action-label">{label}</span>
                       </button>;
                     })}
+                    {fallbackTurns.has(liveTurn.turnId)&&<small>本轮转由 Realtime 回复</small>}
                     {liveVision&&<VisionBadge vision={liveVision}/>}
                   </span>
                   {liveText&&<div className="bubble agent-bubble">{liveText}</div>}<span className="message-foot"><i className="streaming-pulse-dot" aria-hidden="true"/>{liveText?'实时回复，等待入账':'正在看画面…'}</span>
@@ -1264,12 +1287,11 @@ export function Workbench(){
               {(previewTranscript||pendingAsr)&&!liveTurn&&<div className="message-row me" aria-live="polite"><div className="message-content"><span className="message-author">你 · {pendingAsr?'最终转写':'语音转写中'}</span><div className="bubble me-bubble">{pendingAsr||previewTranscript}</div></div></div>}
               {finalTranscript&&!liveTurn&&!history?.turns.some(turn=>turn.turn_id===finalTranscript.turnId)&&<div className="message-row me" aria-live="polite"><div className="message-content"><span className="message-author">你 · 最终转写</span><div className="bubble me-bubble">{finalTranscript.text}</div></div></div>}
             </div>
-            {showJump&&<button type="button" className="jump-latest" onClick={()=>{
-              followLatest.current=true;setShowJump(false);
-              if(scrollPanel.current)scrollPanel.current.scrollTo({top:scrollPanel.current.scrollHeight,behavior:'smooth'});
-            }}>↓ 回到最新</button>}
-
             <div className="composer">
+              {showJump&&<button type="button" className="jump-latest" onClick={()=>{
+                followLatest.current=true;setShowJump(false);
+                if(scrollPanel.current)scrollPanel.current.scrollTo({top:scrollPanel.current.scrollHeight,behavior:'smooth'});
+              }}>↓ 回到最新</button>}
               {micActive&&auditionActive&&<div role="alert" className="audio-guidance audio-guidance-pill">
                 <span>⚠️ 外放回声风险</span>
                 <div className="guidance-popover">
@@ -1277,6 +1299,14 @@ export function Workbench(){
                 </div>
               </div>}
               <form onSubmit={e=>{e.preventDefault();void sendText();}}>
+                {realtime?.text_writer&&<div className="composer-writer">
+                  <select aria-label="文字回复模型" aria-describedby="writer-hint" value={writer} disabled={pending}
+                    onChange={e=>setWriter(e.target.value==='realtime'?'realtime':'qwen4')}>
+                    <option value="qwen4">{realtime.text_writer==='qwen4-max'?'Qwen4':realtime.text_writer} 闲聊</option>
+                    <option value="realtime">Realtime 工具</option>
+                  </select>
+                  <span id="writer-hint">共用当前人格、长期记忆与会话上下文，执行动作或查实时信息请选 Realtime</span>
+                </div>}
                 <label className="sr-only" htmlFor="message-input">输入消息</label>
                 <textarea id="message-input" value={text} maxLength={2000} rows={2} onChange={e=>setText(e.target.value)}
                   onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void sendText();}}}
@@ -1312,7 +1342,7 @@ export function Workbench(){
 
     {actionOpen&&session&&<ActionPanel key={session.robot_id}
       robotId={session.robot_id} onClose={()=>setActionOpen(false)}
-      onFillText={setText}/>}
+      onFillText={fillToolRequest}/>}
 
     {eventsOpen&&session&&<ExternalEventsDialog
       key={'events:'+session.robot_id}

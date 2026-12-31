@@ -2,12 +2,13 @@
 sentence came back as two (docs/开发记录/2026-10-28/环境音误判与一句拆两句.md)."""
 
 import asyncio
+import time
 
 import pytest
 from annie_runtime import realtime as realtime_module
 
 from tests.test_decision_model import FakeDecision
-from tests.test_wake_call_recovery import kinds, ready, runtime, sent, settled, woken
+from tests.test_wake_call_recovery import kinds, ready, runtime, say, sent, settled, woken
 
 
 @pytest.fixture(autouse=True)
@@ -320,3 +321,18 @@ def test_a_refused_answer_joined_in_time_leaves_no_stale_note(tmp_path, monkeypa
         assert "stale_question" not in client._once_notes
 
     demo(tmp_path, body, FakeDecision({"choice": "robot", "confidence": .9}))
+
+
+def test_without_a_wake_word_a_dropped_line_opens_no_turn(tmp_path):
+    """12-03: 42 of 195 did, and 19 of those waited a minute for a reply that never came."""
+    async def body(client):
+        client._last_reply_t = time.monotonic() - 3  # not even right after her answer
+        await say(client, "n1", draft="明天也是", final="明天也是很关键啊。", invalid=True)
+        await settled(client)
+        assert client.turn_id is None and client.decision.calls == []
+        assert not kinds(client, "turn.started")
+        assert kinds(client, "transcript.ambient")[-1]["reason"] == "turn_invalid"
+        # No evidence that people around her talk to each other, but there when somebody asks.
+        assert client._overheard_recent(60) == []
+        assert client._overheard_recent(60, every=True) == ["明天也是很关键啊。"]
+    demo(tmp_path, body)

@@ -42,7 +42,8 @@ class Client:
         self._last_provider_speech_started_t = None
         self.messages = []
 
-    async def submit_text(self, text, *, source, expected_identity, text_only=False):
+    async def submit_text(self, text, *, source, expected_identity, own_idea, text_only=False):
+        assert own_idea
         self.messages.append((text, source, dict(expected_identity), text_only))
         return {"turn_id": "out", "status": "accepted"}
 

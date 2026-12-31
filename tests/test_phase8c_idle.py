@@ -43,7 +43,8 @@ class Client:
     def publish(self, kind, **fields):
         self.events.append((kind, fields))
 
-    async def submit_text(self, text, *, source, expected_identity):
+    async def submit_text(self, text, *, source, expected_identity, own_idea):
+        assert own_idea  # nobody is waiting: she may think longer about it
         self.messages.append((text, source, dict(expected_identity)))
         return {"status": "accepted", "turn_id": "fake"}
 
@@ -488,7 +489,7 @@ def test_speech_preemption_during_submit_does_not_rearm_followup():
         gate = asyncio.Event()
         submitted = asyncio.Event()
 
-        async def slow_submit(text, *, source, expected_identity):
+        async def slow_submit(text, *, source, expected_identity, own_idea):
             submitted.set()
             await gate.wait()
             return {"status": "accepted", "turn_id": "fake"}

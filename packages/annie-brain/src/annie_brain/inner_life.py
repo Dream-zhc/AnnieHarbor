@@ -285,6 +285,10 @@ APPRAISAL_EFFECTS = {
     "bored": (-0.05, "bored", "刚才聊的有点无聊"),
 }
 APPRAISAL_THRESHOLD = 0.4
+# The mood word she opened her own thought with (annie_brain.saying), as the same choices: she knows
+# how the words landed better than a second model reading them afterwards.
+MOOD_APPRAISAL = {"开心": "happy", "得意": "happy", "害羞": "happy", "委屈": "hurt", "生气": "hurt",
+                  "担心": "worried", "心疼": "worried"}
 
 
 def appraisal_question(style_label: str | None = None) -> dict:

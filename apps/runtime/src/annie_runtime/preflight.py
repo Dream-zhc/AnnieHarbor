@@ -73,6 +73,17 @@ def _robot_checks(runtime, health: dict, robot_item: dict) -> dict:
             {"model": active_model, "error": err, "failover": failover},
         ))
 
+    speaking = rt_snap.get("speaking_model")
+    if speaking:
+        own, fallen_back = speaking["hers"], speaking["provider"]
+        said = f"{speaking['model']} · 说了 {own} 句" + (
+            f"，其中 {speaking['smart']} 句由 {speaking['smart_model']} 想过再说" if speaking.get("smart") else "") + (
+            f"，实时模型顶上 {fallen_back} 句" if fallen_back else "")
+        checks.append(_check(
+            "speaking", "说话模型", "warn" if fallen_back > max(1, own // 4) else "ok",
+            said + (f"（最近报错：{str(speaking['last_error'])[:60]}）" if speaking["last_error"] else ""),
+            speaking))
+
     # 2. TTS & prewarm
     speech_snap = rt_snap.get("speech_output") or {}
     speech_state = speech_snap.get("state")

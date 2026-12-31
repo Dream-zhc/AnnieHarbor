@@ -294,7 +294,7 @@ class ShortContinuation:
                 "不催促的简短问题；如果刚才已经问过，不要催促回答，也不要再重复提问。"
                 "不重复上句，不执行旧任务，不调用工具。" + GROUNDED_ONLY
                 + "续聊方向只是方向，用你自己的话说，不照念。续聊方向：" + topic,
-                source="external", expected_identity=identity,
+                source="external", expected_identity=identity, own_idea=True,
                 text_only=row["channel"] == "text")
             if (row["turn_id"] != turn_id or row["identity"] != identity or
                     getattr(client, "_last_provider_speech_started_t", None) != speech_at):
@@ -617,7 +617,7 @@ class IdleService:
                    else "仅基于公共场景自然说一句，")
                 + "不透露任何聊天或私人记忆，"
                 "不要求回答，不调用动作或工具。" + GROUNDED_ONLY + "话题：" + topic,
-                source="external", expected_identity=identity,
+                source="external", expected_identity=identity, own_idea=True,
             )
             # speech.started can race with the second socket send. The user
             # owns the channel now; never re-arm or report a clean submission.

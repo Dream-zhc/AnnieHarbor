@@ -88,6 +88,33 @@ temperature = 0.68
 top_p = 0.9
 max_tokens = 1024
 
+# 她说的话由这个文本模型写（2026-12-25 用户决定）；实时模型只管听写、判停和调工具，并随时准备顶上。
+# 2026-12-31 用线上拼出来的提示词跑 115 个上下文（现场真实对话、触摸、画面、记忆），三家评委去自评盲评：
+#   deepseek-flash 不思考 3.92、首句写完 0.86 秒；qwen4-max 不思考 3.72、1.84 秒；kimi、qwen3.8-max 也没更好；
+#   deepseek-flash 开思考反而降到 3.73。触摸、靠近这类要马上反应的，它和最聪明的只差 0.06 分。
+# 开关在 config/runtime_defaults.toml [speaking]，证据见 docs/开发记录/2026-12-31/说话大脑选型与分工实测.md。
+[llm.speaking]
+model = "deepseek-v4.1-flash-1214"
+temperature = 0.7
+max_tokens = 400
+timeout_ms = 8000
+
+# 值得多想一会儿的话换它写，先思考再开口。同一批题 4.20 分，硬伤最少，但首句要 3.4 秒，所以只用在两处：
+# 1. 她自己主动开口：没人在等，想够 thinking_budget 个 token（4.23 对 3.60）。
+# 2. 对方说了难过、要紧的事：快模型写下的心情是“心疼、难过、担心”时才换它（4.12 对 3.46；沉重的话 50 次认出 40 次，
+#    轻松的话 60 次没有误判）。有人在等，只让它想 20 个 token，和想 50 个一样好、快 0.3 秒；
+#    该开口了还没写出来，最多再等 heavy_wait_ms，过了就说快模型那句。
+# when = "always"：有人说话时每句都让它写（和快模型同时开想，赶不上才用快的），更会接话，但平均要多等约 1 秒；
+#   触碰、靠近、气味始终用快模型。也可用 .env 的 ANNIE_SPEAKING_SMART_WHEN 临时试。
+# 不想用就把 model 留空，或 .env 写 ANNIE_SPEAKING_SMART_MODEL=off。
+[llm.speaking.smart]
+model = "qwen4-max"
+when = "heavy"
+thinking_budget = 160
+heavy_thinking_budget = 20
+heavy_wait_ms = 2000
+timeout_ms = 12000
+
 [llm.gate]
 model = "qwen-flash"
 timeout_ms = 1500

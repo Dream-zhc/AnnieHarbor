@@ -949,6 +949,9 @@ class HarborRuntime:
         speaker_margin: float = 0.08,
         decision_url: str | None = None,
         addressee_model: str | None = None,
+        speaking_model=None,
+        smart_model=None,
+        heavy_talk: dict | None = None,
         addressee_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
         addressee_timeout_ms: int = 1200,
         decision_client=None,
@@ -1196,6 +1199,8 @@ class HarborRuntime:
                                gateway=True),
                 model=d3_model, expression_threshold=d3_expression_threshold)
             self._owns_d3 = True
+        self.speaking_model = speaking_model  # writes what she says; None: the realtime model does
+        self.smart_model = smart_model  # takes over for heavy talk and her own ideas (annie_runtime.mouth)
         self.addressee_judge = None
         if addressee_enabled and addressee_model and realtime_key and self.realtime:
             from annie_adapters.addressee import AddresseeJudge
@@ -1209,10 +1214,13 @@ class HarborRuntime:
             client.decision = self.decision
             client.d3 = self.d3
             client.addressee_judge = self.addressee_judge
+            client.writer, client.smart_writer = speaking_model, smart_model
+            client.heavy_talk = heavy_talk or client.heavy_talk
             client.addressee_enabled = bool(addressee_enabled and (
                 self.decision or self.addressee_judge or self.d3))
-            client.auto_expression_enabled = bool(auto_expression_enabled
-                                                  and (self.decision or self.d3))
+            # Her own first word picks a face too: no decision model needed for that.
+            client.auto_expression_enabled = bool(auto_expression_enabled and (
+                self.decision or self.d3 or speaking_model))
             client.expression_threshold = expression_threshold
         if ambient_enabled and self.realtime:
             from annie_adapters.acoustic import QwenASRSocket as AmbientSocket
@@ -2248,6 +2256,9 @@ class HarborRuntime:
                 await self.d3.close()
             if self.addressee_judge is not None:
                 await self.addressee_judge.close()
+            for writer in (self.speaking_model, self.smart_model):
+                if writer is not None:
+                    await writer.close()
             if self.memory:
                 await self.memory.close()
             for connections in self.playback_listeners.values():

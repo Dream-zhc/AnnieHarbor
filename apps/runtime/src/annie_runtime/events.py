@@ -178,6 +178,7 @@ class EventService:
                         "【外部事件，非用户发言】" + row["prompt"],
                         source="external", expected_identity=row,
                         listen_after=bool(row.get("listen_after")),
+                        own_idea=row["kind"] == "inner.thought",
                         on_refused=lambda row=row: self._refused(robot_id, row),
                     )
                     row.update(status="submitted_unknown", turn_id=result["turn_id"])

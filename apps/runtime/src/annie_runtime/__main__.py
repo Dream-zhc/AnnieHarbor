@@ -365,6 +365,52 @@ def inner_life_options(inner_life: dict, llm: dict, environ) -> dict:
     }
 
 
+def speaking_options(speaking: dict, llm: dict, environ) -> dict:
+    """HarborRuntime kwargs for the text model that writes what she says ([speaking], [llm.speaking]).
+
+    ANNIE_SPEAKING_MODEL_ENABLED=0/1 overrides the file; without a key the realtime model speaks.
+    [llm.speaking.smart] names the slower model for heavy talk and what she says of her own accord."""
+    enabled = environ.get("ANNIE_SPEAKING_MODEL_ENABLED",
+                          "1" if speaking.get("enabled", False) else "0") == "1"
+    config = llm.get("speaking") or {}
+    model = environ.get("ANNIE_SPEAKING_MODEL", "").strip() or config.get("model")
+    if not (enabled and model and environ.get("DASHSCOPE_API_KEY")):
+        return {}
+    # Older experiments that write or steer the same words. Each would quietly do nothing, or split
+    # her in two, next to this one: say so instead of starting half a configuration.
+    for name, off, why in (
+            ("ANNIE_TEXT_CHAT", ("", "realtime"), "打字现在也由说话模型来写"),
+            ("ANNIE_REALTIME_DIRECTOR", ("", "off"), "它只提示实时模型，说出口的话已不是实时模型写的"),
+            ("ANNIE_ASYNC_MIND", ("", "0"), "它会把长期记忆换成按人隔离的实验版，说话模型就读不到记忆")):
+        if environ.get(name, "") not in off:
+            raise ValueError(f"{name} 和说话模型不能同时开：{why}。"
+                             f"去掉 {name}，或设 ANNIE_SPEAKING_MODEL_ENABLED=0 继续做旧实验")
+    from annie_adapters.chat_stream import ChatStream
+
+    def writer(name, more, **rest):
+        return ChatStream(
+            environ["DASHSCOPE_API_KEY"], model=name, base_url=llm["base_url"],
+            temperature=float(more.get("temperature", config.get("temperature", 0.7))),
+            max_tokens=int(more.get("max_tokens", config.get("max_tokens", 400))),
+            timeout_s=int(more.get("timeout_ms", config.get("timeout_ms", 8000))) / 1000, **rest)
+
+    options = {"speaking_model": writer(model, config)}
+    smart = config.get("smart") or {}
+    name = environ.get("ANNIE_SPEAKING_SMART_MODEL", smart.get("model") or "").strip()
+    if name and name != "off":
+        budget, heavy = int(smart.get("thinking_budget", 160)), int(smart.get("heavy_thinking_budget", 20))
+        wait = int(smart.get("heavy_wait_ms", 2000))
+        if not (0 <= heavy <= 2000 and 0 <= budget <= 2000 and 0 <= wait <= 5000):
+            raise ValueError("[llm.speaking.smart] 的思考预算要在 0～2000，heavy_wait_ms 要在 0～5000")
+        options["smart_model"] = writer(name, smart, thinking_budget=budget)
+        when = environ.get("ANNIE_SPEAKING_SMART_WHEN", "").strip() or smart.get("when", "heavy")
+        if when not in {"heavy", "always"}:
+            raise ValueError("[llm.speaking.smart].when 只支持 heavy 或 always")
+        options["heavy_talk"] = {"heavy_budget": heavy, "heavy_wait": wait / 1000,
+                                 "smart_always": when == "always"}
+    return options
+
+
 def lookup_options(lookup_cfg: dict, llm: dict, root: Path, environ) -> dict:
     """HarborRuntime kwargs for exhibition knowledge cards and bounded dual-speed web search."""
     enabled = environ.get(
@@ -646,6 +692,8 @@ def main():
         motion_options=motions,
         **inner_life_options(runtime_defaults.get("inner_life", {}),
                              provider_defaults["llm"], os.environ),
+        **speaking_options(runtime_defaults.get("speaking", {}),
+                           provider_defaults["llm"], os.environ),
         **lookup_options(runtime_defaults.get("lookup", {}),
                          provider_defaults["llm"], root, os.environ),
         **vision_intent_options(runtime_defaults["vision"], os.environ,

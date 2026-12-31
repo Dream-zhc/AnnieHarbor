@@ -667,6 +667,26 @@ class ReplyLanguageState:
                 + '可选select_reply_style供有证据的方言推断/语境选择，不必每轮调用，不等待工具再开口。'
                 + serious_note)
 
+    def spoken_hint(self):
+        """The same choice for the text model that writes her words: a line, and only when it is
+        not plain Mandarin talk (its portrait already says to answer in the other's own way)."""
+        selected = self.selection()
+        pair = (selected['language'], selected['dialect'])
+        name = SPOKEN_NAMES.get(pair, SPOKEN_NAMES.get((pair[0], 'unknown'), ''))
+        lasting = (selected['source'] in {'chat_preference', 'robot_preference'}
+                   or bool(self.explicit and self.explicit.get('scope') in {'chat', 'robot'}))
+        lines = []
+        if name and pair not in {('zh', 'unknown'), ('zh', 'mandarin')}:
+            lines.append(f'一直用{name}说，对方说别的话也用{name}。' if lasting else f'这一句用{name}说。')
+            lines.append('用地道的口语词，不是只换一两个字。')
+        elif lasting:
+            lines.append('一直说普通话。')
+        if self.style_request:
+            lines.append('对方要的语气：' + '、'.join(str(value) for value in self.style_request.values()) + '。')
+        if self.serious_context:
+            lines.append('对方正说着难过或要紧的事，别开玩笑，别发笑声。')
+        return '\n【怎么说】' + ''.join(lines) if lines else ''
+
     def confirm(self, revision):
         if revision == self.revision:
             self.confirmed_revision = revision

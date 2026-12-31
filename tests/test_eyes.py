@@ -200,6 +200,8 @@ def test_what_a_look_showed_is_in_front_of_her_at_once_and_not_called_unclear(tm
         v3.on_look(look(v3.told[0][1], "你手里拿的是一个浅蓝色陶瓷杯。"))  # no second to wait for the next view
         after = client.saying_prompt(False, asks)
         assert "【刚看清的】" in after and "黑衣服" in after and unclear not in after
+        # Whoever is asked about has left: that the picture does not show him is no answer.
+        assert "【刚看清的】" not in client.saying_prompt(False, "刚才那个穿西装的跟你说啥了")
     seeing(tmp_path, body)
 
 

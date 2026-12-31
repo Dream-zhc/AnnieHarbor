@@ -3620,7 +3620,9 @@ class RealtimeRobot:
         social = {key: value for key, value in self.social_state.items()
                   if value.get("generation", self.robot.generation) == self.robot.generation}
         # A “朋友” in view is anybody unknown; read as a friend she greeted strangers with “你来啦” (12-31).
-        scene, fresh = (self._fresh_visual() or "").replace("位朋友", "位客人"), self._fresh_view_fact()
+        scene, prying = (self._fresh_visual() or "").replace("位朋友", "位客人"), ASKS_AROUND.search(words)
+        # “刚才那个穿西装的跟你说啥了”: that nobody in a suit is in view now is no reason to deny him.
+        fresh = "" if prying else self._fresh_view_fact()
         return "".join((
             SOUNDS_HINT if self.sounds_enabled and self.speech is not None else "",
             self._clock_text,
@@ -3631,7 +3633,7 @@ class RealtimeRobot:
             ask_and_length_hint(social), self.language.spoken_hint(),
             self.speakers.instruction_hint() if self.speakers is not None else "",
             self._abilities_hint(words),
-            KEEPS_IT if ASKS_AROUND.search(words) else "",
+            KEEPS_IT if prying else "",
             self._overheard_fact(crowded, words),
             "\n【眼前】" + scene.split("】", 1)[-1] + ("只看清了这些，没写到的颜色、样子就是没看清，直说，别编。"
                                                     if not fresh and (ASKS_TO_SEE.search(words)

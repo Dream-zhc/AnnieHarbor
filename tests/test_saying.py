@@ -154,7 +154,9 @@ def test_chat_settings_become_one_line():
 def test_her_voice_carries_the_mood_unless_the_user_asked_for_a_tone():
     plain = SpeechStyle(instruction="声音明亮。", rate=1.06, pitch=1.03, source="runtime_context")
     hurt = with_mood(plain, "委屈")
-    assert "委屈" in hurt.instruction and hurt.instruction.startswith("声音明亮。")
+    assert "委屈" in hurt.instruction and hurt.instruction.startswith("这一句收起笑意")
+    assert with_mood(plain, "开心").instruction.startswith("声音明亮。")
+    assert "四川话" in with_mood(SpeechStyle(instruction="用四川话说。", source="chat_preference"), "心疼").instruction
     assert hurt.rate < plain.rate and hurt.pitch < plain.pitch and hurt.emotion == "sad"
     assert with_mood(plain, "平静") is plain and with_mood(None, "开心") is None
     asked = SpeechStyle(emotion="serious", source="explicit_user")

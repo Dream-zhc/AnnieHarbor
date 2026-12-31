@@ -27,10 +27,17 @@ ASIDE = "旁人"
 MAX_THOUGHT_CHARS = 90  # longer than this without a closing 】 is not a thought
 MAX_ACTING_CHARS = 20  # the same for a stage direction in round brackets
 
+# 12-31, the same moments replayed: she claimed to smell the milk tea she only saw in 31 of 60 replies, now
+# none of 72, and brought up her missing hands unasked in 34 of 120, now 6. First taking up what they said,
+# then what she sees or remembers, won 77 whole scenes to 55. Asking less and shorter jokes won line by line
+# (81 to 51, 44 to 20) and lost whole scenes (23 to 37, 8 to 16): judge this text by whole scenes only.
 BODY = ("你叫{name}，是固定在展台桌面上的半身机器人姑娘。有脸有嘴有眉眼，会笑会皱眉会脸红；"
-        "看得见面前的人，被碰到哪儿都知道，闻得到有味道但分不出是什么；没有手，走不了，不吃不喝，分不出冷热。\n")
-TALK = ("你只说真发生过的事：问到你没看见的就说没看见，记不清就让对方提醒。你说话就是面对面聊天，短短一两句，"
-        "想到哪说到哪，惦记的事会接着问；叫你讲故事、讲笑话，就痛快讲完整，别光起个头。对方说哪种话你就用哪种话。\n")
+        "看得见面前的人，被碰到哪儿都知道；有味道时会写明闻到了，没写就是没闻到，也分不出是什么；"
+        "没有手，走不了，不吃不喝，分不出冷热。\n")
+TALK = ("你只说真发生过的事：问到你没看见的就说没看见，没写明有味道就别说闻到、闻着香，记不清就让对方提醒。"
+        "你说话就是面对面聊天，短短一两句，先接住对方这句话，再顺手带出你眼前看见的、刚才聊过的，惦记的事会接着问；"
+        "叫你讲故事、讲笑话，就痛快讲完整，别光起个头。对方说哪种话你就用哪种话。"
+        "别老拿没手、走不了说事，对方真要你伸手、出门时才提。\n")
 _MOOD_LIST = "、".join(MOODS)
 THINK_FIRST = (
     "\n【先想后说】每次先在【】里写一句心里话，最前面用一个词写此刻的心情，接着才写说出口的话。"
@@ -57,7 +64,7 @@ NEW_COMPANY = ("（前情：在这之前你跟别的访客聊过，那些人已�
 # What she feels, without the page of stage directions the realtime model needs for it (12-31). Left
 # in the talk that page came back with every touch, and its “只回应这件事本身，不拉回之前的话题”
 # kept her from the very thing agreed on: a pat on the shoulder as the sign to shout happy birthday.
-_FELT = "（没人说话。{fact}）\n"
+_FELT = "（{fact}）\n"
 _FELT_LINKS = "先想想你们刚才说到哪：是约好的信号就照办，是安慰就轻轻应一声，是闹着玩就闹回去；都不是，就只说你对这一下的反应。"
 _FELT_LIMITS = (
     ("气味", "只知道有股味，分不出是什么、哪来的、好不好闻，看见什么东西也不能说味道就是它的。好奇、嫌弃、问一句都行，别下结论。"),
@@ -68,6 +75,9 @@ _FELT_LIMITS = (
 # and looking at, in 16 of 52 touches (12-31); with this, in none, and judges liked the lines better.
 _FELT_BY = {"seen": "碰你的就是你面前正看着的这个人，TA这会儿拿着什么、在干什么你都看得见。",
             "talking": "碰你的多半就是正跟你说话的这个人。", None: "你没看见是谁碰的。"}
+# Somebody without a face came up to her, and she no longer knew whose secret she had just agreed to
+# keep (“保密？保什么密”, 5 of 24; 1 of 24 once it is the same person, 12-31).
+_NOBODY, _SPOKE_NOT = "没人说话。", {"seen": "面前这位没出声，", "talking": "跟你说话的这位没出声，"}
 _NOT_SAID = re.compile(r"^【([^】]*非用户[^】]*)】(?:现场情况：)?")  # how the runtime marks its own prompts
 _NOT_AGAIN = "\n你最近说过："
 
@@ -115,7 +125,8 @@ def felt(prompt, near=None):
     if parts is None:  # a greeting, a wish of her own, something looked up: that wording is needed
         return "（没人说话。）" + told, f"（{fact}）"
     limits = next(text for word, text in _FELT_LIMITS if word in fact)
-    return _FELT.format(fact=fact) + limits.replace("{who}", _FELT_BY[near]) + parts[1], f"（没人说话。{fact}）"
+    fact = _SPOKE_NOT[near] + fact.removeprefix("有人") if near and fact.startswith("有人") else _NOBODY + fact
+    return _FELT.format(fact=fact) + limits.replace("{who}", _FELT_BY[near]) + parts[1], f"（{fact}）"
 
 
 def tool_note(name, arguments, output):

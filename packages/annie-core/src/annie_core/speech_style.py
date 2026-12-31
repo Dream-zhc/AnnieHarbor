@@ -171,16 +171,26 @@ _MOODS = {
     "担心": ("warm", .97, 1.0), "心疼": ("warm", .95, .99), "难过": ("sad", .94, .98),
     "不舍": ("warm", .96, 1.0),
 }
+# With these she drops the personality's standing tone. “明亮轻快，带着笑意” in front of “心里是心疼的” was
+# heard as smiling in 33 of 40 listenings (12-31, her cloned voice, two models that hear); so, in 10. 生气 keeps
+# its smile: cross with a wink is who she is.
+_LOW = "这一句收起笑意，声音放低、放慢、放软，像凑近了轻声跟对方说。"
+HUSHED = {"心疼": _LOW, "担心": _LOW, "难过": _LOW, "不舍": "这一句收起笑意，声音放慢、放软，像舍不得对方走。",
+          "委屈": "这一句收起笑意，声音低一点、闷一点，像受了委屈小声嘀咕。"}
+
+
+def takes_mood(style, mood):
+    """What the user asked for and a serious talk come before what she feels."""
+    return mood in _MOODS and style is not None and style.emotion == "neutral" and style.source != "explicit_user"
 
 
 def with_mood(style, mood):
-    """The same voice, feeling that. What the user asked for and a serious talk come first."""
-    if (mood not in _MOODS or style is None or style.emotion != "neutral"
-            or style.source == "explicit_user"):
+    """The same voice, feeling that."""
+    if not takes_mood(style, mood):
         return style
     emotion, rate, pitch = _MOODS[mood]
     felt = f"说这一句时心里是{mood}的，让声音里自然带出来，不夸张。"
-    return replace(style, emotion=emotion, instruction=(style.instruction + felt)[:512],
+    return replace(style, emotion=emotion, instruction=(HUSHED.get(mood, "") + style.instruction + felt)[:512],
                    rate=_shifted(style.rate, rate, .90, 1.12),
                    pitch=_shifted(style.pitch, pitch, .95, 1.05))
 

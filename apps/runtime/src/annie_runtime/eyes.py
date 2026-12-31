@@ -115,7 +115,7 @@ class Eyes:
         self.scene = None  # (at, text, who was in it): the whole picture in words
         self.change = None  # (at, text): what just happened in it
         self.feelings = {}
-        self.viewed_at = -1e9
+        self.gaze, self.viewed_at = None, -1e9
         self.tasks = set()
         self.stats = {"told": 0, "answered": 0, "nothing": 0, "failed": 0, "last_look_ms": None}
 
@@ -198,6 +198,8 @@ class Eyes:
         ok = feedback.get("status") == "ok"
         if ok:
             self._remember(feedback)
+            if self.gaze is not None:  # she answers with it now, not a second later
+                self._people(self.gaze, at_once=True)
         if self.told is not None and feedback.get("utterance_id") == self.told.utterance_id:
             self._over(feedback if ok else None)
 
@@ -214,9 +216,9 @@ class Eyes:
         if partner is not None and feeling(feedback.get("emotion")):
             self.feelings[partner] = feeling(feedback["emotion"], feedback.get("emotion_intensity"))
 
-    def _people(self, gaze):
-        now = self.clock()
-        if now - self.viewed_at < VIEW_SECONDS:
+    def _people(self, gaze, *, at_once=False):
+        now, self.gaze = self.clock(), gaze
+        if now - self.viewed_at < VIEW_SECONDS and not at_once:
             return
         self.viewed_at = now
         people = view_people(gaze, self.feelings)

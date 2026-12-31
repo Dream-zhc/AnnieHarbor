@@ -172,7 +172,7 @@ def test_who_is_there_what_it_looks_like_and_how_they_seem(tmp_path):
                                        "distance_m": 2.4, "face_box": {"x1": 1000, "y1": 90, "x2": 1100, "y2": 200}},
                               {**PERSON, "person_id": "person_3", "liveness_ok": False}))
         seen = client.saying_prompt(False, "你好")
-        assert "你正看着一位朋友（正前方，就在面前）：看着你，看着有点累" in seen
+        assert "你正看着一位客人（正前方，就在面前）：看着你，看着有点累" in seen  # “朋友” made her greet strangers as friends
         assert "小明（右边，隔着几步）：在朝你挥手，没看着你" in seen
         assert "画面：中间穿黑衣服的人坐在桌前" in seen and "2人" not in seen and "cup" not in seen
         assert client.robot_runtime.room_monitors["a"].people_view()["names"] == ["小明"]
@@ -184,6 +184,22 @@ def test_who_is_there_what_it_looks_like_and_how_they_seem(tmp_path):
         v3.there = False  # V3 went away: she does not go on seeing them
         assert "黑衣服" not in client.saying_prompt(False, "你好")
         assert client.robot_runtime.health()["vision_v3"]["a"]["visible"] is False
+    seeing(tmp_path, body)
+
+
+def test_what_a_look_showed_is_in_front_of_her_at_once_and_not_called_unclear(tmp_path):
+    unclear = "没写到的颜色、样子就是没看清"
+
+    async def body(client, provider, writer, v3):
+        v3.on_people(gaze())
+        asks = "你看我手里拿的什么颜色的杯子"
+        before = client.saying_prompt(False, asks)
+        assert "黑衣服" not in before and unclear in before
+        client.on_words(asks, "i1")
+        await until(lambda: v3.told)
+        v3.on_look(look(v3.told[0][1], "你手里拿的是一个浅蓝色陶瓷杯。"))  # no second to wait for the next view
+        after = client.saying_prompt(False, asks)
+        assert "【刚看清的】" in after and "黑衣服" in after and unclear not in after
     seeing(tmp_path, body)
 
 

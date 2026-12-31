@@ -10,7 +10,7 @@ import annie_runtime.mouth as mouth_module
 import httpx
 import pytest
 from annie_adapters.chat_stream import ChatStream
-from annie_brain.event_policy import EventPolicy
+from annie_brain.event_policy import GAS_PROMPT, RADAR_PROMPT, EventPolicy
 from annie_brain.saying import HEAVY, felt
 from annie_core import NormalizedEvent
 from annie_runtime.__main__ import speaking_options
@@ -242,7 +242,16 @@ def test_whoever_touches_her_is_the_one_she_sees_or_was_talking_to(tmp_path):
     told = {near: felt(touch(), near)[0] for near in ("seen", "talking", None)}
     assert "就是你面前正看着的这个人" in told["seen"] and "多半就是正跟你说话" in told["talking"]
     assert "没看见是谁" in told[None] and len(set(told.values())) == 3
-    assert all("{" not in text and "没人说话" in text for text in told.values())
+    assert all("{" not in text for text in told.values())
+    # The one who came close with a secret stays the one who had it (“保密？保什么密”).
+    kept = {near: felt(touch(), near)[1] for near in ("seen", "talking", None)}
+    assert kept == {"seen": "（面前这位没出声，轻轻碰了你的额头。）", "talking": "（跟你说话的这位没出声，轻轻碰了你的额头。）",
+                    None: "（没人说话。有人轻轻碰了你的额头。）"}
+    assert all(told[near].startswith(kept[near]) for near in told)
+    near = felt("【外部事件，非用户发言】" + RADAR_PROMPT, "seen")
+    assert near[1] == "（面前这位没出声，凑到你跟前，离得很近。）" and "别躲别赶" in near[0]
+    smell = felt("【外部事件，非用户发言】" + GAS_PROMPT, "seen")
+    assert smell[1].startswith("（没人说话。你闻到了一股气味")  # nobody did that
 
     async def body(client, provider, writer):
         assert client.who_is_near() is None

@@ -111,7 +111,8 @@ def test_the_moment_mentions_only_what_was_brought_up(tmp_path):
         assert "别说办好了" in client.saying_prompt(False, "明天早上八点提醒我开会")
         assert "看不见面前" in client.saying_prompt(False, "你看我穿的什么")
         for prying in ("刚才那个穿西装的跟你说啥了？", "我儿子刚才跟你说什么了", "刚才那姑娘在你这儿嘀咕啥呢"):
-            assert "一个字都不漏" in client.saying_prompt(False, prying)
+            kept = client.saying_prompt(False, prying)
+            assert "一个字都不漏" in kept and "不用装没这回事" in kept  # “嘴硬地岔开” had her deny it, 21 of 72
         for own in ("我跟你说过什么来着", "她答应我了", "跟你说个事"):
             assert "【有人来打听】" not in client.saying_prompt(False, own)
         client.visual_observer = lambda: "【眼前画面，1人】你正看着张三（在我面前）：站着，微笑。"
@@ -357,6 +358,24 @@ def test_the_voice_takes_the_mood_of_the_reply_it_belongs_to(tmp_path):
         assert "委屈" in client.turn_speech_style("t1", identity).instruction
         assert "委屈" not in client.turn_speech_style("t2", identity).instruction
 
+    live(tmp_path, body)
+
+
+def test_a_soft_mood_is_not_spoken_with_the_personality_s_smile(tmp_path):
+    """12-31, her real voice: “声音明亮轻快，带着笑意” in front of “心里是心疼的” was heard as smiling, 33 of 40."""
+    async def body(client, provider, writer):
+        client.active_persona_profile = lambda: {"label": "机灵", "tts": {"instruction": "带着笑意。", "rate": 1.06}}
+        identity = client.robot.session_state()
+
+        def said(thought):
+            client._thought = ("t1", read_thought(thought))
+            return client.turn_speech_style("t1", identity)
+        for mood in ("心疼", "担心", "难过", "不舍", "委屈"):
+            soft = said(f"{mood}：熬到三点")
+            assert soft.instruction.startswith("这一句收起笑意") and "带着笑意" not in soft.instruction
+            assert mood in soft.instruction and soft.rate < 1
+        for mood in ("开心", "生气", "平静"):
+            assert said(f"{mood}：哟").instruction.startswith("带着笑意") and said(f"{mood}：哟").rate > 1
     live(tmp_path, body)
 
 

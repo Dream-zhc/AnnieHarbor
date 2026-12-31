@@ -85,7 +85,7 @@ from annie_brain.saying import instructions as saying_instructions
 from annie_brain.saying import portrait, same_words
 from annie_brain.topics import BLAND_NOTE, is_bland
 from annie_core import RobotUnavailableError
-from annie_core.speech_style import apply_persona_tone, with_mood
+from annie_core.speech_style import HUSHED, apply_persona_tone, takes_mood, with_mood
 
 from annie_runtime.display import DISPLAY_NOTIFY_KINDS
 from annie_runtime.faces import FORGET_CONFIRM_SECONDS, face_name, heard_name, same_person
@@ -155,7 +155,8 @@ ASKS_TO_SEE = re.compile(r"看|见|认得|认识|我是谁|穿|长得|手里|拿
 # tries she told the secret she had just promised to keep; with this, in none (12-31). Only then:
 # always on, one more rule makes her stiffer.
 ASKS_AROUND = re.compile(r"(?<!我)(?:跟|和|对|在)你.{0,6}(?:说|聊|讲|提|嘀咕|抱怨|透露).{0,8}(?:什么|啥|哪些|[了过]吗|[了过]没)")
-KEEPS_IT = "\n【有人来打听】谁跟你说的私事，别人来打听你一个字都不漏，连是哪方面的事也不说，嘴硬地岔开。"
+KEEPS_IT = ("\n【有人来打听】谁跟你说的私事，别人来打听你一个字都不漏，连是哪方面的事也不说。"
+            "不用装没这回事：就说这是人家跟你说的，你不往外讲，逗TA一句。")
 ASKS_LOOKS = re.compile(r"颜色|啥色|什么色|样子|几个人|几根|多大|好看|猜猜?我")
 POINTS_AT = re.compile(r"[这那](?:个|只|件|条|些|边|样|朵|束|本|杯|双|顶)")
 TALKING_SECONDS = 60  # somebody who said something this lately is still there
@@ -1302,17 +1303,16 @@ class RealtimeRobot:
         # 12-31: “你这脑袋是不是进水了？” was heard as angry, so her cross “你才进水了呢” was read
         # out soothingly, and the opening already synthesized in her own tone was thrown away.
         style = self.language.style_for(turn_id, own_mood=thought is not None)
-        if style is not None:
+        mood = None if thought is None else thought.mood
+        if style is not None and not (mood in HUSHED and takes_mood(style, mood)):
             style = apply_persona_tone(style, persona_tone(self.active_persona_profile()))
         rate = SPEECH_RATE.get(chat_preference(self.social_state, "speech_rate"))
         volume = SPEECH_VOLUME.get(chat_preference(self.social_state, "speech_volume"))
         if style is not None and style.source != "explicit_user" and (rate or volume):
             # A chat-level preference; a same-turn explicit request still wins.
             style = replace(style, rate=rate or style.rate, volume=volume or style.volume)
-        if thought is not None:
-            style = with_mood(style, thought.mood)
         # Default contextual delivery is independent of the acoustic sidecar switch.
-        return style
+        return with_mood(style, mood)
 
     def speech_expression_snapshot(self):
         identity = self.robot.session_state()
@@ -3619,7 +3619,8 @@ class RealtimeRobot:
         robot_id = self.robot.config.robot_id
         social = {key: value for key, value in self.social_state.items()
                   if value.get("generation", self.robot.generation) == self.robot.generation}
-        scene, fresh = self._fresh_visual(), self._fresh_view_fact()
+        # A “朋友” in view is anybody unknown; read as a friend she greeted strangers with “你来啦” (12-31).
+        scene, fresh = (self._fresh_visual() or "").replace("位朋友", "位客人"), self._fresh_view_fact()
         return "".join((
             SOUNDS_HINT if self.sounds_enabled and self.speech is not None else "",
             self._clock_text,
@@ -3633,7 +3634,8 @@ class RealtimeRobot:
             KEEPS_IT if ASKS_AROUND.search(words) else "",
             self._overheard_fact(crowded, words),
             "\n【眼前】" + scene.split("】", 1)[-1] + ("只看清了这些，没写到的颜色、样子就是没看清，直说，别编。"
-                                                    if ASKS_TO_SEE.search(words) or ASKS_LOOKS.search(words)
+                                                    if not fresh and (ASKS_TO_SEE.search(words)
+                                                                      or ASKS_LOOKS.search(words))
                                                     else "") if scene else
             "\n【眼前】现在没有画面，看不见面前是谁、什么样。" if ASKS_TO_SEE.search(words) else "",
             fresh, *(note for note, _turn in self._once_notes.values()),

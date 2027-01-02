@@ -81,6 +81,12 @@ def test_a_hard_press_startles_her_and_a_release_changes_nothing():
     assert event_feeling("vision.gesture", {}) is None
 
 
+def test_radar_only_signals_proximity_without_overwriting_the_conversation_mood():
+    near = event_feeling("sensor.radar", {"id": 5})
+    assert near["diary_kind"] == "close" and near["energy"] > 0
+    assert "突然" not in near["diary"] and "tone" not in near and "reason" not in near
+
+
 def test_hours_without_anyone_make_her_bored_until_someone_comes():
     mood = feel(Mood(updated_ms=MORNING), MORNING, interaction=True)
     lonely = settle(mood, MORNING + LONELY_AFTER_MS + 30 * MINUTE)
@@ -260,6 +266,118 @@ def test_a_touch_changes_mood_and_day_once_and_repeats_count_on_one_line(tmp_pat
     asyncio.run(run())
 
 
+def test_light_touch_after_rejection_is_felt_without_resetting_her_mood(tmp_path):
+    async def run():
+        client = FakeClient()
+        service, clock = service_with(tmp_path, client)
+        await service.start()
+        try:
+            service.on_turn("a", chat_id="c1", user_text="别说了，话真多，闭嘴吧",
+                            reply_text="行。", input_mode="audio", client=client, mood="委屈")
+            assert service.moods["a"].tone == "hurt"
+            clock["now"] += 1000
+            service.on_event("a", touch())
+            assert service.moods["a"].tone == "hurt"
+            assert "额头" in service.day["a"][0]["text"]
+            assert service.snapshot("a")["alice"]["palette_hurt"]
+        finally:
+            await service.close()
+    asyncio.run(run())
+
+
+def test_late_reflection_never_rewinds_a_new_sensation_even_when_a_chat_ends(tmp_path):
+    async def run():
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def delayed_reply(system, user, *, max_tokens):
+            started.set()
+            await resume.wait()
+            return json.dumps({"mood": {"word": "开心", "why": "聊得来", "level": 4,
+                                        "private": False}, "entries": [], "self": []})
+
+        client = FakeClient()
+        service, clock = service_with(tmp_path, client)
+        service.alice_chat = SimpleNamespace(complete=delayed_reply)
+        await service.start()
+        try:
+            for count in (4, 2):
+                started.clear()
+                resume.clear()
+                for _ in range(count):
+                    clock["now"] += 1000
+                    service.on_turn("a", chat_id="c1", user_text="我们去看星星吧",
+                                    reply_text="好啊。", input_mode="audio", client=client, mood="开心")
+                if count == 4:
+                    await asyncio.wait_for(started.wait(), 1)
+                clock["now"] += 1000
+                service.on_event("a", touch(level=5))
+                latest = service.affect["a"]
+                assert service.moods["a"].tone == "startled"
+                service._close_stretch("a")
+                await asyncio.wait_for(started.wait(), 1)
+                resume.set()
+                await settled(service)
+                assert service.affect["a"] == latest
+            assert service.alice_stats["a"]["reflect_runs"] == 2
+        finally:
+            resume.set()
+            await service.close()
+    asyncio.run(run())
+
+
+def test_a_new_press_takes_precedence_over_a_late_appraisal(tmp_path):
+    async def run():
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        async def delayed_appraisal(state, questions):
+            started.set()
+            await resume.wait()
+            return {"mood": {"choice": "moved", "confidence": 1}}, "test"
+
+        client = FakeClient()
+        client.ask_decision = delayed_appraisal
+        service, clock = service_with(tmp_path, client)
+        await service.start()
+        try:
+            service.on_turn("a", chat_id="c1", user_text="你辛苦了", reply_text="没事",
+                            input_mode="audio", client=client)
+            await asyncio.wait_for(started.wait(), 1)
+            clock["now"] += 100
+            service.on_event("a", touch(level=5))
+            resume.set()
+            await settled(service)
+            assert service.moods["a"].tone == "startled"
+        finally:
+            resume.set()
+            await service.close()
+    asyncio.run(run())
+
+
+def test_normal_speaking_path_shares_a_definition_only_with_its_speaker(tmp_path):
+    async def run():
+        client = FakeClient()
+        client._mouth = object()
+        service, _clock = service_with(tmp_path, client)
+        view = {"count": 1, "names": ["张三"]}
+        service.runtime.room_monitors["a"] = SimpleNamespace(people_view=lambda: view)
+        await service.start()
+        try:
+            service.on_turn("a", chat_id="c1", user_text="我们管值夜班叫守塔", reply_text="懂了",
+                            input_mode="audio", client=client, mood="开心")
+            assert "守塔" in service.hint("a", brief=True)
+            assert "守塔" not in service.hint("a", brief=True, keyboard=True)
+            view.update(count=2, names=["张三", "李四"])
+            assert "守塔" not in service.hint("a", brief=True)
+            service.on_turn("a", chat_id="c1", user_text="我们管奶茶叫快乐水", reply_text="好",
+                            input_mode="audio", client=client, mood="开心")
+            view.update(count=1, names=["张三"])
+            assert "快乐水" not in service.hint("a", brief=True)
+            await settled(service)
+        finally:
+            await service.close()
+    asyncio.run(run())
+
+
 def test_each_turn_tires_her_and_the_decision_model_reading_moves_her_mood(tmp_path):
     async def run():
         client = FakeClient({"choice": "moved", "confidence": .9})
@@ -276,6 +394,27 @@ def test_each_turn_tires_her_and_the_decision_model_reading_moves_her_mood(tmp_p
             assert service.moods["a"].reason == "张三关心了你"
             assert "张三关心了你" in service.hint("a")
             assert service.stats["a"]["last_appraisal"]["applied"] is True
+        finally:
+            await service.close()
+    asyncio.run(run())
+
+
+def test_worry_for_a_new_face_saves_her_mood_without_inventing_a_bond(tmp_path):
+    async def run():
+        client = FakeClient()
+        client.speakers = None
+        service, _clock = service_with(tmp_path, client)
+        service.runtime.room_monitors["a"] = SimpleNamespace(
+            people_view=lambda: {"count": 1, "names": ["阿梨"]})
+        await service.start()
+        try:
+            service.on_turn("a", chat_id="c1", user_text="我今天有点难过", reply_text="我陪你坐会儿。",
+                            input_mode="audio", client=client, mood="心疼")
+            await asyncio.gather(*service.tasks)
+            await settled(service)
+            assert rows.load_mood(service.store, "a")["reason"] == "阿梨好像遇到了难事"
+            assert "阿梨" not in service.attachments["a"]
+            assert "阿梨" not in rows.load_attachments(service.store, "a")
         finally:
             await service.close()
     asyncio.run(run())

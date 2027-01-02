@@ -10,6 +10,7 @@ import math
 
 import httpx
 
+from annie_adapters.model_usage import record_usage
 from annie_adapters.net import cloud_proxy
 
 DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -39,10 +40,20 @@ class AddresseeJudge:
                              {"role": "user", "content": user}]}
         if self.model.startswith(("qwen3", "deepseek")):
             body["enable_thinking"] = False
-        response = await self.client.post(self.url, json=body,
-                                          headers={"Authorization": f"Bearer {self.key}"})
-        response.raise_for_status()
-        choice = response.json()["choices"][0]
+        request_id = usage = None
+        status = "no_response"
+        try:
+            response = await self.client.post(self.url, json=body,
+                                              headers={"Authorization": f"Bearer {self.key}"})
+            status = response.status_code
+            request_id = response.headers.get("x-request-id")
+            response.raise_for_status()
+            packet = response.json()
+            request_id = request_id or packet.get("id")
+            usage = packet.get("usage")
+        finally:
+            record_usage("addressee", self.model, status, request_id, usage)
+        choice = packet["choices"][0]
         to = json.loads(choice["message"]["content"]).get("to")
         if to not in {"robot", "other"}:
             raise ValueError("addressee judge returned no choice")

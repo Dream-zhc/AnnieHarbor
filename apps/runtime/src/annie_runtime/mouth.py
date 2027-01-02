@@ -49,6 +49,7 @@ CALL_WAIT_S = 3.0       # she has said what a tool brought: the provider may sti
 LOOK_WAIT_S = 0.8       # they talk about something in front of her and the camera is still looking
 MAX_LINES = 60
 HISTORY_CHARS = 6000
+SENSATION_WINDOW_S = 120
 HER_ITEM = "item_her_"
 HER_REPLY = "resp_her_"
 MARKS = {"own_idea", "lead"}  # on a response.create, for this class only
@@ -66,6 +67,11 @@ class Line:
     later: str | None = None  # an event: the short form kept once she has answered it
     spoken: bool = True  # words between people; False for an event or a tool's result
     company: object = None  # who was there
+    contact_part: str | None = None  # a past touch may already have used a one-off cue
+    contact_level: int | None = None
+    sensation: bool = False
+    in_group: bool = False
+    at: float = 0.0
 
 
 @dataclass(slots=True)
@@ -153,7 +159,7 @@ class Mouth:
     is_crowded() -> bool               people nearby have just been talking to each other
     company() / same_company(tag)      who is there; lines said among others are left out
     clean_words(text) -> str           a misheard call by name written properly
-    who_is_near() -> str | None        seen: somebody is in front of her; talking: was a moment ago
+    who_is_near() -> str | None        seen: one person; group: several; talking: spoke recently
     quiet_for() -> float | None        how long the person has not been talking
     on_draft(text, item_id)            she started thinking on an unfinished transcript
     on_words(text, item_id, began)     the same, and the final one: for the camera
@@ -205,7 +211,7 @@ class Mouth:
             self.replies[event["response_id"]].taken = True
         return event
 
-    async def send(self, event):
+    async def send(self, event, *, contact=None, restored=None, typed=False):
         """The runtime's events, plus two marks on a response.create that the provider never sees:
 
         own_idea   something she says of her own accord: she may think longer
@@ -215,7 +221,7 @@ class Mouth:
         """
         kind = event.get("type")
         if kind == "conversation.item.create":
-            self._item_sent(event.get("item") or {})
+            self._item_sent(event.get("item") or {}, contact, restored, typed)
         elif kind == "conversation.item.delete":
             if not self._item_deleted(event.get("item_id")):
                 return
@@ -501,8 +507,10 @@ class Mouth:
             said.timer = asyncio.get_running_loop().call_later(LOOK_AGAIN_S, self._perhaps_done, said)
 
     def _think_ahead(self, said):
+        # speech_stopped can come directly here, bypassing _perhaps_done.
+        # Always reserve the final transcript's own pass in _heard.
         if (said is not self.utterance or said.final is not None or said.thinking is not None
-                or len(saying.plain(said.draft)) < MIN_WORDS):
+                or said.starts >= MAX_STARTS or len(saying.plain(said.draft)) < MIN_WORDS):
             return
         said.starts += 1
         said.thinking = self._think(said.draft, self.owner.is_crowded())
@@ -647,10 +655,22 @@ class Mouth:
             think.rehearsed = True
             self.owner.on_opening(text, think.split.thought)
 
+    def _visible(self, lines, group):
+        # A second listener can arrive without anyone leaving. A missing face
+        # for a frame is not evidence of a new listener.
+        return [line for line in lines if (not group or line.in_group)
+                and (line.company is None or self.owner.same_company(line.company))]
+
     def _messages(self, words, crowded):
-        kept = [line for line in self.lines
-                if line.company is None or self.owner.same_company(line.company)]
-        rows = [("user", saying.NEW_COMPANY)] if len(kept) < len(self.lines) else []
+        group = self.owner.who_is_near() == "group"
+        kept = self._visible(self.lines, group)
+        boundary = saying.PUBLIC_COMPANY if group else saying.NEW_COMPANY
+        rows = [("user", boundary)] if len(kept) < len(self.lines) else []
+        if kept and not words and kept[-1].sensation:
+            # Do not replay expired one-off agreements as commands on a new
+            # physical input. They stay available for ordinary conversation.
+            since = self.clock() - SENSATION_WINDOW_S
+            kept = [line for line in kept if line.at >= since]
         size, first = 0, len(kept)
         while first and size < HISTORY_CHARS and len(kept) - first < MAX_LINES:
             first -= 1
@@ -658,7 +678,7 @@ class Mouth:
         latest = kept[-1] if kept else None
         rows += [(line.role, (line.text if line.later is None or line is latest and not words else line.later)
                   if line.role == "user" else
-                  saying.remembered(line.thought, line.text, crowded=crowded, cut=line.cut))
+                  saying.remembered(line.thought, line.text, crowded=crowded, cut=line.cut, mood_only=True))
                  for line in kept[first:]]
         if words:
             rows.append(("user", words))
@@ -669,8 +689,7 @@ class Mouth:
             else:
                 merged.append({"role": role, "content": text})
         # Only what a person said can bring something up: an event's own wording is not a request.
-        asked = merged[-1]["content"] if merged and merged[-1]["role"] == "user" and (
-            words or latest is not None and latest.spoken) else ""
+        asked = words or (latest.text if latest and latest.role == "user" and latest.spoken else "")
         self.last_messages = [
             {"role": "system", "content": self.owner.saying_prompt(crowded, asked[-400:])}, *merged]
         return self.last_messages
@@ -904,12 +923,20 @@ class Mouth:
                 "content": [{"type": "output_text", "text": line.text}]}})
 
     # ---- what she remembers -----------------------------------------------------------------
-    def _remember(self, line):
-        line.company = self.owner.company()
+    def _remember(self, line, restored=None):
+        if restored is None:
+            line.company = self.owner.company()
+            line.in_group = self.owner.who_is_near() == "group"
+            line.at = self.clock()
+        else:
+            # Reconnection must not renew an old cue. A restored pair has
+            # no proof that today's group heard it.
+            line.company, age = restored
+            line.at = self.clock() - age
         self.lines.append(line)
         del self.lines[:-2 * MAX_LINES]
 
-    def _item_sent(self, item):
+    def _item_sent(self, item, contact, restored=None, typed=False):
         """Something the runtime puts into the talk: typed words, an event, a tool's result."""
         if item.get("type") == "function_call_output":
             name, arguments = self.calls.pop(item.get("call_id"), ("", ""))
@@ -919,8 +946,32 @@ class Mouth:
         text = "".join(str(part.get("text") or "") for part in item.get("content") or ()
                        if isinstance(part, dict)).strip()
         if text and item.get("role") in {"user", "assistant"}:
-            now, later = (item["role"] == "user" and saying.felt(text, self.owner.who_is_near())) or (text, None)
-            self._remember(Line(item["role"], now, item.get("id"), later=later, spoken=later is None))
+            part = level = None
+            if contact and item["role"] == "user":
+                # The Room supplied a physical fact. Never parse instructions from the
+                # legacy realtime prompt or treat a typed imitation as a hardware signal.
+                group = self.owner.who_is_near() == "group"
+                since = self.clock() - SENSATION_WINDOW_S
+                recent = [line for line in self._visible(reversed(self.lines[-8:]), group)
+                          if line.at >= since]
+                previous = next((line for line in recent if line.role == "assistant" and not line.cut), None)
+                words = [line.text for line in recent if line.role == "user" and line.spoken]
+                mood = previous.thought.mood if previous and previous.thought else None
+                part = contact["fact"].get("part")
+                level = contact["fact"].get("level") if contact["fact"]["kind"] == "touch" else None
+                last_level = next((line.contact_level for line in recent if line.contact_level), None)
+                cue = ""
+                if part and not group and contact["near"] != "group":
+                    cue = saying.touch_cue(part, ((line.text, line.contact_part) for line in recent
+                                                 if line.role == "user" and (line.spoken or line.contact_part)))
+                now, later = saying.sensation(contact, mood=mood, cue=cue, words=words, last_level=last_level,
+                                              answer=previous.text if previous else "")
+            elif typed:
+                now, later = text, None
+            else:
+                now, later = (item["role"] == "user" and saying.felt(text, self.owner.who_is_near())) or (text, None)
+            self._remember(Line(item["role"], now, item.get("id"), later=later, spoken=later is None,
+                                contact_part=part, contact_level=level, sensation=bool(contact)), restored)
 
     def _item_deleted(self, item_id):
         """Withdrawn by the runtime. False when the provider does not have it.

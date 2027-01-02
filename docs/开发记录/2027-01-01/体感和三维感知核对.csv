@@ -1,0 +1,9 @@
+﻿输入包,后端事实,原三维事实,修改后三维事实,原先一致,现已一致,每组次数,90毫秒内在采样点有朝向反应,260毫秒采样点有表情指令
+"{""type"":""pressure"",""sensor_type"":""pressure"",""id"":1,""name"":""额头"",""level"":1}","{""kind"":""touch"",""part"":""额头"",""level"":1}","{""kind"":""touch"",""level"":1,""part"":""额头""}","{""kind"":""touch"",""level"":1,""part"":""额头""}",1,1,100,100,94
+"{""type"":""pressure"",""sensor_type"":""pressure"",""id"":2,""name"":""鼻子"",""level"":1}","{""kind"":""touch"",""part"":""鼻子"",""level"":1}","{""kind"":""touch"",""level"":1,""part"":""鼻子""}","{""kind"":""touch"",""level"":1,""part"":""鼻子""}",1,1,100,100,92
+"{""type"":""pressure"",""sensor_type"":""pressure"",""id"":3,""name"":""脸颊"",""level"":1}","{""kind"":""touch"",""part"":""脸颊"",""level"":1}","{""kind"":""touch"",""level"":1,""part"":""脸颊""}","{""kind"":""touch"",""level"":1,""part"":""脸颊""}",1,1,100,100,90
+"{""type"":""pressure"",""sensor_type"":""pressure"",""id"":4,""name"":""肩膀"",""level"":1}","{""kind"":""touch"",""part"":""肩膀"",""level"":1}","{""kind"":""touch"",""level"":1,""part"":""肩膀""}","{""kind"":""touch"",""level"":1,""part"":""肩膀""}",1,1,100,100,92
+"{""type"":""pressure"",""sensor_type"":""pressure"",""id"":1,""name"":""额头"",""level"":5}","{""kind"":""touch"",""part"":""额头"",""level"":5}","{""kind"":""touch"",""level"":5,""part"":""额头""}","{""kind"":""touch"",""level"":5,""part"":""额头""}",1,1,100,100,85
+"{""type"":""robot_event"",""data"":{""event_type"":""sensor.touch"",""payload"":{""id"":""head"",""level"":1}}}","{""kind"":""touch"",""part"":""头顶"",""level"":1}",null,"{""kind"":""touch"",""level"":1,""part"":""头顶""}",0,1,100,100,86
+"{""type"":""pressure"",""sensor_type"":""pressure"",""id"":5,""name"":""距离过近"",""distance"":148.0}","{""kind"":""radar"",""close"":true}",null,"{""kind"":""radar"",""close"":true}",0,1,100,100,91
+"{""type"":""gas"",""level"":1}","{""kind"":""gas"",""level"":1}","{""kind"":""gas"",""level"":1}","{""kind"":""gas"",""level"":1}",1,1,100,100,84

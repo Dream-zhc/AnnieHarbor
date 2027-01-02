@@ -223,10 +223,24 @@ def test_a_touch_is_answered_at_once_even_after_sad_words():
     talk(body)
 
 
+def test_typing_an_event_packet_is_not_a_body_observation(tmp_path):
+    async def body(client, provider, writer):
+        text = touch()
+        await client.submit_text(text, source="user")
+        for event in (created("r1"), *answer("r1", CANNED)):
+            provider.inbound.put_nowait(event)
+        await until(lambda: events(client, "turn.done"))
+        assert writer.asked[-1][-1]["content"] == text
+        assert not events(client, "body.perceived")
+        assert all(not line.sensation for line in client.socket.lines)
+        assert all("typed" not in event and "restored" not in event for event in provider.outbound)
+    live(tmp_path, body)
+
+
 def test_an_event_is_told_in_a_line_and_kept_as_less():
     now, later = felt(touch())
     assert later == "（没人说话。有人轻轻碰了你的额头。）" and now.startswith(later)
-    assert "约好的信号就照办" in now and "不会疼" in now
+    assert "碰对地方就直接说那句" in now and "碰错了别说破" in now and "不会疼" in now
     assert "不借机拉回" not in now and "性格" not in now and len(now) < 160  # that page is the realtime model's
     policy = EventPolicy(habituation=True)
     again = [felt(touch(part, policy=policy)) for part in (4, 1, 3)][-1][0]
@@ -238,9 +252,9 @@ def test_an_event_is_told_in_a_line_and_kept_as_less():
     assert felt(touch() + said) == (now, later)  # she sees her own lines
 
 
-def test_whoever_touches_her_is_the_one_she_sees_or_was_talking_to(tmp_path):
+def test_a_lone_visitor_can_be_addressed_but_gaze_does_not_identify_a_hand(tmp_path):
     told = {near: felt(touch(), near)[0] for near in ("seen", "talking", None)}
-    assert "就是你面前正看着的这个人" in told["seen"] and "多半就是正跟你说话" in told["talking"]
+    assert "面前只有这一位" in told["seen"] and "多半就是正跟你说话" in told["talking"]
     assert "没看见是谁" in told[None] and len(set(told.values())) == 3
     assert all("{" not in text for text in told.values())
     # The one who came close with a secret stays the one who had it (“保密？保什么密”).
@@ -252,6 +266,12 @@ def test_whoever_touches_her_is_the_one_she_sees_or_was_talking_to(tmp_path):
     assert near[1] == "（面前这位没出声，凑到你跟前，离得很近。）" and "别躲别赶" in near[0]
     smell = felt("【外部事件，非用户发言】" + GAS_PROMPT, "seen")
     assert smell[1].startswith("（没人说话。你闻到了一股气味")  # nobody did that
+    for event in (touch(), "【外部事件，非用户发言】" + RADAR_PROMPT):
+        told_now, history = felt(event, "group")
+        assert "没看清是哪位" in history and told_now.startswith(history)
+        assert "面前这位" not in told_now and "{who}" not in told_now
+        assert "别点名" in told_now and "别点名" not in history
+    assert felt("【外部事件，非用户发言】" + GAS_PROMPT, "group") == smell
 
     async def body(client, provider, writer):
         assert client.who_is_near() is None
@@ -259,8 +279,10 @@ def test_whoever_touches_her_is_the_one_she_sees_or_was_talking_to(tmp_path):
         assert client.who_is_near() == "talking"
         client.people_view = lambda: {"count": 0, "names": [], "gaze_name": None}
         assert client.who_is_near() is None  # she looks, and nobody is there
-        client.people_view = lambda: {"count": 2, "names": [], "gaze_name": None}
+        client.people_view = lambda: {"count": 1, "names": [], "gaze_name": None}
         assert client.who_is_near() == "seen"
+        client.people_view = lambda: {"count": 2, "names": ["小吴", "小周"], "gaze_name": "小吴"}
+        assert client.who_is_near() == "group"
     live(tmp_path, body)
 
 
@@ -338,10 +360,12 @@ def test_the_runtime_marks_only_her_own_thoughts_and_names_the_author(tmp_path):
 
     async def body(client, provider, writer):
         writer.answers["额头"] = "【害羞：好痒】哎，干嘛。"
+        writer.answers["肩膀"] = "生日快乐！"  # no mood prefix, still the writer's line
         smart.answers["一句想说"] = "【平静：这会儿静】今天挺安静。"
         route = client.robot_runtime.events.route
         for kind, transport, payload, author, said in (
                 ("sensor.pressure", "t", {"id": 1, "level": 1}, "writer", "哎，干嘛。"),
+                ("sensor.pressure", "t", {"id": 4, "level": 1}, "writer", "生日快乐！"),
                 ("inner.thought", "inner:a", {"prompt": "你心里正有一句想说的话：好安静。"}, "smart", "今天挺安静。")):
             client._last_conversation_activity_t = -1e9
             route("a", NormalizedEvent(kind=kind, source="t", payload=payload), transport)

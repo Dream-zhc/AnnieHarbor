@@ -10,6 +10,7 @@ from annie_core import RobotUnavailableError
 GREETING_QUIET_SECONDS = 20  # no greeting within this long of the last conversation
 # Body contact and gas cut her own reply short instead of waiting behind it.
 INTERRUPTING_KINDS = frozenset({"sensor.touch", "sensor.pressure", "sensor.gas"})
+PERSONAL_KINDS = frozenset({"sensor.touch", "sensor.pressure", "sensor.radar"})
 RETRY_HOLD_SECONDS = 0.4  # the provider's speech start lands before the next try
 RETRIES = 2
 
@@ -26,6 +27,24 @@ class EventService:
         self.wakeups = {robot_id: asyncio.Event() for robot_id in runtime.robots}
         self.tasks = {}
         self.last_context_notice = {}
+        self._visitors = {}  # per robot; keep names out of the public event history
+
+    def _visitor_epoch(self, robot_id, chat_id):
+        """Forget a run of pokes only on positive evidence of a change, never on a missed frame."""
+        client = self.runtime.realtime.get(robot_id)
+        get_company = getattr(client, "company", None)
+        tag = get_company() if get_company else None
+        name, audience = tag or (None, None)
+        previous, last, epoch = self._visitors.get(robot_id, ((chat_id, audience), None, 0))
+        if previous != (chat_id, audience) or (name and last and name != last):
+            self.policies[robot_id].new_visitors()
+            epoch += 1
+            last = None
+        self._visitors[robot_id] = (chat_id, audience), name or last, epoch
+        return epoch
+
+    def _visitor_changed(self, robot_id, row):
+        return "visitor_epoch" in row and row["visitor_epoch"] != self._visitor_epoch(robot_id, row["chat_id"])
 
     def snapshot(self, robot_id):
         data = self.policies[robot_id].snapshot(time.time_ns() // 1_000_000)
@@ -57,10 +76,19 @@ class EventService:
 
     def route(self, robot_id, event, transport):
         robot = self.runtime.robots[robot_id]
+        identity = robot.session_state()
+        personal = event.kind in PERSONAL_KINDS
+        if personal:
+            epoch = self._visitor_epoch(robot_id, identity["chat_id"])
         row = self.policies[robot_id].route(
             event, robot_id=robot_id, transport=transport,
-            identity=robot.session_state(), now_ms=time.time_ns() // 1_000_000,
+            identity=identity, now_ms=time.time_ns() // 1_000_000,
         )
+        client = self.runtime.realtime.get(robot_id)
+        if client is not None and "perception" in row:
+            # A reflex can start even if she must wait for the speaker or chooses to stay quiet.
+            client.publish("body.perceived", fact=row["perception"], event_id=row["event_id"],
+                           observed_ms=row["observed_ms"], decision=row["decision"])
         if row["decision"] == "need_response":
             inner = getattr(self.runtime, "inner_life", None)
             if inner is not None:
@@ -75,6 +103,13 @@ class EventService:
                 row.update(status="dropped", reason="queue_full")
             else:
                 row["status"] = "waiting"
+                if personal:
+                    row["visitor_epoch"] = epoch
+                if "perception" in row:
+                    row["contact"] = {
+                        "near": client.who_is_near(), "fact": row["perception"],
+                        "repetition": row["repetition"],
+                    }
                 self.pending[robot_id].append(row)
                 self.wake(robot_id)
         elif row["decision"] == "habituated":
@@ -130,6 +165,14 @@ class EventService:
         pending, wakeup = self.pending[robot_id], self.wakeups[robot_id]
         robot = self.runtime.robots[robot_id]
         while self.runtime.started and pending:
+            # Greetings wait for a quiet room. Do not let one spend a touch's entire lifetime.
+            if pending[0].get("wait_for_quiet"):
+                for index, candidate in enumerate(pending):
+                    if not candidate.get("wait_for_quiet"):
+                        if candidate["kind"].startswith("sensor."):
+                            del pending[index]
+                            pending.appendleft(candidate)
+                        break
             row = pending[0]
             now_ms = time.time_ns() // 1_000_000
             if row["expires_at_ms"] <= now_ms:
@@ -144,6 +187,11 @@ class EventService:
                 self._publish(robot_id, row)
                 continue
             client = self.runtime.realtime.get(robot_id)
+            if self._visitor_changed(robot_id, row):
+                pending.popleft()
+                row.update(status="dropped", reason="visitor_changed")
+                self._publish(robot_id, row)
+                continue
             hold = row.get("retry_at", 0) - time.monotonic()
             if client is None or not client.ready:
                 blocked = "realtime_unavailable"
@@ -158,6 +206,8 @@ class EventService:
                 if blocked is not None and self._may_interrupt(row, robot, client):
                     await client.cancel(cancel_source="external_event")
                     row["interrupted"] = True
+                    if self._visitor_changed(robot_id, row):
+                        continue  # drop it at the head of the loop before submitting
                     # The speaker's own state report lags the local stop: do not wait on it.
                     busy = client.speech_active or client.turn_id or client.response_id
                     blocked = "model_busy" if busy else None

@@ -110,6 +110,44 @@ def test_a_habituated_event_is_answered_with_a_motion_not_a_turn():
     assert not service.pending["a"]
 
 
+def test_changing_visitors_resets_personal_repetition_but_not_physical_signals():
+    client = Client()
+    client.company = lambda: (name, audience)
+    chat, name, audience = "one", "阿梨", 1
+    rt = SimpleNamespace(robots={"a": SimpleNamespace(session_state=lambda: {"chat_id": chat})},
+                         realtime={"a": client}, started=False)
+    service = EventService(rt, habituation=True)
+
+    def route(level=1, kind="sensor.pressure"):
+        return service.route("a", NormalizedEvent(kind, {"id": 4, "level": level}), "room")
+
+    assert route()["decision"] == "need_response"
+    route(0)
+    assert route()["prompt"].endswith(BRIEF_AGAIN)
+    assert route(kind="sensor.gas")["decision"] == "need_response"
+    route(0, "sensor.gas")
+    assert route(kind="sensor.radar")["decision"] == "need_response"
+    name = None  # brief loss of recognition
+    route(0)
+    assert route()["decision"] == "habituated"
+    name = "小周"
+    assert route()["reason"] == "sensor_held"
+    assert route(kind="sensor.radar")["reason"] == "cooldown"
+    assert route(kind="sensor.gas")["prompt"].endswith(BRIEF_AGAIN)
+    route(0)
+    first = route()
+    assert first["decision"] == "need_response"
+    assert BRIEF_AGAIN not in first["prompt"] and "这一分钟里" not in first["prompt"]
+    route(0)
+    assert route()["prompt"].endswith(BRIEF_AGAIN)
+    name, audience = None, 2
+    route(0)
+    assert BRIEF_AGAIN not in route()["prompt"]
+    chat = "two"
+    route(0)
+    assert BRIEF_AGAIN not in route()["prompt"]
+
+
 class Actions:
     enabled = True
     allowlist = ("shy", "fast_double_blink")

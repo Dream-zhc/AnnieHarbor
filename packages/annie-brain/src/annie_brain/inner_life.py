@@ -245,8 +245,8 @@ def event_feeling(kind, payload):
         return {"valence": 0.0, "energy": 0.03, "diary_kind": "smell",
                 "diary": "闻到一股说不上来的气味"}
     if kind == "sensor.radar":
-        return {"valence": -0.02, "energy": 0.04, "tone": "startled",
-                "reason": "有人突然凑得很近", "diary_kind": "close", "diary": "有人突然凑得很近"}
+        # The radar reports distance, not speed or intent. They may have agreed to whisper.
+        return {"valence": 0.0, "energy": 0.04, "diary_kind": "close", "diary": "有人凑得很近"}
     name = _name(payload.get("name"))
     if kind == "vision.known_arrival" and name:
         return {"valence": 0.25, "energy": 0.05, "tone": "happy", "reason": f"{name}来了",

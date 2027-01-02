@@ -216,6 +216,7 @@ class InnerLifeService:
         self.heard_from = {robot_id: deque(maxlen=8) for robot_id in robots}  # (chat, name, audience)
         self.last_felt = dict.fromkeys(robots)  # the last appraisal her own mood word gave
         self.turn_seq = dict.fromkeys(robots, 0)
+        self.body_seq = dict.fromkeys(robots, 0)
         self.alice_stats = {
             robot_id: {
                 "thoughts_generated": 0, "thought_failures": 0,
@@ -433,7 +434,9 @@ class InnerLifeService:
             lines.append("前文有别的访客说过的话，和眼前这位无关。")
         scope = self._feeling_scope(chat_id, who)
         mood = settle(self._mood_with(robot_id, who), now)
-        if self.mood_scope[robot_id] == scope and mood_hint(mood, now):
+        if is_palette_hurt_here(self.palette_mood[robot_id], scope, now):
+            lines.append("刚才有点受伤，还没完全缓过来。")
+        elif self.mood_scope[robot_id] == scope and mood_hint(mood, now):
             lines.append(mood_text(mood, now))
         elif self.affect[robot_id].scope == scope:
             feeling = affect_card_line(self.affect[robot_id], scope, now, allow_reason=False)
@@ -614,6 +617,15 @@ class InnerLifeService:
         if feeling is None:
             return
         now = self.clock()
+        self.body_seq[robot_id] += 1
+        # A light touch in a conversation is not proof she enjoyed it, forgave someone
+        # or stopped worrying. Keep the arousal and diary entry, let her own response decide.
+        last = self.last_turn_ms[robot_id]
+        mood = settle(self.moods[robot_id], now)
+        if (feeling["diary_kind"] == "touch" and feeling.get("tone") == "happy"
+                and ((last is not None and now - last < self.close_ms and mood.tone != "happy")
+                     or (mood.tone in {"hurt", "worried", "startled"} and mood_hint(mood, now)))):
+            feeling = {**feeling, "valence": 0.0, "tone": None, "reason": None}
         self.moods[robot_id] = feel(
             self.moods[robot_id], now, valence=feeling["valence"], energy=feeling["energy"],
             tone=feeling.get("tone"), reason=feeling.get("reason"), interaction=True)
@@ -672,10 +684,10 @@ class InnerLifeService:
         now = self.clock()
         self.unanswered_proactive[robot_id] = 0
         self.turn_seq[robot_id] += 1
-        turn_seq = self.turn_seq[robot_id]
         lab = self._brief_enabled(robot_id) or self._mai_enabled(robot_id)
         who = self._partner(robot_id, alone=lab) if input_mode == "audio" else None
-        if who and lab:
+        if who and (lab or (getattr(client, "_mouth", None) is not None
+                            and self._partner(robot_id, alone=True) == who)):
             self.shared_speech.observe(robot_id, chat_id, who, user_text)
         style_id, style_label, _style_self = self._client_style(client)
         self.moods[robot_id] = feel(self.moods[robot_id], now, energy=-TURN_ENERGY_COST,
@@ -746,6 +758,7 @@ class InnerLifeService:
             self.reply_owner[robot_id][chat_id] = owner
             self.recent_replies[robot_id].pop(chat_id, None)
             self.spoke_at[robot_id].pop(chat_id, None)
+            self.involvement[robot_id].pop(chat_id, None)
         if reply_text and reply_text.strip():
             self.spoke_at[robot_id][chat_id] = now
             self.feedback[robot_id] = record_her_reply(self.feedback[robot_id], now, proactive=False)
@@ -772,6 +785,7 @@ class InnerLifeService:
                                                 "started_ms": now, "last_ms": now}
         stretch["turns"].append((user_text[:200], (reply_text or "")[:200]))
         stretch["last_ms"] = now
+        stretch["revision"] = self._current_revision(robot_id)
         turn_index = len(stretch["turns"])
         # Alice reflect.ts involvement counter: trigger subjective reflection every 4 turns.
         inv = self.involvement[robot_id].get(chat_id, 0) + 1
@@ -780,6 +794,7 @@ class InnerLifeService:
             self.involvement[robot_id][chat_id] = 0
             self._spawn(self._alice_reflect(
                 robot_id, chat_id, list(stretch["turns"]), stretch["who"], style_label or "机灵",
+                revision=stretch["revision"],
             ), owner=(robot_id, who))
         else:
             self.involvement[robot_id][chat_id] = inv
@@ -787,7 +802,7 @@ class InnerLifeService:
             self._close_stretch(robot_id)
         if not is_plain_acknowledgement(user_text):
             self._spawn(self._appraise(
-                robot_id, client, chat_id, turn_seq, turn_index, user_text, reply_text or "", who,
+                robot_id, client, chat_id, stretch["revision"], turn_index, user_text, reply_text or "", who,
                 sync_signals, mood,
             ), owner=(robot_id, who))
         self._notify(robot_id)
@@ -800,8 +815,12 @@ class InnerLifeService:
                 valence=affect_valence_at(self.affect[robot_id], now),
                 stop=stop, let_go=let_go, is_public=is_public, style_id=style_id,
             )
+            # Worry changes her mood but need not create a bond with a new visitor.
+            attachment = updated_map.get(who)
+            if attachment is None:
+                return
             self.attachments[robot_id] = updated_map
-            rec_dict = updated_map[who].to_dict()
+            rec_dict = attachment.to_dict()
             self._write(robot_id, lambda: rows.save_attachment(
                 self.store, robot_id, who, rec_dict))
         else:
@@ -978,8 +997,12 @@ class InnerLifeService:
         snap = getattr(client, "persona_snapshot", None) or {}
         return snap.get("style_id"), profile.get("label"), profile.get("self") or ""
 
-    async def _appraise(self, robot_id, client, chat_id, turn_seq, turn_index,
+    def _current_revision(self, robot_id):
+        return self.turn_seq[robot_id], self.body_seq[robot_id], self.audience[robot_id]
+
+    async def _appraise(self, robot_id, client, chat_id, revision, turn_index,
                         user_text, reply_text, who, sync_signals=None, mood=None):
+        turn_seq = revision[0]
         ask = getattr(client, "ask_decision", None)
         if mood is not None:
             # A mood lasts longer than what caused it: “委屈” three replies in a row is one hurt.
@@ -1016,35 +1039,23 @@ class InnerLifeService:
                 stats["appraisals"] += 1
                 answer = answers.get("mood") if isinstance(answers, dict) else None
                 choice = answer.get("choice") if isinstance(answer, dict) else None
+                # Keep the impression for her private recollection of that turn. Only a
+                # current reading can affect how she feels or moves in front of someone now.
                 effect = appraisal_feeling(answer, who)
+                current = revision == self._current_revision(robot_id)
                 now = self.clock()
                 stats["last_appraisal"] = {
                     "choice": choice,
                     "confidence": answer.get("confidence") if isinstance(answer, dict) else None,
-                    "applied": effect is not None, "model": model, "ts_ms": now}
+                    "applied": current and effect is not None, "model": model, "ts_ms": now}
                 already_stung = bool(
                     sync_signals and (sync_signals.stop or sync_signals.hush or sync_signals.tone == "hostile")
                 )
                 already_apology = bool(sync_signals and sync_signals.let_go)
                 if effect is not None and self.started and not (already_stung and effect[1] == "hurt"):
                     valence, tone, reason = effect
-                    # Do not let a casual joke/apology instantly overwrite an active hurt lock
-                    # unless the user actually apologized.
-                    if not (is_palette_hurt_here(self.palette_mood[robot_id], feeling_scope, now)
-                            and tone in {"happy", "moved"} and not already_apology):
-                        self.mood_scope[robot_id] = feeling_scope
-                        self.moods[robot_id] = feel(self.moods[robot_id], now, valence=valence,
-                                                    tone=tone, reason=reason)
-                        self.affect[robot_id] = appraise_affect(
-                            self.affect[robot_id], word=_TONE_WORD.get(tone, tone),
-                            target_valence=_TONE_TARGET_VALENCE.get(tone, valence),
-                            why=reason, scope=feeling_scope, now_ms=now,
-                        )
                     refined = detect_turn_tone_signals(
                         user_text, appraisal_choice=choice, style_id=style_id,
-                    )
-                    self.palette_mood[robot_id] = update_palette_mood(
-                        self.palette_mood[robot_id], feeling_scope, now, signals=refined,
                     )
                     if not already_stung and not already_apology:
                         view = self._view(robot_id)
@@ -1055,11 +1066,27 @@ class InnerLifeService:
                             let_go=refined.let_go,
                             is_public=is_public, style_id=style_id,
                         )
-                    self._save_mood(robot_id)
-                    self._notify(robot_id)
-                    motions = getattr(self.runtime, "motions", None)
-                    if motions is not None:
-                        motions.on_feeling(robot_id, tone, reason)
+                    if current:
+                        # Do not let a casual joke/apology instantly overwrite an active hurt lock
+                        # unless the user actually apologized.
+                        if not (is_palette_hurt_here(self.palette_mood[robot_id], feeling_scope, now)
+                                and tone in {"happy", "moved"} and not already_apology):
+                            self.mood_scope[robot_id] = feeling_scope
+                            self.moods[robot_id] = feel(self.moods[robot_id], now, valence=valence,
+                                                        tone=tone, reason=reason)
+                            self.affect[robot_id] = appraise_affect(
+                                self.affect[robot_id], word=_TONE_WORD.get(tone, tone),
+                                target_valence=_TONE_TARGET_VALENCE.get(tone, valence),
+                                why=reason, scope=feeling_scope, now_ms=now,
+                            )
+                        self.palette_mood[robot_id] = update_palette_mood(
+                            self.palette_mood[robot_id], feeling_scope, now, signals=refined,
+                        )
+                        self._save_mood(robot_id)
+                        self._notify(robot_id)
+                        motions = getattr(self.runtime, "motions", None)
+                        if motions is not None:
+                            motions.on_feeling(robot_id, tone, reason)
 
         # Alice gated background inner monologue (0ms impact on real-time voice hot path).
         if (self.started and self.alice_chat is not None and mood is None
@@ -1115,7 +1142,7 @@ class InnerLifeService:
         astats["thoughts_generated"] += 1
         self._notify(robot_id)
 
-    async def _alice_reflect(self, robot_id, chat_id, turns, who, style_label):
+    async def _alice_reflect(self, robot_id, chat_id, turns, who, style_label, *, revision):
         """Alice reflect.ts + reflect-people.ts: subjective diary + mood + `said`-verified self facts."""
         if self.alice_chat is None or not turns:
             return
@@ -1132,7 +1159,7 @@ class InnerLifeService:
         try:
             raw = await asyncio.wait_for(
                 self.alice_chat.complete(system, user, max_tokens=360),
-                SUMMARY_TIMEOUT_SECONDS,
+                ALICE_THOUGHT_TIMEOUT_SECONDS,
             )
             parsed = parse_alice_reflection(raw, turns, who=who)
         except asyncio.CancelledError:
@@ -1147,7 +1174,11 @@ class InnerLifeService:
         astats["reflect_runs"] += 1
         rejected = rejection_level(self.rejection[robot_id], now)
         mood = parsed.get("mood")
-        if mood is not None and self.reply_owner[robot_id].get(chat_id) == (who, self.audience[robot_id]):
+        # The diary may describe the past. A delayed result must never rewind the present.
+        if (mood is not None and revision == self._current_revision(robot_id)
+                and self._current_chat_id(robot_id) == chat_id
+                and self.reply_owner[robot_id].get(chat_id) == (who, self.audience[robot_id])
+                and self._partner(robot_id) == who):
             v = mood["valence"]
             weight = reflection_happy_damp(rejected) if v > self.affect[robot_id].home else 1.0
             self.affect[robot_id] = appraise_affect(
@@ -1200,7 +1231,7 @@ class InnerLifeService:
                 _sid, style_label, _s = self._client_style(client)
                 self._spawn(self._alice_reflect(
                     robot_id, chat_id, list(stretch["turns"]), stretch["who"],
-                    style_label or "机灵",
+                    style_label or "机灵", revision=stretch["revision"],
                 ), owner=owner)
 
     async def _summarize(self, robot_id, stretch):

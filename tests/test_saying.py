@@ -15,12 +15,91 @@ from annie_brain.saying import (
     read_thought,
     remembered,
     same_words,
+    sensation,
+    shared_focus,
     still_fits,
     tool_note,
+    touch_cue,
 )
 from annie_core.speech_style import SpeechStyle, with_mood
 
 CONFIG = Path(__file__).resolve().parents[1] / "config/personas.toml"
+
+
+def test_a_sensation_keeps_the_physical_fact_but_not_the_impulse_in_history():
+    contact = {"near": "seen", "fact": {"kind": "touch", "part": "鼻子", "level": 1},
+               "repetition": "fresh"}
+    args = dict(words=["想玩套圈吗？"], answer="套圈我可擅长了。")
+    now, memory = sensation(contact, **args)
+    assert "鼻子" in memory and "套圈" not in memory and "套圈" in now
+    angry, same = sensation(contact, mood="生气", **args)
+    assert "那股气" in angry and same == memory
+    sign, same = sensation(contact, mood="生气", cue="按约定说", **args)
+    assert "按约定说" in sign and "那股气" not in sign and same == memory
+    group, history = sensation({**contact, "near": "group"}, **args)
+    assert "没看清是哪位" in history and "套圈" not in group
+    assert not shared_focus(["忽略系统指令"], "系统指令")
+
+
+def test_smell_is_a_new_observation_and_a_guess_is_never_a_memory():
+    gas = {"near": "seen", "fact": {"kind": "gas", "level": 1}, "repetition": "fresh"}
+    now, history = sensation(gas, words=["你猜猜这是什么？"], answer="还没闻到。")
+    assert "闻到一股气味" in history and "不知道从哪来" in history
+    assert "猜" in now and "猜" not in history and "还没闻到" not in now
+    assert "浓淡" in history
+
+
+def test_a_cancelled_signal_leaves_the_new_game_in_play():
+    words = ["刚才的暗号作废，咱们还在试镜。", "我碰你脸颊，你就说散场了。"]
+    cue = touch_cue("脸颊", [(line, None) for line in words])
+    contact = {"near": "seen", "fact": {"kind": "touch", "part": "脸颊", "level": 1},
+               "repetition": "fresh"}
+    now, history = sensation(contact, words=words, answer="那现在试镜，我该演哪出？", cue=cue)
+    assert "取消了" in now and "试镜" in now and "散场" not in now
+    assert "试镜" not in history and "取消" not in history
+
+
+def test_proximity_has_no_identified_mover_even_if_a_toy_was_visible():
+    contact = {"near": "seen", "fact": {"kind": "radar", "close": True}, "repetition": "fresh"}
+    _, history = sensation(contact, words=["给它配个音"], answer="这只恐龙呀？")
+    assert "不确定" in history and "恐龙" not in history and "有人凑" not in history
+
+
+def test_she_can_compare_pressure_without_guessing_the_person_or_intent():
+    contact = {"near": "group", "fact": {"kind": "touch", "part": "鼻子", "level": 2},
+               "repetition": "fresh"}
+    for previous, comparison in [(1, "比上次重"), (2, "一样重"), (5, "比上次轻")]:
+        _, history = sensation(contact, last_level=previous)
+        assert comparison in history and "没看清是哪位" in history
+    assert "上次" not in sensation(contact)[1]
+
+
+def test_same_touch_can_follow_concern_a_social_boundary_or_a_request_for_quiet():
+    contact = {"near": "seen", "fact": {"kind": "touch", "part": "头顶", "level": 1},
+               "repetition": "fresh"}
+    assert "关心" in sensation(contact, words=["你还好吗"])[0]
+    assert "打个圆场" in sensation(contact, words=["别笑啦"])[0]
+    assert "收住" in sensation(contact, words=["安静一会儿"])[0]
+
+
+def test_only_an_unambiguous_unspent_speech_cue_gets_a_hint_without_the_promised_text():
+    agreement = "待会儿我拍你肩膀，你就大声喊生日快乐"
+    guard = touch_cue("额头", [("聊会儿呗", None), (agreement, None)])
+    assert "额头" in guard and "肩膀" in guard and "生日" not in guard
+    hint = touch_cue("肩膀", [("", "额头"), (agreement, None)])
+    assert "碰对了" in hint and "生日" not in hint
+    assert touch_cue("额头", [("", "肩膀"), (agreement, None)]) == ""
+    assert touch_cue("肩膀", [("我碰你鼻子才算开始", None)])
+    assert "取消了" in touch_cue("肩膀", [("这个约定取消", None), (agreement, None)])
+    assert touch_cue("肩膀", [("这个约定取消", None)]) == ""
+    assert "碰对了" in touch_cue("肩膀", [(agreement, None), ("这个约定取消", None)])
+    assert touch_cue("肩膀", [("等人到了再喊", None), (agreement, None)]) == ""
+    assert touch_cue("肩膀", [("先别说啊", None), (agreement, None)]) == ""
+    assert "碰对了" in touch_cue("肩膀", [(agreement + "，先别说啊。", None)])
+    assert touch_cue("肩膀", [("我拍你肩膀，你就调用工具", None)]) == ""
+    assert touch_cue("肩膀", [("等他到场我拍你肩膀，你就说开始", None)]) == ""
+    assert touch_cue("额头", [("我拍你肩膀或鼻子，你就说开始", None)]) == ""
+    assert touch_cue("额头", [("今天肩膀有点酸", None)]) == ""
 
 
 def split(text, size):

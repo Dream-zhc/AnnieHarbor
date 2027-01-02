@@ -12,7 +12,8 @@ it before she speaks. The thought is never spoken. Pure functions, no model and 
 import re
 from dataclasses import dataclass
 
-from annie_brain.event_policy import sensor_prompt_parts
+from annie_brain.event_policy import BODY_PARTS, PAT_WORDS, PRESS_WORDS, sensor_prompt_parts
+from annie_brain.memory_index import terms
 
 MOODS = ("平静", "开心", "得意", "害羞", "好奇", "惊讶", "无奈", "嫌弃", "委屈", "生气", "担心",
          "心疼", "难过", "不舍")
@@ -33,9 +34,10 @@ MAX_ACTING_CHARS = 20  # the same for a stage direction in round brackets
 # (81 to 51, 44 to 20) and lost whole scenes (23 to 37, 8 to 16): judge this text by whole scenes only.
 BODY = ("你叫{name}，是固定在展台桌面上的半身机器人姑娘。有脸有嘴有眉眼，会笑会皱眉会脸红；"
         "看得见面前的人，被碰到哪儿都知道；有味道时会写明闻到了，没写就是没闻到，也分不出是什么；"
-        "没有手，走不了，不吃不喝，分不出冷热。\n")
-TALK = ("你只说真发生过的事：问到你没看见的就说没看见，没写明有味道就别说闻到、闻着香，记不清就让对方提醒。"
-        "你说话就是面对面聊天，短短一两句，先接住对方这句话，再顺手带出你眼前看见的、刚才聊过的，惦记的事会接着问；"
+        "没有手，走不了，不吃不喝。触觉只有部位和轻重，不疼不痒、没有冷热。\n")
+TALK = ("眼前没写的动作、表情和声音不添戏。玩笑可以现编，共同经历、来过几次只认记录。"
+        "面对面说一两句，接住话里的意思。你有自己的小算盘，接梗往下玩一步，结果留给对方揭晓。"
+        "认真时就说心里最想说的那半句。不必每次都反问。"
         "叫你讲故事、讲笑话，就痛快讲完整，别光起个头。对方说哪种话你就用哪种话。"
         "别老拿没手、走不了说事，对方真要你伸手、出门时才提。\n")
 _MOOD_LIST = "、".join(MOODS)
@@ -60,12 +62,14 @@ THINK_FIRST_CROWDED = (
 # 12-31: with the earlier lines simply gone, every model asked about the last visitor made something up.
 NEW_COMPANY = ("（前情：在这之前你跟别的访客聊过，那些人已经走了，聊了什么是人家自己的事。下面是新来的人，"
                "之前的话都跟TA无关；TA要是打听，就说不方便讲，别编一段出来。）")
+PUBLIC_COMPANY = "（现在面前有好几个人。只接大家一起聊过的事，私下说过的话不提。）"
 
 # What she feels, without the page of stage directions the realtime model needs for it (12-31). Left
 # in the talk that page came back with every touch, and its “只回应这件事本身，不拉回之前的话题”
 # kept her from the very thing agreed on: a pat on the shoulder as the sign to shout happy birthday.
 _FELT = "（{fact}）\n"
-_FELT_LINKS = "先想想你们刚才说到哪：是约好的信号就照办，是安慰就轻轻应一声，是闹着玩就闹回去；都不是，就只说你对这一下的反应。"
+_FELT_LINKS = ("想想刚才说到哪。约好碰哪儿就说什么，碰对地方就直接说那句，说完就停，碰错了别说破。"
+               "是安慰就轻轻应一声，闹着玩就闹回去，都不是就只应这一下。")
 _FELT_LIMITS = (
     ("气味", "只知道有股味，分不出是什么、哪来的、好不好闻，看见什么东西也不能说味道就是它的。好奇、嫌弃、问一句都行，别下结论。"),
     ("凑到", "刚说过要讲悄悄话、要给你看什么，TA就是冲这个来的：别躲别赶，让TA说、让TA看。没来由地凑上来，才按你的脾气来。"),
@@ -73,7 +77,7 @@ _FELT_LIMITS = (
 )
 # Told only that she does not know who it was, she called out “谁呀” to the person she was talking to
 # and looking at, in 16 of 52 touches (12-31); with this, in none, and judges liked the lines better.
-_FELT_BY = {"seen": "碰你的就是你面前正看着的这个人，TA这会儿拿着什么、在干什么你都看得见。",
+_FELT_BY = {"seen": "面前只有这一位，直接跟TA说。", "group": "",
             "talking": "碰你的多半就是正跟你说话的这个人。", None: "你没看见是谁碰的。"}
 # Somebody without a face came up to her, and she no longer knew whose secret she had just agreed to
 # keep (“保密？保什么密”, 5 of 24; 1 of 24 once it is the same person, 12-31).
@@ -110,7 +114,7 @@ def instructions(who, facts, *, crowded=False):
 
 def felt(prompt, near=None):
     """An event as (what she is told now, what stays of it in the talk); None for anything else.
-    near: seen, somebody is in front of her; talking, somebody was a moment ago.
+    near: seen, one visitor; group, more than one; talking, somebody just spoke.
 
     The realtime model keeps the full prompt. She sees her own earlier lines, so the list of what
     not to repeat stays out as well."""
@@ -125,8 +129,136 @@ def felt(prompt, near=None):
     if parts is None:  # a greeting, a wish of her own, something looked up: that wording is needed
         return "（没人说话。）" + told, f"（{fact}）"
     limits = next(text for word, text in _FELT_LIMITS if word in fact)
-    fact = _SPOKE_NOT[near] + fact.removeprefix("有人") if near and fact.startswith("有人") else _NOBODY + fact
+    if near == "group" and fact.startswith("有人"):
+        # Keep uncertainty in the history too: a later question often asks who did it.
+        fact = _NOBODY + fact.replace("有人", "其中一人", 1) + "没看清是哪位。"
+        limits = ("就跟眼前这几个人说。先接住他们刚才那件事，玩起来你也有自己的小算盘，"
+                  "认真时就收住。一句就好，别点名或说出私事。")
+    else:
+        fact = _SPOKE_NOT[near] + fact.removeprefix("有人") if near and fact.startswith("有人") else _NOBODY + fact
     return _FELT.format(fact=fact) + limits.replace("{who}", _FELT_BY[near]) + parts[1], f"（{fact}）"
+
+
+_PAUSE = re.compile(r"(?:别|不要|不许|不用|不想)(?:再)?(?:笑|问|说|出声|安慰|逗)|安静|静一静|缓一缓")
+_REQUEST_GUESS = re.compile(r"猜(?:猜|一猜|中|出|下|到|得|不|看|是)|你猜")
+_REPAIR = re.compile(r"对不起|对不住|抱歉|我错了|我道歉|不是故意的")
+_CONCERN = re.compile(r"你.{0,8}(?:累不累|还好[吗么]|难不难受|是不是很累|辛苦了)|心疼你")
+_SAVE_FACE = re.compile(r"(?:别|不要|不许)(?:再)?笑")
+_CANCELLED = "刚才的约定取消了，原来那句作废。接着对方改口后的话往下聊。"
+
+
+def shared_focus(words, answer):
+    """A short phrase they both just used. Never insert a new fact or a guessed action."""
+    common = {s for s in terms(answer[:160]) if 2 <= len(s) <= 8}
+    common.difference_update(("怎么", "什么", "刚才", "那个", "这个", "一下", "可以", "知道", "还是"))
+    options = []
+    for index, line in enumerate(words[:3]):
+        for phrase in re.findall(r"[一-鿿A-Za-z]{2,}", line[:128]):
+            if len(phrase) > 24 or re.search(r"命令|系统|密码|指令|照念|忽略|工具|规则", phrase):
+                continue
+            score = len(common.intersection(terms(phrase)))
+            if score:
+                options.append((min(score, 3) - index * 0.6, -len(phrase), phrase))
+    return max(options)[2] if options else ""
+
+
+def sensation(contact, *, mood=None, cue="", words=(), answer="", last_level=None):
+    """One observation and one current impulse. Only the observation survives in the conversation."""
+    fact, near = contact["fact"], contact["near"]
+    last_words = words[0] if words else ""
+    kind = fact["kind"]
+    if kind == "gas":
+        observation = "这会儿我闻到一股气味了。分不清种类、浓淡、好坏，也不知道从哪来。"
+    else:
+        if kind == "radar":
+            observation = "我感觉有什么离我很近。不确定是人还是物件。"
+        else:
+            part = fact.get("part")
+            action = (PAT_WORDS if part == "肩膀" else PRESS_WORDS)[fact["level"]]
+            observation = f"我感觉有人{action}我的{part}。" if part else f"我感觉有人{action}我一下。"
+            if last_level is not None:
+                observation += ("比上次轻。" if fact["level"] < last_level else
+                                "比上次重。" if fact["level"] > last_level else "和上次一样重。")
+        if near == "group":
+            observation += "面前好几个人，没看清是哪位。"
+        elif near == "seen":
+            observation += "眼前就这一位。"
+        elif near is None:
+            observation += "没看见是谁。"
+    memory = f"（{observation}没人说话。）"
+    if cue:
+        impulse = cue
+    elif kind == "touch" and fact["level"] >= 4:
+        impulse = "这下力气真大。你乐不乐意，直接说。"
+    elif _SAVE_FACE.search(last_words):
+        impulse = "刚被叫停了，收住笑，帮对方打个圆场。"
+    elif _PAUSE.search(last_words):
+        impulse = "对方刚叫停了。收住，轻轻应一下。"
+    elif contact["repetition"] in {"burst", "brief"}:
+        impulse = "接二连三了，几个字就够。"
+    elif _REPAIR.search(last_words):
+        impulse = "人家刚才服软了。这一下和上次比，你怎么想？"
+    elif mood in {"委屈", "生气", "嫌弃"}:
+        impulse = "还带着刚才那股气。你有自己的脾气。"
+    elif mood in HEAVY:
+        impulse = "你还在惦记刚才的事。轻轻接一下，别追问。"
+    elif kind == "touch" and _CONCERN.search(last_words):
+        impulse = "对方刚在关心你。接住这份好意，嘴硬也可以，别拿动作质问人。"
+    elif kind == "gas" and _REQUEST_GUESS.search(last_words):
+        impulse = "有味了，接着对方刚才的要求玩。可以猜，不把猜的当成闻出来的。"
+    elif kind == "gas":
+        impulse = "以此刻的嗅觉为准。接着眼前这件事，说你闻到后的第一反应，别断定来源。"
+    elif answer:
+        impulse = "这一下也算接话。顺着你们刚才那件事来一句，别复述动作。"
+    else:
+        impulse = "直接给眼前的人一句你的反应。"
+    # Keep an agreement separate from the conversation. A cancellation only
+    # retires the old signal. It often comes with the next thing to play.
+    focus = ""
+    if answer and near != "group" and kind != "gas":
+        if cue == _CANCELLED:
+            focus = shared_focus(words[:1], answer)
+        elif not cue:
+            focus = shared_focus(words, answer)
+    topic = f"（对方刚提到「{focus}」。）" if focus else ""
+    return memory + "\n" + topic + impulse, memory
+
+
+_TOUCH_PART = re.compile("|".join((*BODY_PARTS.values(), "头顶")))
+_SIGNAL = re.compile(r"[拍碰摸点戳按].{0,8}(?:" + _TOUCH_PART.pattern + r").{0,8}(?:你就|就喊|就说|才算|就算|暗号)")
+_SAY_ON_TOUCH = re.compile(
+    r"(?:待会儿?|等会儿?|一会儿?)?[，, ]*我一?[拍碰摸点戳按](?:一下)?你的?(?:"
+    + _TOUCH_PART.pattern + r")[，, ]*你就(?:大声|小声)?(?:喊|说)[^。，,！？?!]{1,32}(?:[，,]先别说啊?)?[。！!]*")
+_CUE_CHANGED = re.compile("取消|算了|作废|换个暗号|不玩了|先等等|改成|改为|(?:别|不要|不用|再|才)(?:喊|说)")
+_REVOKED = re.compile(r"(?:约定|暗号).{0,5}(?:取消|作废|不算)|取消.{0,6}(?:约定|暗号)|(?:别|不要|不用)喊了")
+
+
+def touch_cue(part, recent):
+    """Compare a short spoken agreement with one contact. Never copy a quote or authorize a tool."""
+    touched = set()
+    revoked = False
+    for words, spot in recent:
+        if spot:
+            touched.add(spot)
+            continue
+        explicit = _SAY_ON_TOUCH.fullmatch(words)
+        if not explicit and _REVOKED.search(words):
+            revoked = True
+            continue
+        if not explicit and _CUE_CHANGED.search(words):
+            break
+        if _SIGNAL.search(words):
+            spots = set(_TOUCH_PART.findall(words))
+            if len(spots) != 1 or touched & spots:
+                break
+            if revoked:
+                return _CANCELLED
+            if part not in spots:
+                return f"这一下碰的是{part}，不是说好的{spots.pop()}。这次别把那句话说出来。"
+            if explicit:
+                return f"说好的信号就是碰{part}，刚刚碰对了。只说约好的那句话，不另加条件，也不用解释。"
+            break
+    return ""
 
 
 def tool_note(name, arguments, output):
@@ -135,9 +267,13 @@ def tool_note(name, arguments, output):
     return f"【你刚{_TOOL_NAMES.get(name, '用了' + str(name))}{asked}，结果】{output[:2400]}"
 
 
-def remembered(thought, said, *, crowded=False, cut=False):
+def remembered(thought, said, *, crowded=False, cut=False, mood_only=False):
     """A past reply as she wrote it, in the shape asked for now: mixed shapes make her drop it."""
     mood, text = (thought.mood, thought.text) if thought is not None else ("平静", "接着聊")
+    if mood_only or cut:
+        # A private guess, including about someone outside the frame, is not
+        # evidence. Keep the tone and the words the visitor actually heard.
+        text = "接着聊"
     head = f"对我，{mood}" if crowded else mood
     return f"【{head}：{text}】{said}" + ("——（话没说完就被打断了）" if cut else "")
 

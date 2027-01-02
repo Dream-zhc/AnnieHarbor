@@ -161,7 +161,6 @@ ASKS_LOOKS = re.compile(r"颜色|啥色|什么色|样子|几个人|几根|多大
 POINTS_AT = re.compile(r"[这那](?:个|只|件|条|些|边|样|朵|束|本|杯|双|顶)")
 TALKING_SECONDS = 60  # somebody who said something this lately is still there
 CROWDED_SECONDS = 120  # two lines not meant for her within this: people around her are talking
-UNKNOWN_COMPANY = object()  # restored talk whose company this run did not see
 CJK_WORD = re.compile(r"[\u4e00-\u9fff]{2}")
 ECHO_TAIL_SECONDS = 1.5  # room reverb and receipt lag after her last sample
 ECHO_LINES_SECONDS = 20  # 12-08: echo may span an interrupted reply and the next one
@@ -635,7 +634,6 @@ class RealtimeRobot:
         self.heavy_talk = {}  # Mouth options: heavy_budget, heavy_wait
         self._thought = None  # (turn_id, Thought) behind the reply she is giving
         self._turn_company = OrderedDict()  # turn_id -> who was there, for the talk restored later
-        self._restored_company = None
         self._asked_quiet_at = None  # monotonic time of the last “退下/闭嘴”
         self.motions = None  # InteractionMotions: listening / speaking / reaction motions
         # Decision model: addressee gate and automatic expressions (optional).
@@ -3610,8 +3608,10 @@ class RealtimeRobot:
         """The text model's whole prompt: who she is, what is true right now, how to answer."""
         profile = self.active_persona_profile() or {}
         name = self._persona_display_name
-        who = portrait(name if name and name != self.robot.persona_id else None,
-                       profile.get("brain") or profile.get("style") or "")
+        # Imported styles have no built-in portrait. Keep the reviewed traits and the
+        # boundary between external style data and the robot's identity together.
+        voice = profile.get("brain") or profile.get("dialogue_voice") or profile.get("style") or ""
+        who = portrait(name if name and name != self.robot.persona_id else None, voice)
         return saying_instructions(who, self._facts_of_the_moment(crowded, words), crowded=crowded)
 
     def _facts_of_the_moment(self, crowded, words):
@@ -3687,8 +3687,6 @@ class RealtimeRobot:
         return len(self._overheard_recent(CROWDED_SECONDS)) >= 2
 
     def company(self):
-        if self._restored_company is not None:
-            return None if self._restored_company is UNKNOWN_COMPANY else self._restored_company
         return (self.inner_life.company(self.robot.config.robot_id)
                 if self.inner_life is not None and self.inner_life.started else None)
 
@@ -3700,9 +3698,11 @@ class RealtimeRobot:
         return self._wake_call(text)[0]
 
     def who_is_near(self):
-        """Whoever touches her is most likely the one she sees, or was just talking to."""
+        """A gaze target among several people is not evidence of who touched her."""
         view = self.people_view() if self.people_view is not None else None
         if view is not None:
+            if view["count"] > 1:
+                return "group"
             return "seen" if view["count"] else None
         said = max((turn.get("created_ms") or 0 for turn in self.robot.recent_context()
                     if turn.get("turn_source") == "user"), default=0)
@@ -5183,19 +5183,22 @@ class RealtimeRobot:
                 turn["provider_delivery"] = "instructions_history_only"
                 continue
             turn["provider_delivery"] = "conversation_pair"
-            self._restored_company = self._turn_company.get(turn.get("turn_id"), UNKNOWN_COMPANY)
+            local = {}
+            if self._mouth is not None:
+                created = turn.get("created_ms")
+                age = (now_ms - created) / 1000 if type(created) is int and 0 < created <= now_ms else float("inf")
+                local["restored"] = (self._turn_company.get(turn.get("turn_id")), age)
             await self.socket.send({
                 "type": "conversation.item.create",
                 "item": {"type": "message", "role": "user",
                          "content": [{"type": "input_text", "text": turn.get(
                              "provider_user_text", turn["user_text"])}]},
-            })
+            }, **local)
             await self.socket.send({
                 "type": "conversation.item.create",
                 "item": {"type": "message", "role": "assistant",
                          "content": [{"type": "output_text", "text": turn["assistant_text"]}]},
-            })
-        self._restored_company = None
+            }, **local)
         self.publish(
             "context.restored", provider_session_id=self.session,
             paired_turn_ids=[turn["turn_id"] for turn in packet["turns"]
@@ -5662,11 +5665,16 @@ class RealtimeRobot:
             prompt = self.director.sensor_prompt(text) if sensor else text
             if source == "external" and not text_only:
                 prompt += self._not_again_hint()
-            await owned_socket.send({
+            item_event = {
                 "type": "conversation.item.create",
                 "item": {"type": "message", "role": "user",
                          "content": [{"type": "input_text", "text": prompt}]},
-            })
+            }
+            if self._mouth is not None:
+                contact = (expected_identity or {}).get("contact") if source == "external" else None
+                await owned_socket.send(item_event, contact=contact, typed=source == "user")
+            else:
+                await owned_socket.send(item_event)
             ensure_owned()
             if expected_identity is not None and any(
                 expected_identity.get(key) != self.robot.session_state()[key]
@@ -6667,8 +6675,10 @@ class RealtimeRobot:
             response_id = event.get("response_id") or self.response_id
             if event.get("thought") is not None and response_id not in self._cancelled_response_ids:
                 self._thinks(event["thought"], event.get("author"))
-            elif self._mouth is not None and item.get("type") == "message" and self.turn_id:
-                self.publish("reply.author", turn_id=self.turn_id, model=self.model)  # it stepped in
+            elif (self._mouth is not None and item.get("type") == "message" and self.turn_id
+                  and response_id not in self._cancelled_response_ids):
+                # An exact spoken cue can omit the mood prefix. Mouth still names its writer.
+                self.publish("reply.author", turn_id=self.turn_id, model=event.get("author") or self.model)
             if (response_id and item.get("id") and item.get("type") == "message"
                     and item.get("role") == "assistant"):
                 self._response_output_ids.setdefault(response_id, set()).add(item["id"])

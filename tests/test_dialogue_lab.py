@@ -51,7 +51,8 @@ def test_lab_is_optional_and_keeps_real_tools_settings_and_voice():
 
 def test_workbench_switch_uses_imported_style_without_replacing_identity(tmp_path):
     path = tmp_path / "extra.toml"
-    path.write_text('[personas.mai-local]\nlabel = "小雨"\nstyle = "留一点余地给对方。"')
+    path.write_text('[personas.mai-local]\nlabel = "小雨"\nstyle = "留一点余地给对方。"\n'
+                    'self = "心软嘴硬。"\nquirks = "爱拿自己打趣。"')
     env = {"ANNIE_DIALOGUE_LAB": "1", "ANNIE_MAIPROMPT_FILE": str(path)}
     profiles = dialogue_profiles(ROOT, env)
     assert len(profiles) == 5 and "tts" not in profiles["mai-local"]
@@ -70,6 +71,9 @@ def test_workbench_switch_uses_imported_style_without_replacing_identity(tmp_pat
                     break
                 await asyncio.sleep(.01)
             prompt = client._combined_instructions("")
+            portrait = client.saying_prompt(False)
+            assert profiles["mai-local"]["dialogue_voice"] in portrait
+            assert "心软嘴硬" in portrait and "爱拿自己打趣" in portrait
             assert "留一点余地" in prompt and "外部性格资料" in prompt
             assert "只影响表达" in prompt and "工具边界" in prompt
             assert client.robot.persona_id == old

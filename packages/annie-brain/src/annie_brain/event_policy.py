@@ -55,6 +55,16 @@ def touch_phrase(payload: dict) -> tuple[str | None, str]:
     return part, f"{action}你的{part}" if part else f"{action}你一下"
 
 
+def body_fact(stimulus, payload):
+    """The same small, unlabelled physical observation that the 3D director consumes."""
+    if stimulus == "radar":
+        return {"kind": "radar", "close": True}
+    if stimulus == "gas":
+        return {"kind": "gas", "level": 1}
+    part, _ = touch_phrase(payload)
+    return {"kind": "touch", "part": part, "level": min(5, payload["level"])}
+
+
 def _body_prompt(payload: dict) -> str:
     _part, touched = touch_phrase(payload)
     return (
@@ -97,6 +107,13 @@ class EventPolicy:
     habit_quiet_ms: int = 120_000
     habit: dict = field(default_factory=dict)
     body_recent: deque = field(default_factory=lambda: deque(maxlen=16))
+
+    def new_visitors(self):
+        """The next visitor is not pestering her. A held switch or a smell is still the same one."""
+        self.body_recent.clear()
+        for key in list(self.habit):
+            if key[0] in {"body", "radar"}:
+                del self.habit[key]
 
     def snapshot(self, now_ms: int):
         self._prune(now_ms)
@@ -161,6 +178,7 @@ class EventPolicy:
 
         decision = "dropped" if reason else "context_only"
         prompt = stimulus = None
+        burst = ""
         if not reason and event.kind in {"sensor.touch", "sensor.pressure", "sensor.gas"}:
             # Touch/pressure 1-5 and gas 1 always get a reply (V1 behavior);
             # level 0 is a release that only updates context and re-arms.
@@ -294,5 +312,8 @@ class EventPolicy:
             "wait_for_quiet": decision == "need_response" and event.kind in {
                 "vision.known_arrival", "inner.thought"},
         }
+        if stimulus is not None:
+            row["perception"] = body_fact(stimulus, event.payload)
+            row["repetition"] = "burst" if burst else habit
         self.history.append(row)
         return row

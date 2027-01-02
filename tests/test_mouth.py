@@ -196,6 +196,23 @@ def test_she_thinks_ahead_but_says_nothing_before_the_transcript_is_final():
     talk(body)
 
 
+def test_stop_event_cannot_bypass_draft_budget_or_block_the_corrected_answer(monkeypatch):
+    monkeypatch.setattr(mouth_module, "MAX_STARTS", 1)
+
+    async def body(provider, writer, owner, mouth, heard):
+        owner.pause = 1.0
+        writer.answers["再来"] = "【开心：好啊】再来一局！"
+        provider.says(started("i1"), draft("i1", "我先回去了"))
+        await settle()
+        provider.says(draft("i1", "等一下我改主意了"), stopped("i1"))
+        await settle()
+        assert len(writer.asked) == 1 and len(owner.drafts) == 1
+        provider.says(created("r1"), *answer("r1", "那就这样，慢走。"), final("i1", "再来一局吧"))
+        assert spoken(await heard()) == "再来一局！"
+        assert len(writer.asked) == 2
+    talk(body)
+
+
 def test_a_different_ending_sends_her_back_to_think():
     async def body(provider, writer, owner, mouth, heard):
         owner.pause = 1.0
@@ -441,6 +458,39 @@ def test_errors_of_its_own_requests_do_not_reach_the_runtime():
         for _ in range(2):
             with pytest.raises(ConnectionError):
                 await mouth.recv()
+    talk(body)
+
+
+def test_a_second_listener_only_gets_public_lines_even_without_a_new_audience_epoch():
+    async def body(provider, writer, owner, mouth, heard):
+        owner.who_is_near = lambda: "seen"
+        owner.same_company = lambda _tag: True  # the same audience epoch
+        mouth._remember(mouth_module.Line("user", "下周我要辞职，先保密"))
+        mouth._remember(mouth_module.Line("assistant", "不说出去。"))
+        owner.who_is_near = lambda: "group"
+        mouth._remember(mouth_module.Line("user", "比比谁先笑"))
+        contact = {"near": "group", "fact": {"kind": "touch", "part": "额头", "level": 1},
+                   "repetition": "fresh"}
+        mouth._item_sent({"role": "user", "content": [{"text": "事件"}]}, contact)
+        visible = str(mouth._messages(None, False))
+        assert "辞职" not in visible and "不说出去" not in visible and "比比谁先笑" in visible
+        assert "好几个人" in visible and "已经走了" not in visible
+        owner.who_is_near = lambda: "seen"
+        assert "辞职" in str(mouth._messages("还记得我的事吗", False))
+    talk(body)
+
+
+def test_an_event_or_tool_note_cannot_become_the_visitors_request():
+    async def body(provider, writer, owner, mouth, heard):
+        owner.saying_prompt = lambda _, asked: asked
+        mouth._remember(mouth_module.Line("user", "查天气", spoken=False))
+        assert mouth._messages("今天好吗", False)[0]["content"] == "今天好吗"
+        mouth._remember(mouth_module.Line("user", "我们聊两句"))
+        assert mouth._messages(None, False)[0]["content"] == "我们聊两句"
+        mouth._remember(mouth_module.Line("assistant", "你先说。",
+                                         thought=mouth_module.saying.Thought("好奇", "猜她要换工作")))
+        messages = mouth._messages("你呢", False)
+        assert "猜她要换工作" not in str(messages) and "你先说" in str(messages) and "好奇" in str(messages)
     talk(body)
 
 

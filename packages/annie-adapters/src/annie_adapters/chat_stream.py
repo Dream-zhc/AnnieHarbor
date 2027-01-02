@@ -8,6 +8,7 @@ import json
 
 import httpx
 
+from annie_adapters.model_usage import record_usage
 from annie_adapters.net import cloud_proxy
 
 DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -39,22 +40,33 @@ class ChatStream:
         something else to say."""
         budget = self.thinking_budget if thinking_budget is None else thinking_budget
         body = {"model": self.model, "messages": messages, "stream": True,
+                "stream_options": {"include_usage": True},
                 "max_tokens": self.max_tokens + budget, "enable_thinking": bool(budget)}
         if budget:
             body["thinking_budget"] = budget
         if not self.model.startswith(("kimi-", "kimi/")):  # Bailian's Kimi refuses one with HTTP 400
             body["temperature"] = self.temperature
-        async with self.client.stream("POST", self.url, json=body,
-                                      headers={"Authorization": f"Bearer {self.key}"}) as response:
-            if response.status_code != 200:
-                raise RuntimeError(f"HTTP {response.status_code}: {_reason(await response.aread())}")
-            async for line in response.aiter_lines():
-                if not line.startswith("data:") or line.endswith("[DONE]"):
-                    continue
-                for choice in json.loads(line[5:]).get("choices") or ():
-                    delta = (choice.get("delta") or {}).get("content")
-                    if delta:
-                        yield delta
+        request_id = usage = None
+        status = "no_response"
+        try:
+            async with self.client.stream("POST", self.url, json=body,
+                                          headers={"Authorization": f"Bearer {self.key}"}) as response:
+                status = response.status_code
+                request_id = response.headers.get("x-request-id")
+                if status != 200:
+                    raise RuntimeError(f"HTTP {status}: {_reason(await response.aread())}")
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:") or line.endswith("[DONE]"):
+                        continue
+                    packet = json.loads(line[5:])
+                    request_id = request_id or packet.get("id")
+                    usage = packet.get("usage") or usage
+                    for choice in packet.get("choices") or ():
+                        delta = (choice.get("delta") or {}).get("content")
+                        if delta:
+                            yield delta
+        finally:
+            record_usage("speaking", self.model, status, request_id, usage)
 
     async def close(self):
         if self.owns_client:

@@ -6,6 +6,7 @@ Scripted provider and writer, no network."""
 
 import asyncio
 import json
+import time
 
 import annie_runtime.mouth as mouth_module
 import pytest
@@ -217,6 +218,105 @@ def test_a_touch_on_the_robot_never_reaches_the_provider_as_a_request(tmp_path):
         client.robot_runtime.events.route("a", NormalizedEvent(
             kind="sensor.pressure", source="t", payload={"id": 2, "level": 1}), "t")
         await until(lambda: any(e["text"] == "别捏。" for e in events(client, "turn.done")))
+    live(tmp_path, body)
+
+
+def test_queued_touch_keeps_the_original_uncertainty_and_leaves_no_wire_metadata(tmp_path):
+    async def body(client, provider, writer):
+        client.speech_active = True
+        service = client.robot_runtime.events
+        client.people_view = lambda: {"count": 2, "names": ["小吴", "小周"], "gaze_name": "小吴"}
+        row = service.route("a", NormalizedEvent("sensor.pressure", {"id": 4, "level": 1}), "t")
+        assert not writer.asked
+        perceived, = events(client, "body.perceived")
+        assert perceived["fact"] == {"kind": "touch", "part": "肩膀", "level": 1}
+        assert "小吴" not in str(perceived)
+        for level in (1, 0):
+            service.route("a", NormalizedEvent("sensor.pressure", {"id": 4, "level": level}), "t")
+        assert len(events(client, "body.perceived")) == 1
+        await until(lambda: row["reason"] == "model_busy")
+        client.people_view = lambda: {"count": 1, "names": ["小吴"], "gaze_name": "小吴"}
+        client.speech_active = False
+        service.wake("a")
+        await until(lambda: writer.asked)
+        assert "没看清是哪位" in writer.asked[-1][-1]["content"]
+        assert "contact" not in str(provider.outbound) and "visitor_epoch" not in str(provider.outbound)
+    live(tmp_path, body)
+
+
+@pytest.mark.parametrize("age,active", [(30, True), (125, False), (None, False), (-60, False)])
+def test_restore_preserves_history_without_renewing_an_expired_promise(tmp_path, age, active):
+    async def body(client, provider, writer):
+        created = time.time_ns() // 1_000_000 - age * 1000 if age is not None else None
+        promise = "我拍你肩膀，你就说生日快乐"
+        await client._restore_context({"chars_used": 30, "turns": [
+            {"turn_id": "old", "user_text": promise, "assistant_text": "好呀。", "created_ms": created}]})
+        assert promise in str(client.socket._messages("之前说了什么", False))
+        assert "restored" not in str([e for e in provider.outbound if e["type"] == "conversation.item.create"])
+        client.robot_runtime.events.route("a", NormalizedEvent("sensor.pressure", {"id": 4, "level": 1}), "t")
+        await until(lambda: writer.asked)
+        assert ("碰对了" in str(writer.asked[-1])) is active
+        assert (promise in str(writer.asked[-1])) is active
+    live(tmp_path, body)
+
+
+def test_new_contact_does_not_inherit_a_previous_questions_close_up(tmp_path):
+    async def body(client, provider, writer):
+        client._vision_fresh = {"text": "手里有个橘子摆件", "at": time.monotonic(), "script": None}
+        assert "这一问照这个答" in client.saying_prompt(False, "这是什么？")
+        client.robot_runtime.events.route("a", NormalizedEvent("sensor.gas", {"level": 1}), "t")
+        await until(lambda: writer.asked)
+        prompt = writer.asked[-1][0]["content"]
+        assert "橘子摆件" not in prompt and "这一问照这个答" not in prompt
+        assert "闻到一股气味" in writer.asked[-1][-1]["content"]
+    live(tmp_path, body)
+
+
+def test_touch_checks_the_visitors_own_words_without_recording_instructions(tmp_path):
+    async def body(client, provider, writer):
+        service = client.robot_runtime.events
+        await client.socket.send(item("待会儿我拍你肩膀，你就说生日快乐"))
+        service.route("a", NormalizedEvent("sensor.pressure", {"id": 1, "level": 1}), "t")
+        await until(lambda: events(client, "turn.done"))
+        assert "不是说好的肩膀" in writer.asked[-1][-1]["content"]
+        assert "不是说好的肩膀" not in str(provider.outbound)
+        service.route("a", NormalizedEvent("sensor.pressure", {"id": 4, "level": 1}), "t")
+        await until(lambda: len(events(client, "turn.done")) == 2)
+        assert "不是说好的肩膀" not in str(writer.asked[-1])
+        assert "碰对了" in writer.asked[-1][-1]["content"]
+        service.route("a", NormalizedEvent("sensor.pressure", {"id": 2, "level": 1}), "t")
+        await until(lambda: len(events(client, "turn.done")) == 3)
+        assert "碰对了" not in str(writer.asked[-1]) and "不是说好的肩膀" not in str(writer.asked[-1])
+    live(tmp_path, body)
+
+
+def test_a_new_visitor_does_not_receive_the_previous_visitors_pending_touch(tmp_path):
+    async def body(client, provider, writer):
+        client.speech_active = True
+        service = client.robot_runtime.events
+        client.company = lambda: ("阿梨", 0)
+        row = service.route("a", NormalizedEvent("sensor.pressure", {"id": 4, "level": 1}), "t")
+        await until(lambda: row["reason"] == "model_busy")
+        client.company = lambda: ("小周", 0)
+        client.speech_active = False
+        service.wake("a")
+        await until(lambda: row["status"] == "dropped")
+        assert row["reason"] == "visitor_changed" and not writer.asked
+        assert "阿梨" not in str(service.snapshot("a"))
+    live(tmp_path, body)
+
+
+def test_a_greeting_waiting_for_quiet_does_not_block_a_touch(tmp_path):
+    async def body(client, provider, writer):
+        service = client.robot_runtime.events
+        client._last_conversation_activity_t = time.monotonic()
+        greet = service.route("a", NormalizedEvent("vision.known_arrival", {"name": "阿梨"}), "vision")
+        await until(lambda: greet["reason"] == "conversation_active")
+        writer.answers["肩膀"] = "【开心：碰一下】成交。"
+        service.route("a", NormalizedEvent("sensor.pressure", {"id": 4, "level": 1}), "t")
+        await until(lambda: events(client, "turn.done"))
+        assert events(client, "turn.done")[0]["text"] == "成交。"
+        assert greet["status"] == "waiting"
     live(tmp_path, body)
 
 
